@@ -1,0 +1,13 @@
+# Copy to wrangler.toml and fill in database_id (printed by: npx wrangler d1 create relay-learning)
+name = "relay-learning"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "relay-learning"
+database_id = "PASTE-THE-ID-PRINTED-BY-WRANGLER"
+
+# Recompute the combined table once a day (03:17 UTC)
+[triggers]
+crons = ["17 3 * * *"]

@@ -1,0 +1,432 @@
+{
+  "_readme": "Relay settings. Cloud models are tried top to bottom; the first one with quota left answers. Edit freely, no restart needed.",
+  "local": {
+    "base_url": "http://127.0.0.1:11434",
+    "model": "inkling-2-mini:26b-a5b",
+    "num_ctx": 8192,
+    "keep_alive": "5m",
+    "autostart": true,
+    "start_timeout": 180,
+    "_gpu_note": "Design rule: the graphics card is used only when asked. Ollama does not start with Windows; Relay starts it for local or private requests, Auto mode uses the free cloud while it is off, a model unloads 5 minutes after its last answer, and Stop-AI.bat (or 'relay stop') frees the card at once.",
+    "think_by_default": false,
+    "max_input_chars": 12000,
+    "backup_model": "qwen3.8:27b",
+    "_speed_note": "Measured 2026-11-27 on RTX 4070 Ti: inkling-2-mini ~27 tokens/s writing (it reasons silently ~100 tokens first), qwen3.8:27b ~8 tokens/s. Both ~half on GPU. Inputs over 12,000 chars go to cloud unless Private is on."
+  },
+  "_cloud_order_note": "Order changed 2026-11-27 13:40 from the live test: Groq first (1.4 s, about 1,000 a day, does not train on data, so it also gets his non-sensitive memory); OpenRouter Ling and Gemma second (often rate-limited upstream); Gemini 3.8 Flash third (8 to 76 s, 30 s cut-off); Flash-Lite; OpenRouter's random free pick last (it wrote a 10,000-token answer in 65 s).",
+  "cloud": [
+    {
+      "name": "groq",
+      "label": "Groq (free tier)",
+      "base_url": "https://api.groq.com/openai/v1",
+      "key_env": "GROQ_API_KEY",
+      "signup": "https://console.groq.com/keys",
+      "note": "Very fast, about 1,000 requests a day, weaker models.",
+      "no_training": true,
+      "_privacy_note": "Groq's services agreement bars training on inputs and outputs (checked 27 Nov 2026), so it may get his non-sensitive personal memory. Gemini free tier and OpenRouter free hosts may train, so they get style rules only.",
+      "models": [
+        {
+          "id": "openai/gpt-oss-120b",
+          "daily_limit": 1000
+        }
+      ]
+    },
+    {
+      "name": "openrouter",
+      "label": "OpenRouter (free models)",
+      "base_url": "https://openrouter.ai/api/v1",
+      "key_env": "OPENROUTER_API_KEY",
+      "signup": "https://openrouter.ai/keys",
+      "note": "50 free requests a day across all free models (1,000 a day after a one-time US$10 credit purchase).",
+      "daily_limit": 50,
+      "headers": {
+        "X-Title": "Relay"
+      },
+      "models": [
+        {
+          "id": "inclusionai/ling-3.2-flash:free"
+        },
+        {
+          "id": "google/gemma-4-31b-it:free"
+        }
+      ]
+    },
+    {
+      "name": "gemini",
+      "label": "Google Gemini 3.8 Flash (free tier)",
+      "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "key_env": "GEMINI_API_KEY",
+      "signup": "https://aistudio.google.com/apikey",
+      "note": "Strong but slow on the free tier; Google may use free-tier prompts to improve its products.",
+      "timeout": 30,
+      "models": [
+        {
+          "id": "gemini-3.8-flash",
+          "daily_limit": 20
+        }
+      ]
+    },
+    {
+      "name": "gemini-lite",
+      "label": "Google Gemini Flash-Lite (free tier)",
+      "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+      "key_env": "GEMINI_API_KEY",
+      "signup": "https://aistudio.google.com/apikey",
+      "note": "Large free allowance, lighter model; Google may use free-tier prompts.",
+      "timeout": 30,
+      "models": [
+        {
+          "id": "gemini-3.5-flash-lite",
+          "daily_limit": 500
+        }
+      ]
+    },
+    {
+      "name": "openrouter-auto",
+      "label": "OpenRouter auto pick (last resort)",
+      "base_url": "https://openrouter.ai/api/v1",
+      "key_env": "OPENROUTER_API_KEY",
+      "signup": "https://openrouter.ai/keys",
+      "note": "OpenRouter picks a random free model: often a slow reasoning model with very long answers, so it is tried last.",
+      "timeout": 45,
+      "headers": {
+        "X-Title": "Relay"
+      },
+      "models": [
+        {
+          "id": "openrouter/free"
+        }
+      ]
+    }
+  ],
+  "router": {
+    "_classifier_note": "hybrid = instant rules for clear cases, local model only for longer unclear requests; local = always ask the model; rules = never ask the model",
+    "classifier": "hybrid",
+    "hybrid_min_chars": 200,
+    "classifier_timeout": 90,
+    "classifier_max_tokens": 400,
+    "long_input_chars": 12000,
+    "handoff_url": "https://claude.ai/new",
+    "prefer_cloud": true,
+    "_prefer_cloud_note": "Design decision: Auto uses the free cloud over the local model when it can; local is for Private, sensitive and offline use.",
+    "claude_chats_cloud": false
+  },
+  "privacy": {
+    "enabled": true,
+    "_note": "Rule 39: requests with sensitive details (IDs, card or bank numbers, keys, passwords, phone, email, address, health, money details, names in data/private_terms.txt) never go to a cloud model."
+  },
+  "memory": {
+    "enabled": true,
+    "local_budget_chars": 4000,
+    "cloud_budget_chars": 2500,
+    "_note": "The free models get his Claude memory: the local model all of it, Groq the non-sensitive part, other clouds only the style rules."
+  },
+  "learning": {
+    "shadow_until": "2026-12-06",
+    "min_evidence": 5,
+    "pass_rate": 0.8,
+    "fail_rate": 0.6,
+    "_note": "Testing period (rule 32): until shadow_until, every routed task is also answered by Claude and compared. Set shadow to false to stop early.",
+    "free_use_local": false,
+    "_free_use_local_note": "False: in Claude chats free mode uses the free cloud, then Haiku, then Sonnet (design decision)."
+  },
+  "shared": {
+    "_note": "Shared learning (rule 78): when enabled, about every 30 minutes sends anonymous rating and judge verdict counts (model, effort, task type, size, surface, good/ok/bad) to the relay-learning Worker and gets the pooled counts back. Never prompts, never names. Off in this copy: to pool counts, run your own Worker (cloud/README.md), set its address as endpoint and enabled to true.",
+    "enabled": false,
+    "endpoint": "https://relay-learning.example.invalid"
+  },
+  "api_budget": {
+    "_note": "Hard cap on the Anthropic API router (owner, 27 Nov 2026): rupees per calendar month in Indian time, checked before each call with its worst-case cost.",
+    "monthly_inr": 300,
+    "inr_per_usd": 88
+  },
+  "judge": {
+    "_note": "Reply checks on the Anthropic API for two weeks, then none, ever (owner, 28 Nov). Week 1: at most Rs 400 in total, week 2: Rs 250, nothing carried over, no daily limit (rule 201). Picker tracking (picker_shadow.py, rule 198) is paid from the same money. The two weeks start at window_start (this copy only: build_pack never ships it). See judge.py.",
+    "enabled": true,
+    "inr_per_usd": 88,
+    "window_days": 14,
+    "window_start": "2026-11-28T22:41:46+05:30",
+    "week_total_inr": [400, 250]
+  },
+  "effort_test": {
+    "_note": "One-week measurement of router_v5.opus_floor medium (owner switched it on 4 Dec 2026): records Opus picks of the kinds opus_floor_for lets run at medium, at medium and at high, with his dislike, the auto-judge and redos; changes no pick. Off: enabled false (the measuring only; opus_floor high undoes the change). Report and verdict: python eval/effort_test_report.py. See effort_test.py.",
+    "enabled": false,
+    "days": 7
+  },
+  "haiku_helpers": {
+    "_note": "One-week test (owner, 4 Dec 2026): a helper the hook would give Sonnet, with a clear brief that carries its own check, starts on Haiku; a Sonnet helper checks it (RELAY CHECK) and Sonnet redoes it on FAIL (SONNET REDO). Rule 137: Haiku never checks. No API call: helpers run in his Claude Code chats. Ends after 7 days, stops early at 30% redone. Off: enabled false. Report: python eval/haiku_helpers_report.py. See haiku_helpers.py.",
+    "enabled": false,
+    "days": 7
+  },
+  "router_v5": {
+    "_note": "Trained router v5 (owner approved 28 Nov 2026). Code tab follow-ups: v5 picks the model, from the chat itself (followup.py, 29 Nov: Haiku reads the last turns, about Rs 0.04, counted in api_budget; 'rag' is the older way with 8 examples; offline v5 when no key, no budget or a failure), never below Sonnet except a plain light message. Everywhere else the rules keep the model and v5 sets the effort. enough_conf below 0.9 never goes below the rules' model. enabled false gives the old behaviour exactly.",
+    "enabled": true,
+    "opus_floor": "high",
+    "_opus_floor": "Lowest effort v5 may give Opus. high (as before) or medium: medium on simple kinds only, high kept for hard, high-stakes, stuck, risk and serious medical messages (route_hook.opus_floor_for, 4 Dec 2026). This copy ships high; medium lowers Opus effort on simple kinds of work.",
+    "code_followups": "chat",
+    "risk": "balanced",
+    "first_effort": {"haiku": "high"}
+  },
+  "smart_router": {
+    "_note": "Haiku 5.5 classifies the first message of a chat and any message the rules are unsure about. Key: only the user environment variable RELAY_ANTHROPIC_API_KEY (never stored in a file). Relay never uses ANTHROPIC_API_KEY, even if key_env says so. Rules answer instantly when it is off, slow, or the budget is used up.",
+    "enabled": true,
+    "model": "claude-haiku-5-5",
+    "base_url": "https://api.anthropic.com",
+    "anthropic_version": "2026-10-21",
+    "key_env": "ANTHROPIC_API_KEY",
+    "max_tokens": 120,
+    "hook_timeout": 2.5,
+    "server_timeout": 6,
+    "handover_timeout": 40,
+    "pause_seconds": 60,
+    "price_per_mtok": {
+      "input": 0.1,
+      "output": 0.5,
+      "cache_write_x": 1.25,
+      "cache_read_x": 0.1
+    }
+  },
+  "extension": {
+    "_note": "The Brave extension's id (its manifest pins the key, so it is the same on both PCs). Empty = no extension is served; local helpers send no Origin and are still served.",
+    "ext_id": "flaedcmdbiobpellclbojnliakgjkidb"
+  },
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8765
+  },
+  "claude_mem_full": false,
+  "_claude_mem_full_note": "true: if the claude-mem plugin is installed, the server lets it save until the Claude limit is used up, by editing claude-mem's settings and worker file and restarting its worker (claude_mem_full.py). false: Relay never touches claude-mem. The public copy ships false.",
+  "cloud_settings_roots": [],
+  "code_tab": {
+    "chip": true
+  },
+  "switch": {
+    "_readme": "Switch pay-back (rule 108, fixed 4 Dec 2026). real_steps true: a turn counts as the requests this chat's turns really take (turn_cost.read_steps, median of the last 8 finished turns), not the fixed 2, in the Code tab warning and the chips' switch line. false = the old fixed 2.",
+    "real_steps": true
+  },
+  "true_savings": {
+    "_readme": "True savings (4 Dec 2026): true_savings.py writes data/true_savings.json next to daily_savings.json, for the True savings page. It counts the full re-read of a mid-chat switch, failed cheaper turns, the test-day rule and Relay's own spend. Read-only, no API call. false = the file is not written and the page says so. The dashboard figure is never changed by this.",
+    "enabled": false
+  },
+  "proof": {
+    "_readme": "Weekly proof (4 Dec 2026): a quarter of judged messages are sealed (never trained on); once a week proof_weekly.py scores the router's rule fixed the week before on them, next to always-Sonnet and a same-cost Sonnet and Opus mix. No API call of its own; the judged messages come from the judge's weekly money. false = nothing is sealed and nothing is scored.",
+    "enabled": false
+  },
+  "offload": {
+    "_readme": "Free model offload (offload.py; free models only since 4 Dec 2026). Off until `relay offload on` (or enabled true here) AND a provider below has a key. Claude sends small self-contained tasks through the MCP tool `offload`. Nothing paid is ever called: a provider or model with paid, flat_monthly_usd or a price is refused (offload.PaidRefused). privacy \"loose\": names, phones, emails and addresses may go; secrets (keys, passwords, codes, card, bank and ID numbers), health and money details never do; \"strict\" = the old gate. catalog true: each provider's model list is read at most once a day (data/offload_catalog.json) and the newest model its \"catalog\" rule allows is used after one tiny smoke call; the pinned \"models\" always follow. answer_check true: an answer with a number, link, email or name that is not in the task goes back to Claude. When every free model fails, Claude does the task itself; nothing is paid. Daily limits are shared with the free cloud tier in data/usage.db. Facts checked 4 Dec 2026; free tiers change often. Limit: the privacy gate is a backstop that catches labelled secrets (a password, code or CVV named as one); a secret with no label at all cannot be recognised, so Claude must never put one in an offloaded task.",
+    "enabled": false,
+    "privacy": "strict",
+    "catalog": true,
+    "answer_check": true,
+    "max_task_chars": 60000,
+    "max_tokens": 2000,
+    "max_tokens_cap": 8000,
+    "timeout": 60,
+    "max_attempts": 4,
+    "check_retries": 1,
+    "batch_max": 8,
+    "parallel": 4,
+    "per_provider_parallel": 2,
+    "kind_min_verdicts": 5,
+    "kind_min_rate": 0.5,
+    "provider_min_verdicts": 3,
+    "provider_min_rate": 0.4,
+    "hint": true,
+    "claude_model": "",
+    "providers": [
+      {
+        "name": "groq",
+        "label": "Groq (free tier)",
+        "base_url": "https://api.groq.com/openai/v1",
+        "key_env": "GROQ_API_KEY",
+        "signup": "https://console.groq.com/keys",
+        "no_training": true,
+        "_note": "Private: no training, no retention by default. About 30 requests a minute, 1,000 a day and 200,000 tokens a day per model (Groq's table; check console settings/limits).",
+        "catalog": {
+          "free": "listed",
+          "allow": [
+            "^openai/gpt-oss-\\d+b$",
+            "^qwen/qwen\\d",
+            "^moonshotai/kimi",
+            "^meta-llama/llama-4",
+            "^llama-3\\.3-70b"
+          ],
+          "deny": [
+            "guard",
+            "safeguard",
+            "whisper",
+            "orpheus",
+            "tts",
+            "prompt"
+          ],
+          "fast": [
+            "(?<![\\d.])(?:20|8)b\\b",
+            "instant"
+          ],
+          "max_models": 2,
+          "daily_limit": 1000,
+          "reasoning_tokens": 1024
+        },
+        "models": [
+          {
+            "id": "openai/gpt-oss-120b",
+            "daily_limit": 1000,
+            "context_tokens": 131000,
+            "strength": "strong",
+            "reasoning_tokens": 1024
+          },
+          {
+            "id": "openai/gpt-oss-20b",
+            "daily_limit": 1000,
+            "context_tokens": 131000,
+            "speed": "fast",
+            "reasoning_tokens": 512
+          }
+        ]
+      },
+      {
+        "name": "cloudflare",
+        "label": "Cloudflare Workers AI (free plan)",
+        "base_url": "https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1",
+        "key_env": "CLOUDFLARE_API_TOKEN",
+        "signup": "https://dash.cloudflare.com/profile/api-tokens",
+        "no_training": true,
+        "daily_limit": 150,
+        "_note": "Private: no training. 10,000 Neurons a day for all models together, reset 00:00 UTC: about 150 small tasks on gpt-oss-120b. Needs a Workers AI token and the account id (CLOUDFLARE_ACCOUNT_ID).",
+        "models": [
+          {
+            "id": "@cf/openai/gpt-oss-120b",
+            "context_tokens": 32000,
+            "strength": "strong",
+            "reasoning_tokens": 1024
+          },
+          {
+            "id": "@cf/meta/llama-3.1-8b-instruct-fp8-fast",
+            "context_tokens": 8000,
+            "speed": "fast"
+          }
+        ]
+      },
+      {
+        "name": "gemini",
+        "label": "Google Gemini (free tier)",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "key_env": "GEMINI_API_KEY",
+        "signup": "https://aistudio.google.com/apikey",
+        "no_training": false,
+        "_note": "The free tier is used to improve Google's products: fine under the loose rule (names, phones, emails and addresses allowed; secrets, health and money never). About 20 requests a day on Flash. Gemini 4 models use codenames (gemini-4-hydrogen is free, carbon and neon are not): none is allowed until the owner adds a free one by name to allow.",
+        "catalog": {
+          "free": "listed",
+          "allow": [
+            "^gemini-\\d+(\\.\\d+)?-flash(-preview)?$"
+          ],
+          "deny": [
+            "image",
+            "tts",
+            "live",
+            "audio"
+          ],
+          "max_models": 1,
+          "daily_limit": 20,
+          "reasoning_tokens": 1024
+        },
+        "models": [
+          {
+            "id": "gemini-3.8-flash",
+            "daily_limit": 20,
+            "context_tokens": 200000,
+            "strength": "strong",
+            "reasoning_tokens": 1024
+          }
+        ]
+      },
+      {
+        "name": "gemini-lite",
+        "label": "Google Gemini Flash-Lite (free tier)",
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "key_env": "GEMINI_API_KEY",
+        "signup": "https://aistudio.google.com/apikey",
+        "no_training": false,
+        "catalog": {
+          "free": "listed",
+          "allow": [
+            "^gemini-\\d+(\\.\\d+)?-flash-lite$"
+          ],
+          "deny": [
+            "image",
+            "tts",
+            "live",
+            "audio"
+          ],
+          "fast": [
+            "lite"
+          ],
+          "max_models": 1,
+          "daily_limit": 500
+        },
+        "models": [
+          {
+            "id": "gemini-3.5-flash-lite",
+            "daily_limit": 500,
+            "context_tokens": 200000,
+            "speed": "fast"
+          }
+        ]
+      },
+      {
+        "name": "openrouter",
+        "label": "OpenRouter (free models)",
+        "base_url": "https://openrouter.ai/api/v1",
+        "key_env": "OPENROUTER_API_KEY",
+        "signup": "https://openrouter.ai/keys",
+        "no_training": false,
+        "daily_limit": 50,
+        "_note": "50 free requests a day for all free models together (1,000 after a one-time US$10 purchase: raise daily_limit then). The free model's host may log and train. Only ids ending in \":free\" with every price 0 are used. DeepSeek's own API is paid; its models come only as OpenRouter :free ids.",
+        "catalog": {
+          "free": "price_zero",
+          "allow": [
+            "^deepseek/deepseek-",
+            "^nvidia/nemotron",
+            "^qwen/qwen",
+            "^google/gemma",
+            "^meta-llama/llama"
+          ],
+          "deny": [
+            "vl",
+            "omni",
+            "vision",
+            "lyria",
+            "guard",
+            "embed",
+            "toolcall",
+            "audio",
+            "image",
+            "^openrouter/",
+            "distill"
+          ],
+          "fast": [
+            "lightning",
+            "\\bnano\\b",
+            "\\bmini\\b",
+            "flash-lite"
+          ],
+          "max_models": 2,
+          "reasoning_tokens": 1024
+        },
+        "models": [
+          {
+            "id": "nvidia/nemotron-3-ultra-550b-a55b:free",
+            "context_tokens": 32000,
+            "strength": "strong",
+            "reasoning_tokens": 1024
+          },
+          {
+            "id": "google/gemma-4-31b-it:free",
+            "context_tokens": 32000,
+            "speed": "fast"
+          }
+        ]
+      }
+    ]
+  }
+}

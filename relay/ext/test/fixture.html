@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Relay fixture (stand-in for claude.ai)</title>
+<style>
+  body { font-family: sans-serif; margin: 0; }
+  #box { position: fixed; left: 120px; right: 120px; bottom: 30px; border: 1px solid #999; border-radius: 12px; padding: 8px; background: #fff; }
+  #composer { min-height: 40px; outline: none; }
+  [role="menu"] { position: fixed; left: 300px; bottom: 100px; background: #eee; border: 1px solid #888; padding: 4px; }
+  [role="menu"] [role] { padding: 3px 8px; cursor: default; }
+</style>
+</head>
+<body>
+<!-- Mirrors the pieces of claude.ai Relay touches: same test ids, same aria-label shape, a Radix-like menu that
+     opens on pointerdown, radio items "<Model> <version>" + description, an "Effort" + level submenu and a
+     "More models" submenu. As on the live site (checked 28 Nov 2026), a row's name and its note are separate
+     elements with no space between them. Query options: nopicker=1, missing=<model>, moreOnly=<model>, stuck=1,
+     noEffort=1 (no effort row), effort=<Level>,
+     model=<Opus|Sonnet|Haiku>. -->
+<div id="box">
+  <div id="composer" data-testid="chat-input" class="ProseMirror" contenteditable="true" role="textbox" aria-label="Write your prompt"></div>
+  <span id="pickerslot"></span>
+  <button id="send" data-testid="chat-input-send" aria-label="Send message">Send</button>
+</div>
+<div id="thread"></div>
+<pre id="pagelog"></pre>
+<script>
+(function () {
+  var q = new URLSearchParams(location.search);
+  var VERSIONS = { Opus: 'Opus 5.5', Sonnet: 'Sonnet 5.5', Haiku: 'Haiku 5.5' };
+  var OLDER = { Sonnet: 'Sonnet 4.5', Haiku: 'Haiku 4.5', Opus: 'Opus 4.1' };
+  var model = q.get('model') || 'Opus', effort = q.get('effort') || 'High';
+  var stuck = q.get('stuck') === '1';
+  var missing = q.get('missing'), moreOnly = q.get('moreOnly');
+  var picker = null, menu = null, sub = null;
+  window.pageStats = { sends: 0, enterSeen: 0, enterPrevented: 0, keydowns: 0, extraUsage: 0 };
+
+  function label() { return 'Model: ' + VERSIONS[model] + ' ' + effort; }
+  function setLabel() { if (picker) { picker.setAttribute('aria-label', label()); picker.textContent = label(); } }
+
+  if (q.get('nopicker') !== '1') {
+    picker = document.createElement('button');
+    picker.setAttribute('data-testid', 'model-selector-dropdown');
+    picker.setAttribute('aria-haspopup', 'menu');
+    document.getElementById('pickerslot').appendChild(picker);
+    setLabel();
+    picker.addEventListener('pointerdown', function (e) { e.preventDefault(); toggle(); });  // Radix opens on pointerdown
+  }
+
+  function closeAll() {
+    var had = !!menu;
+    [menu, sub].forEach(function (m) { if (m && m.parentNode) m.parentNode.removeChild(m); }); menu = sub = null;
+    if (had && picker) picker.focus();    // claude.ai puts focus back on the menu button
+  }
+  function item(parent, role, text, onclick) {
+    var d = document.createElement('div');
+    d.setAttribute('role', role);
+    if (role === 'menuitemradio') d.setAttribute('aria-checked', 'false');
+    // a list is the row's name and its notes, each in its own element: textContent glues them ("EffortLow")
+    [].concat(text).forEach(function (part) { d.appendChild(document.createElement('span')).textContent = part; });
+    d.style.display = 'block';
+    d.addEventListener('click', onclick);
+    parent.appendChild(d);
+    return d;
+  }
+  function pickModel(m, hold) { return function () { if (!stuck && !hold) { model = m; setLabel(); } closeAll(); }; }
+  function openSub(items, left) {
+    if (sub && sub.parentNode) sub.parentNode.removeChild(sub);
+    sub = document.createElement('div'); sub.setAttribute('role', 'menu'); sub.style.left = left;
+    items.forEach(function (it) { item(sub, it[0], it[1], it[2]); });
+    document.body.appendChild(sub);
+  }
+  function toggle() {
+    if (menu) { closeAll(); return; }
+    menu = document.createElement('div'); menu.setAttribute('role', 'menu');
+    ['Opus', 'Sonnet', 'Haiku'].forEach(function (m) {
+      if (m === missing || m === moreOnly) return;
+      item(menu, 'menuitemradio', [VERSIONS[m], 'Great for ' + m.toLowerCase() + ' things'], pickModel(m));
+    });
+    // an unrelated item that also starts with "Extra", listed before the effort submenu opens: it must never be picked
+    item(menu, 'menuitem', 'Extra usage', function () { window.pageStats.extraUsage++; closeAll(); });
+    if (q.get('noEffort') !== '1') item(menu, 'menuitem', ['Effort', effort], function () {
+      openSub([['menuitemradio', 'Low', function () { effort = 'Low'; setLabel(); closeAll(); }],
+               ['menuitemradio', ['Medium', 'Recommended'], function () { effort = 'Medium'; setLabel(); closeAll(); }],
+               ['menuitemradio', ['High', 'Recommended'], function () { effort = 'High'; setLabel(); closeAll(); }],
+               ['menuitemradio', 'Extra', function () { effort = 'Extra'; setLabel(); closeAll(); }]], '520px');
+    });
+    item(menu, 'menuitem', 'More models', function () {
+      var older = [];
+      ['Opus', 'Sonnet', 'Haiku'].forEach(function (m) {
+        if (m === missing) return;
+        if (m === moreOnly) {   // an older release listed first: Relay must pick the newest one
+          older.push(['menuitemradio', [OLDER[m], 'Older release'], pickModel(m, true)]);
+          older.push(['menuitemradio', [VERSIONS[m], 'Smaller and quicker'], pickModel(m)]);
+        }
+        else older.push(['menuitemradio', [OLDER[m], 'Older release'], pickModel(m, true)]);
+      });
+      openSub(older, '520px');
+    });
+    document.body.appendChild(menu);
+  }
+
+  var comp = document.getElementById('composer');
+  // The page's own Enter handler: it must receive Enter untouched.
+  comp.addEventListener('keydown', function (e) {
+    window.pageStats.keydowns++;
+    if (e.key === 'Enter') { window.pageStats.enterSeen++; setTimeout(function () { if (e.defaultPrevented) window.pageStats.enterPrevented++; }, 0); }
+  });
+  document.getElementById('send').addEventListener('click', function () { window.pageStats.sends++; });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeAll(); });
+  // A fake reply, the way the page does it: the user message appears, a stop button shows while the answer streams
+  // in pieces, then the stop button goes and the message action buttons (Copy, Retry) appear under the reply.
+  // It never touches the composer or the send button; the model shown in the picker is whatever it is at the start.
+  var thread = document.getElementById('thread');
+  function streamReply(pieces, gapMs) {
+    var u = document.createElement('div'); u.setAttribute('data-testid', 'user-message'); u.textContent = 'a question'; thread.appendChild(u);
+    var a = document.createElement('div'); a.setAttribute('data-testid', 'assistant-message'); thread.appendChild(a);
+    var body = a.appendChild(document.createElement('div'));
+    a.setAttribute('data-is-streaming', 'true');
+    var stop = document.createElement('button'); stop.setAttribute('aria-label', 'Stop response'); stop.textContent = 'Stop';
+    document.body.appendChild(stop);
+    return new Promise(function (resolve) {
+      var i = 0;
+      (function step() {
+        if (i < pieces) { body.textContent += 'word' + i + ' '; i++; setTimeout(step, gapMs); return; }
+        stop.remove();
+        a.setAttribute('data-is-streaming', 'false');
+        var row = a.appendChild(document.createElement('div')); row.setAttribute('data-testid', 'message-actions');
+        ['Copy', 'Retry', 'Give positive feedback', 'Give negative feedback'].forEach(function (n) {
+          var b = document.createElement('button'); b.setAttribute('aria-label', n); b.textContent = n; row.appendChild(b);
+          if (n === 'Retry') b.setAttribute('data-testid', 'action-bar-retry');
+        });
+        resolve();
+      })();
+    });
+  }
+  window.pageApi = { label: label, closeAll: closeAll, menuOpen: function () { return !!menu; }, streamReply: streamReply,
+                     setModel: function (m) { model = m; setLabel(); } };
+})();
+</script>
+<script src="scenarios.js"></script>
+</body>
+</html>

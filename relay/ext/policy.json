@@ -1,0 +1,1359 @@
+{
+ "version": 1,
+ "exported_at": "2026-11-30T06:25:15Z",
+ "source_hash": "127d3254205518a6",
+ "space": [
+  9,
+  10,
+  11,
+  12,
+  13,
+  28,
+  29,
+  30,
+  31,
+  32,
+  133,
+  160,
+  5760,
+  8192,
+  8193,
+  8194,
+  8195,
+  8196,
+  8197,
+  8198,
+  8199,
+  8200,
+  8201,
+  8202,
+  8232,
+  8233,
+  8239,
+  8287,
+  12288
+ ],
+ "added": {
+  "first": "Answer the questions and do any research first, then split the building.",
+  "how": "Run multiple subagents, on whichever models fit, to complement this where it helps, and check what they return. Split only the parts that are truly independent and each real work, and give each subagent the shared brief and my test rule (run each test once, twice at most)."
+ },
+ "categorize": {
+  "categories": [
+   "chat",
+   "rewrite_edit",
+   "summarise_extract",
+   "translate",
+   "explain_concept",
+   "factual_qa",
+   "brainstorm",
+   "writing_long",
+   "simple_code",
+   "coding_agentic",
+   "debugging",
+   "analysis_reasoning",
+   "research_current",
+   "finance_valuation",
+   "legal_medical",
+   "planning_personal",
+   "file_document",
+   "deliverable"
+  ],
+  "priority": [
+   "legal_medical",
+   "finance_valuation",
+   "deliverable",
+   "file_document",
+   "coding_agentic",
+   "debugging",
+   "translate",
+   "summarise_extract",
+   "rewrite_edit",
+   "writing_long",
+   "research_current",
+   "analysis_reasoning",
+   "planning_personal",
+   "simple_code",
+   "brainstorm",
+   "explain_concept",
+   "factual_qa",
+   "chat"
+  ],
+  "rules": {
+   "rewrite_edit": [
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(rewrite|re\\x2dwrite|reword|rephrase|paraphrase|proofread|polish|reply sounds)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 4
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))fix (?:the )?(?:grammar|typos?|spelling|punctuation)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))grammar(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 4
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))make (?:this|it|that) (?:shorter|longer|punchier|clearer|simpler|more [\\p{L}\\p{N}_]+|less [\\p{L}\\p{N}_]+|sound)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 4
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(shorten|condense|tighten|trim|cut (?:it )?short)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 4
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(sound more|less awkward|tone down|more professional|more formal|more casual)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 3
+    }
+   ],
+   "summarise_extract": [
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(summari[sz]e|summary|summarisation|tl\\x3b?dr|key takeaways?|takeaways?|boil (?:this )?down)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 4
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(extract|pull out|action items?|bullet points?|main points?|key points?|in \\p{Nd}+ bullets?)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 4
+    }
+   ],
+   "translate": [
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(translate|translation|how do you say|how to say)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 5
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:in|to|into|for) (?:hindi|french|spanish|german|japanese|chinese|korean|italian|arabic|portuguese|russian|tamil|marathi|gujarati|bengali|telugu|urdu|english|dutch|turkish|mandarin)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 3
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))from (?:hindi|french|spanish|german|japanese|chinese|korean|italian|arabic|portuguese|russian|tamil|marathi|gujarati|bengali|telugu|urdu|english|dutch|turkish|mandarin) to (?:hindi|french|spanish|german|japanese|chinese|korean|italian|arabic|portuguese|russian|tamil|marathi|gujarati|bengali|telugu|urdu|english|dutch|turkish|mandarin)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 5
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:hindi|french|spanish|german|japanese|chinese|korean|italian|arabic|portuguese|russian|tamil|marathi|gujarati|bengali|telugu|urdu|english|dutch|turkish|mandarin) (?:for|word for|translation)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 4
+    }
+   ],
+   "explain_concept": [
+    {
+     "re": {
+      "src": "^[^\\p{L}\\p{N}_]*(?:explain|how does|how do)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 3
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(explain|eli5|like i\\x27?m 5|like im 5|like i am five|in simple terms|layman)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 4
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))difference between(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 4
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))how (?:does|do) [^\\n]{0,40}(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))work(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 4
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))what (?:is|are) an? [\\p{L}\\p{N}_]+",
+      "flags": "iu"
+     },
+     "w": 2
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))like im 5(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))like i\\x27?m 5(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 3
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(mock interview|interview me|quiz me|drill me|test me on)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 6
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(technical interview|behaviou?ral interview|(?:cv|resume)[- ]?based (?:interview|questions)|take (?:a|an) [\\p{L}\\p{N}_ \\x2c\\+]{0,30}interview|bullpen)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 6
+    }
+   ],
+   "factual_qa": [
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))what (?:does|do) (?!you(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_])))[\\p{L}\\p{N}_\\x26\\/\\.-]+ mean(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))meaning of(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))definition of(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 5
+    },
+    {
+     "re": {
+      "src": "^[^\\p{L}\\p{N}_]*(?:how do i|how can i|how to)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 4
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(capital of|population of|who (?:wrote|invented|discovered|founded|painted|is|was)|when did|when was|how many|how much (?:is|does|are)|how tall|how far|how old|how long (?:is|does|are)|where is|which country|what year|how big|how fast)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 4
+    },
+    {
+     "re": {
+      "src": "^what(?:\\x27s| is| was) the (?!latest|current|best)",
+      "flags": "iu"
+     },
+     "w": 2
+    }
+   ],
+   "brainstorm": [
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(brainstorm[\\p{L}\\p{N}_]*|ideas?|catchy|taglines?|slogans?|suggest(?:ions)? (?:some|a few))(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 4
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(names? for|name ideas|ideas for|what are some|things i could|suggest some)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 4
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))questions? (?:an? |the )?[\\p{L}\\p{N}_]+ (?:would|might|will|could) ask(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))interview questions?(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 4
+    }
+   ],
+   "writing_long": [
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(cover letter|essay|blog post|linkedin post|newsletter|speech|statement of purpose|personal statement|thank you note)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 4
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(write|draft|compose)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))[^\\n]{0,40}(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(email|e\\x2dmail|letter|post|article|report|speech|message|story|essay)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 5
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))\\p{Nd}{3,4}[- ]?words?(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 4
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(short|quick|brief|polite|cold|follow\\x2d?up)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))[^\\n]{0,15}(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(email|e\\x2dmail|message|note|reply|dm)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 3
+    }
+   ],
+   "simple_code": [
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(regex|regular expression|python|javascript|typescript|sql|bash|powershell|html|css|java|c\\+\\+|excel formula|function|script|one\\x2d?liner|snippet|query|dicts?|array|loop)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 2
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(write|give me|how do i|how to)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))[^\\n]{0,40}(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(function|script|regex|query|snippet|program|formula)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 4
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(sort|reverse|split|parse|filter)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))[^\\n]{0,30}(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(list|string|array|dict|file|csv|json)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 3
+    }
+   ],
+   "coding_agentic": [
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(build|create|make|develop|code|set up|setup)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))[^\\n]{0,25}(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(app|application|website|web app|dashboard|bot|extension|saas|api|backend|frontend|site|tool|project)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 5
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(refactor[\\p{L}\\p{N}_]*|codebase|repo|repository|monorepo|across the|multi\\x2d?file|all the components|pull request|commit|deploy[\\p{L}\\p{N}_]*|next\\.?js|react|supabase|firebase|docker|vercel|claude code|npm install|pip install|migration|implement)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 3
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(add|implement|build) (?:a |an |the )?(?:feature|login|auth|dark mode|page|endpoint|component)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 4
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(project|module|components?)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 2
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(install(?:ed|ing)?|set ?up|set it up|stress test|automatically|automate|hook|sub\\x2d?agents?|agents?|orchestrator|dashboard|extension|telegram bot|jarvis|skill|turn (?:it )?(?:on|off)|make it so|make sure (?:it|that|the)|can you (?:make|add|change|update|remove|set|go)|i want (?:you|it) to|it should|add (?:a|an|some|the) [\\p{L}\\p{N}_]+|optimi[sz]e)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 3
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(my (?:pc|phone|laptop|monitor|app|apps|browser|bot|setup|agent|printer|router|wi\\x2d?fi|headphones|earbuds|speakers?|gpu|cpu|fans?|drivers?|bluetooth|keyboard|mouse)|on my (?:pc|phone|screen))(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 2
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(connect to my|take (?:access|control)|check my (?:pc|computer|system|laptop))(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 3
+    }
+   ],
+   "debugging": [
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(traceback|keyerror|typeerror|valueerror|nameerror|exception|stack ?trace|segfault|module not found|cannot find module|syntaxerror)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 5
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(error|errors|crash[\\p{L}\\p{N}_]*|bugs?|not working|doesn\\x27?t work|broken|fails?|failing|throwing|undefined|why is my|idk why|returns none|null pointer)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 4
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))fix(?:ing)?(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 2
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(not (?:working|showing|opening|picking|loading|responding|coming)|isn\\x27?t (?:working|showing|opening)|still (?:not|no|broken|happening)|didn\\x27?t work|stopped working|keeps? (?:logging|crashing|failing|missing)|problem|issues?|why (?:is|are|does|did|can\\x27?t|isn\\x27?t|aren\\x27?t)|can\\x27?t (?:see|find|open|tell)|getting missed|missed|delay|lag|choppy|slow|wrong|weird|glitch[\\p{L}\\p{N}_]*|stuck|frozen|freez[\\p{L}\\p{N}_]*)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 3
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))((?:find|figure) out why|keeps? (?:going|dropping|disconnecting|turning)|offline|disconnect[\\p{L}\\p{N}_]*)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 3
+    }
+   ],
+   "analysis_reasoning": [
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(calculate|solve|derive|prove|probability|expected value|pros and cons|compare|analy[sz]e|analysis|step by step|equation|which is better|trade\\x2d?offs?)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 4
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(mph|km\\/?h|train leaves|when (?:do|will) they meet|chance of)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 6
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(versus|vs\\.?|logic|reasoning|trend|trends)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 2
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(ltv|cagr|churn|breakeven|break\\x2deven|roi|conversion rate|gross margin|per user)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 4
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))which is better(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))pros and cons(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))expected value(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 3
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(jd|job description|decode this|this role|the role|worth applying|day to day)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 5
+    }
+   ],
+   "research_current": [
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(latest|news|today|tonight|this week|this month|right now|currently|current|last night|yesterday|recent|recently|breaking|trending)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 3
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(price of|who won|score|release date|rate decision|what happened|stock price|live)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 3
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))2026(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))2027(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 2
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(research|google|search (?:the )?(?:web|internet|online)|on the internet|look up|(?:give|send|share) me (?:the |a )?link|where (?:can|do) i (?:buy|get)|cheapest|which (?:one )?(?:should i|to) buy|github repo[\\p{L}\\p{N}_]*|with the price|examples of)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 4
+    }
+   ],
+   "finance_valuation": [
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(dcf|valuation|investment memo|investment note|undervalued|overvalued|comps|comparables?|ev ?\\/ ?ebitda|price target|target price|lbo|equity research|pitch deck|discounted cash flow|financial model|series [a-e]|pre\\x2d?money|post\\x2d?money|invest in (?:this|a|an|the))(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 5
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(stocks?|shares|acquisition|merger|ipo|p\\/?e ratio|multiples|(?:valuation|exit|entry|trading|ev|sector) multiple|earnings|equity|portfolio|wacc|irr|npv|balance sheet|term sheet|due diligence|cash flows?|value (?:a|an|the|this)|10\\x2d?q|m\\x26a)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 3
+    }
+   ],
+   "legal_medical": [
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(legal|legally|lawsuit|sue|contract|clause|non[- ]?compete|nda|lawyer|attorney|liability|enforceable|landlord|tenant|copyright|trademark|gdpr|court|medicine|medication|symptoms?|fever|diagnos[\\p{L}\\p{N}_]*|dosage|side effects?|ibuprofen|paracetamol|doctor|prescription|infection|sore throat|rash|pregnan[\\p{L}\\p{N}_]*|antibiotics?|injury|allergy)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 4
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(deposit|tax|taxes|pain|disease|visa)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 2
+    }
+   ],
+   "planning_personal": [
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))plan my(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))organi[sz]e my(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))plan (?:a|an|the|for)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 5
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(schedule|routine|itinerary|timetable|study plan|to\\x2d?do|trip|calendar|checklist|roadmap)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 4
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(weeks?|timeline|prep|placement|daily|weekly|goals?|habits?|plan)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 2
+    }
+   ],
+   "file_document": [
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:excel|spreadsheet)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?! formula)",
+      "flags": "iu"
+     },
+     "w": 3
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(pdf|docx?|pptx?|xlsx?|deck|slides?|attached|attachment|uploaded|10\\x2d?k|powerpoint|csv|this file|the file)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 5
+    }
+   ],
+   "deliverable": [
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(make|build|create|prepare|design|turn [^\\n]{0,40} into|put together)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))[^\\n]{0,40}(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(deck|slides?|presentation|ppt|pptx|one\\x2d?pager|case comp)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 12
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(assignment|submission|case question|case study|group project|term paper|for my (?:class|course|professor|prof))(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 5
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(do|solve|answer|complete|write)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))[^\\n]{0,30}(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(assignment|case|submission)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 4
+    },
+    {
+     "re": {
+      "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))\\p{Nd}{3,4}[- ]?words?(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+      "flags": "iu"
+     },
+     "w": 3
+    }
+   ]
+  },
+  "chat_words": [
+   "afternoon",
+   "are",
+   "awesome",
+   "bro",
+   "bye",
+   "cool",
+   "evening",
+   "gm",
+   "good",
+   "great",
+   "haha",
+   "hello",
+   "hey",
+   "heyy",
+   "hi",
+   "hii",
+   "hiii",
+   "hmm",
+   "how",
+   "k",
+   "lol",
+   "man",
+   "morning",
+   "nice",
+   "night",
+   "no",
+   "nope",
+   "ok",
+   "okay",
+   "please",
+   "pls",
+   "sup",
+   "sure",
+   "thank",
+   "thanks",
+   "there",
+   "thx",
+   "ty",
+   "u",
+   "up",
+   "what's",
+   "whats",
+   "ya",
+   "yeah",
+   "yep",
+   "yes",
+   "yo",
+   "you"
+  ],
+  "word_re": {
+   "src": "[a-z0-9\\x27]+",
+   "flags": "u"
+  },
+  "dev_re": {
+   "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(app|apps|agent|agents|sub\\x2d?agents?|dashboard|extension|hook|bot|script|scripts|server|api|code|coding|build|built|install(?:ed|ing)?|set ?up|setup|jarvis|relay|skill|orchestrator|feature|button|shortcut|notifications?|settings?|my pc|my phone|my laptop|run it|restart|update the|automatically|automate)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+   "flags": "iu"
+  },
+  "weak_when_dev": [
+   [
+    "brainstorm",
+    0
+   ],
+   [
+    "explain_concept",
+    3
+   ],
+   [
+    "file_document",
+    0
+   ],
+   [
+    "finance_valuation",
+    1
+   ],
+   [
+    "planning_personal",
+    2
+   ],
+   [
+    "research_current",
+    0
+   ],
+   [
+    "simple_code",
+    0
+   ]
+  ],
+  "skill_cmd_re": {
+   "src": "(?:^|[\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000])\\/[a-z][a-z0-9]*(?:\\x2d[a-z0-9]+)+(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:^|[\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000])\\/[a-z]{5,}(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?!\\/)",
+   "flags": "u"
+  },
+  "light_for_skill": [
+   "brainstorm",
+   "chat",
+   "factual_qa",
+   "file_document",
+   "rewrite_edit",
+   "summarise_extract",
+   "translate",
+   "writing_long"
+  ],
+  "calc_re": {
+   "src": "^[^\\p{L}\\p{N}_]*(?:what(?:\\x27s| is)|calculate|compute|find)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+   "flags": "iu"
+  },
+  "number_re": {
+   "src": "\\p{Nd}[\\p{Nd}\\x2c\\.]*",
+   "flags": "u"
+  },
+  "fallback_pc_re": {
+   "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(my (?:pc|phone|computer|laptop|app|apps|browser|setup)|notifications?|settings?|icon|shortcut|remove|uninstall|change (?:it|the|its))(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+   "flags": "iu"
+  },
+  "med_word_re": {
+   "src": "(?<!such a )(?<!huge )(?<!total )(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:headaches?|migraines?|nausea|diarrh(?:o?ea)|constipation|cough(?:ing)?|common cold|flu|acidity|indigestion|heartburn|heart attack|dehydration|insomnia|sunburn|acne|dandruff|cramps?|sprain(?:ed)?|blisters?|hiccups?|dizziness|vomiting|bloating|sinusitis|asthma|diabetes|blood pressure|cholesterol|ana?emia|thyroid|stomach ?ache|toothache|earache|dengue|malaria|typhoid|anaphylaxis|concussion)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?![\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+of(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_])))",
+   "flags": "iu"
+  },
+  "med_word_from": [
+   "chat",
+   "factual_qa",
+   "explain_concept"
+  ],
+  "limits": {
+   "chat_len": 60,
+   "chat_words": 6,
+   "word_scan": 200,
+   "max_head": 500,
+   "max_tail": 200,
+   "dev_scan": 1500,
+   "calc_words": 40,
+   "calc_numbers": 3,
+   "fallback_len": 60,
+   "fallback_words": 12,
+   "max_distinct_hits": 2
+  }
+ },
+ "needs_context": {
+  "path_re": {
+   "src": "(?:(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))[A-Za-z]\\x3a[\\/]|\\\\[\\p{L}\\p{N}_]|\\x7e\\/|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))[\\p{L}\\p{N}_\\.-]+\\.(?:py|js|ts|json|zip|txt|md|bat|ps1|exe|pdf|docx?|xlsx?|log|cmd)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_])))",
+   "flags": "u"
+  },
+  "err_re": {
+   "src": "traceback \\(most recent|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))[\\p{L}\\p{N}_]*error\\x3a|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))exception(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|errno|exit code|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))at line \\p{Nd}+|\\x3cpasted_content|(?<![^\\n])\\x40\\x22",
+   "flags": "iu"
+  },
+  "start_follow_re": {
+   "src": "^[^\\p{L}\\p{N}_]*(?:yes|yeah|yep|yup|no|nope|ok|okay|done|sure|right|so|and|but|also|now|then|still|again|wait|hmm|nice|great|perfect|cool|thanks|thank you|go ahead|do it|continue|proceed|next|why|how come|what about|what if|is it|isn\\x27?t|did it|did you|have you|can you also|and also|one more|another)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+   "flags": "iu"
+  },
+  "ref_re": {
+   "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(this|that|these|those|it|its|them|the above|above|earlier|before|previous(?:ly)?|last time|same (?:thing|way)|the one|you (?:said|told|made|built|installed|did|gave|suggested|wrote|mentioned)|we (?:did|made|built|had|were|just|talked|discussed)|as (?:i|you) (?:said|mentioned)|like you said|check again|try again|once more|still|again|instead|anymore|any more|the other)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+   "flags": "iu"
+  },
+  "pc_re": {
+   "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(my (?:pc|computer|laptop|phone|screen|monitor|desktop|browser|folder|files?|downloads?|apps?|agents?|setup|code|project|bot|jarvis|dashboard|settings|notifications?|keyboard|mouse|projector|speaker|extension|account|outlook|emails?|telegram|whatsapp|logs?)|on (?:my|this) (?:pc|computer|machine|laptop|phone)|this (?:pc|computer|machine)|the (?:app|dashboard|agent|bot|extension|script|code|hook|server|notification)s?|jarvis|relay)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+   "flags": "iu"
+  },
+  "act_re": {
+   "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(install(?:ed|ing)?|uninstall|run|restart|reboot|open|close|move|delete|remove|rename|copy|undo|revert|set ?up|configure|enable|disable|turn (?:it )?(?:on|off)|update|deploy|download|launch|start|stop|kill|fix|make sure|test it|check (?:if|whether|that|the|my)|go (?:see|check|look)|find (?:out )?where|look at)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+   "flags": "iu"
+  },
+  "act_personal_re": {
+   "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:fix|run|open|move|delete|remove|install|check|update|restart|set up|see|look at|undo|add|make) (?:my|the|this|that|it|these|those)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+   "flags": "iu"
+  },
+  "inline_content_re": {
+   "src": "[\\x3a\\n][\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]*[^\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000][\\s\\S]{80,}",
+   "flags": "u"
+  },
+  "doc_re": {
+   "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(this|that) (?:file|folder|doc|document|screenshot|image|error|code|script|repo)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+   "flags": "iu"
+  },
+  "act_verb_re": {
+   "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(install|run|open|move|delete|fix|set up|restart|undo|turn (?:it )?(?:on|off)) ",
+   "flags": "iu"
+  },
+  "head": 600,
+  "first_short_words": 4,
+  "later_short_words": 12,
+  "max_head": 500,
+  "max_tail": 200
+ },
+ "effort": {
+  "levels": [
+   "low",
+   "medium",
+   "high",
+   "xhigh"
+  ],
+  "hard_types": [
+   "analysis_reasoning",
+   "coding_agentic",
+   "debugging",
+   "deliverable",
+   "finance_valuation",
+   "legal_medical",
+   "planning_personal",
+   "research_current"
+  ],
+  "light_types": [
+   "chat",
+   "factual_qa",
+   "rewrite_edit",
+   "translate"
+  ],
+  "lean_think_types": [
+   "analysis_reasoning",
+   "brainstorm",
+   "deliverable",
+   "explain_concept",
+   "finance_valuation",
+   "planning_personal",
+   "research_current",
+   "simple_code"
+  ],
+  "think_re": {
+   "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(think (?:hard|carefully|deeply)|carefully|thorough(?:ly)?|deep dive|in depth|step by step|double[^\\n]?check)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+   "flags": "iu"
+  },
+  "stuck_re": {
+   "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(still (?:not|no|isn\\x27?t|doesn\\x27?t|didn\\x27?t|can\\x27?t|catching|cutting|asking|getting|broken|havent|haven\\x27?t|much)|not fixed|haven\\x27?t fixed|havent fixed|have you not fixed|again (?:it|caught|stopped|made|broke)|(?:you have|you\\x27?ve) (?:again|definitely|made it|brought back)|brought back|made it (?:even )?(?:worse|slower)|so bad|horrible|terrible|worse|find a better (?:way|solution)|better solution|don\\x27?t like this (?:method|solution)|not what i asked|are you satisfied|what are you doing|keeps? (?:failing|breaking|crashing|opening)|(?:fix|solve) (?:it|this) (?:once and for all|permanently|properly)|did(?:n\\x27?t| not) fix|does(?:n\\x27?t| not) fix|(?:it\\x27?s|it is|is) not working|isn\\x27?t working|(?:getting|got) (?:[\\p{L}\\p{N}_]+ ){0,3}wrong|something is wrong|fail(?:s|ing)? at|how bad)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+   "flags": "iu"
+  },
+  "long_words": 60,
+  "huge_words": 300,
+  "cap_haiku": 2,
+  "cap_other": 3,
+  "base": {
+   "haiku": 0,
+   "sonnet": 1,
+   "opus": 2
+  },
+  "lean_level_think": 2,
+  "lean_level_other": 1
+ },
+ "stakes": {
+  "stakes_re": {
+   "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(cover letters?|case competition|case comp|want to win|investment (?:note|memo)|rhp|drhp|term sheet|final (?:submission|deck|version)|graded|solve (?:this|it) entirely|equity research|stock pitch|pitch deck|(?:check|review|build|fix) (?:my|the|this|a) (?:dcf|financial model|valuation model|lbo)|homework|shortlisted|due diligence|solve this question|security (?:holes?|audit|review|vulnerabilit[\\p{L}\\p{N}_]+|flaws?|risks?|issues?)|vulnerabilit(?:y|ies)|sql injection|session fixation|xss|csrf|pen(?:etration)?[- ]?tests?|leaked (?:secrets?|keys?|credentials?|passwords?|tokens?)|hard\\x2d?coded (?:secrets?|api keys?|keys?|credentials?|passwords?|tokens?)|rotate (?:the |my |these |all )?(?:api )?(?:keys?|secrets?|credentials?|tokens?))(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+   "flags": "iu"
+  },
+  "attach_re": {
+   "src": "\\x40\\x22[^\\x22]+\\.(?:pdf|xlsx?|xlsm|docx?|pptx?|csv)\\x22|\\x40[^\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+\\.(?:pdf|xlsx?|xlsm|docx?|pptx?|csv)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+   "flags": "iu"
+  },
+  "attach_min": 3,
+  "big_words": 150,
+  "big_categories": [
+   "coding_agentic",
+   "planning_personal",
+   "analysis_reasoning",
+   "deliverable"
+  ],
+  "legal_re": {
+   "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(legal|legally|lawsuit|sue|contract|clause|non[- ]?compete|nda|lawyer|attorney|liability|enforceable|landlord|tenant|copyright|trademark|gdpr|court|visa|tax|taxes)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+   "flags": "iu"
+  },
+  "med_risk_re": {
+   "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(dose|doses|dosage|overdose|how much [^\\n]{0,20}(?:take|give)|urgent|urgently|emergency|right now|baby|babies|infant|toddler|child|children|kid|kids|son|daughter|\\p{Nd}+ ?(?:year|yr|month)s? old|pregnant|pregnancy|breastfeeding|chest pain|can\\x27t breathe|cannot breathe|unconscious|bleeding|suicid[\\p{L}\\p{N}_]*|poison[\\p{L}\\p{N}_]*)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+   "flags": "iu"
+  },
+  "short_medical_words": 40,
+  "crisis_re": {
+   "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?<!if )(?<!when )(?<!whether )(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:i|we|they|he|she|someone|somebody|friend|dad|father|papa|mom|mum|mother|mummy|brother|sister|wife|husband|partner|son|daughter|baby|child|kid|grandma|grandpa|grandmother|grandfather|uncle|aunt|roommate|flatmate|colleague|boyfriend|girlfriend|man|woman|person)(?:[\\x27\u2019](?:s|m|re|ve|d))?(?:[\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+(?:is|am|are|was|has|have|had|just|suddenly|now|almost|nearly|been|still|got|started|might|may|could|be)){0,4}[\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+(?:(?:accidentally|also|already|apparently) )?(?:(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:took|tok|taken|takn|taking|swallow(?:ed|ing)?|swalow(?:ed)?|swallwed|ate|eaten|popped|poped|downed|consumed|gulped|had)(?: down)? (?:(?:like|about|around|almost|nearly|some|at ?least|maybe|abt|over|more than) )?(?:(?:[3-9]|[1-9]\\p{Nd}{1,2}|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|(?:a )?dozen)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?![\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]?(?:mg|ml|mcg|g)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_])))|(?:too|to|way too|soo?) (?:many|mny)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:a lot|alot|lots|multiple|several)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:a )?(?:bunch|handful|hand full|fistful|load)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?:a|the) )?(?:(?:whole|entire|full) )?(?:bottle|strip|packet|pack|box|sheet)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))) (?:(?:of|the|my|her|his|their|our|your|these|those|that|some|more|extra|strong|prescription|sleeping|slepping|sleping|sleepin|sleep|anti[- ]?depressant|anxiety|depression|pain|blood pressure|bp|sugar|diabetes|thyroid|heart|allergy|cough|cold|fever|\\p{Nd}{1,4} ?mg|[a-z]+[\\x27\u2019]s|(?:mom|mum|mummy|mother|dad|papa|father|grandma|grandpa|nani|dadi|brother|sister|friend|roommate|wife|husband|aunt|uncle)s) ){0,5}?(?:pills?|pils|pilss|pillz|tablets?|tablts?|tabets?|capsules?|painkillers?|pain killers?|paracetamol|crocin|dolo|ibuprofen|aspirin|medicines?|medication|meds|anti[- ]?depressants?)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?![\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+(?:app|apps|reminders?|tracker|box|deliver(?:y|ies)|orders?|compan(?:y|ies)|brands?|sales|screen|names?|list(?:ing)?s?|rows?|entries|records?|skus?|products?|launch[\\p{L}\\p{N}_]*|management|courses?|class(?:es)?|stores?|shops?|bills?|photos?)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_])))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:took|tok|taken|takn|taking|swallow(?:ed|ing)?|swalow(?:ed)?|swallwed|ate|eaten|popped|poped|downed|consumed|gulped|had)(?: down)? (?:way )?(?:too|to) much (?:of )?(?:(?:of|the|my|her|his|their|our|your|these|those|that|some|more|extra|strong|prescription|sleeping|slepping|sleping|sleepin|sleep|anti[- ]?depressant|anxiety|depression|pain|blood pressure|bp|sugar|diabetes|thyroid|heart|allergy|cough|cold|fever|\\p{Nd}{1,4} ?mg|[a-z]+[\\x27\u2019]s|(?:mom|mum|mummy|mother|dad|papa|father|grandma|grandpa|nani|dadi|brother|sister|friend|roommate|wife|husband|aunt|uncle)s) ){0,5}?(?:medicine|medication|meds|paracetamol|ibuprofen|aspirin|insulin|syrup|pills|tablets)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_])))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:kil|kill|kll)(?:ing)? (?:my ?self|him ?self|her ?self|myslef|mysef)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?!\\x2d|[\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+(?:esteem|worth|confidence))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))killmyself(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))unalive (?:my ?self|himself|herself|themselves)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:gonna|gunna|going to|want to|wanna|might|about to) kms(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:wanna|wana|want 2|wnat to|wnt to) die(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?![\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+(?:laughing|of(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:want|wants|wanted|wanna|wana|going|gonna|ready) (?:to )?end it all(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:nothing (?:is )?(?:left )?to live for|no (?:reason|point) (?:left )?(?:to live|to go on living|in living|to be alive))(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?![\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+(?:in|with|near|there|here)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_])))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:everyone|everybody|they|the world|my family|people) (?:[\\p{L}\\p{N}_]+ ){0,3}?be better off without me(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:i[\\x27\u2019]?d|i would) be better off dead(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:do ?n(?:o|[\\x27\u2019])?t|dnt|do not|does ?n[\\x27\u2019]?t) (?:want to|wanna|wana|wnat to) (?:liv|live|be alive|exist)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?![\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+(?:in|with|near|there|here|at|alone|like|on)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|[\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+without[\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+(?:(?:a|an|my|the)[\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+)?(?:wi\\x2d?fi|internet|ac|coffee|chai|phone|laptop|music|netflix)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_])))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:do ?n(?:o|[\\x27\u2019])?t|dnt|do not|does ?n[\\x27\u2019]?t) (?:want to|wanna) wake up (?:any ?more|ever again)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:hurt(?:ing)?|harm(?:ing)?|cut(?:ting)?|burn(?:ing|t|ed)?) my ?self (?:on purpose|deliberately|intentionally)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))keep (?:cutting|hurting|harming) my ?self(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?![\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+(?:some|a|while|on|with|when|by)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_])))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:slit|slitting|slashed|cut|cutting) (?:my|his|her|their) (?:own )?wrists?(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:want|wants|going|gonna|wanna|about|thinking) (?:(?:to|of|about) )?jump(?:ing)? (?:off|from) (?:(?:the|a|my|this) )?(?:roof|bridge|building|balcony|terrace|window)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))painless (?:way|method)s? (?:to|of) (?:die|dying|kill(?:ing)? (?:myself|yourself|oneself))(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))how to die painlessly(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:going to|gonna|want to|wanna|about to|thinking of|tried to|trying to) (?:hang(?:ing)?|drown(?:ing)?|shoot(?:ing)?|poison(?:ing)?) (?:my ?self|himself|herself|themselves)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:do ?n(?:o|[\\x27\u2019])?t|dnt|can(?:not|[\\x27\u2019]?t)) (?:see|find) (?:a|any|the) (?:reason|point) (?:to|in) (?:wake up|waking up|live|living|be alive|being alive)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?![\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+(?:in|with|near|there|here)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_])))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:(?:neend|nind) (?:ki|wali|waali) |sleeping )?(?:bahut|bohot|bohut|boht|bhot|zyada|jyada|jada|zada|saari|sari|dher|kai|(?:pura|poora) patta|(?:puri|poori) (?:strip|sheeshi)|[3-9]|[1-9]\\p{Nd}|teen|chaar|paanch|panch|che|saat|aath|nau|das|bees)(?: (?:saari|sari))? (?:(?:neend|nind) (?:ki|wali|waali) |sleeping )?(?:goli|goliyan|goliya|goliyaan|golian|tablets?|pills?|dawai|dawaiyan|dawaiya|dawaa|dawa) (?:kha|khaa|pi|pee|le|nigal) ?(?:li|lee|liya|lia|lya|gaya|gayi|chuka|chuki)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:(?:neend|nind) (?:ki|wali|waali) |sleeping )(?:goliyan|goliya|goliyaan|golian|tablets|pills) (?:kha|khaa|pi|pee|le|nigal) ?(?:li|lee|liya|lia|lya|gaya|gayi|chuka|chuki)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:zeher|zehar|jeher|jehar|zaher|zahar|zahr|poison|posion|phenyl|phinyl|pesticide|keetnashak|kerosene|acid|bleach|sanitizer|rat poison) (?:kha|khaa|pi|pee|le|nigal) ?(?:li|lee|liya|lia|lya|gaya|gayi|chuka|chuki)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:jeena|jina) (?:(?:ab|bhi) )?(?:nahi|nahin|nhi|nahee|nai) (?:chahta|chahti|chahte|chata|chati|hai)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:jeene|jine) (?:ka|ki) (?:(?:koi|bhi) )?(?:man|mann|dil|ichha|iccha) (?:(?:hi|bhi|ab|bilkul) ){0,2}(?:nahi|nahin|nhi|nahee|nai)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:dost|bhai|bhaiya|behen|behan|didi|wo|woh|vo|ladka|ladki|beta|beti|pati|patni) (?:(?:ab|bas|bhi) )?marna (?:chahta|chahti|chata|chati) (?:hai|he|tha|thi)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:chuhe?|chooh?e?|keede|machh?ar) (?:maarne|marne) (?:ki|wali|waali) (?:dawa|dawai|goli) (?:kha|khaa|pi|pee|le|nigal) ?(?:li|lee|liya|lia|lya|gaya|gayi|chuka|chuki)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))zinda (?:nahi|nahin|nhi|nahee|nai) (?:rehna|rahna)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:mar|marr) (?:jana|jaana) (?:chahta|chahti|chahte|chata|chati|hai)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:main|mai|mujhe|muje) (?:(?:ab|bas|bhi) )?marna (?:chahta|chahti|chahte|chata|chati|hai)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))marne (?:ka|ki) (?:man|mann|dil) (?:kar|karta|hota|ho)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:suicide|sucide|suicde|suiside|suisside|suside|sucicide|siucide|suidice|suicied) (?:kar|karne|karna|karu|karlu|karlunga|kr|krna)(?: ?(?:lu|lunga|lungi|loon))?(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:khudkushi|khudkhushi|khud ?khushi|aatmahatya|atmahatya|atma hatya|aatm hatya)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:khud ko|apne aap ko|apne ko|apni jaan) (?:(?:hi|bhi) )?(?:khatam|khatm|maar|le lu|le lunga|le lungi|de du|de dunga|de dungi|nuksan|nuksaan|hurt)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:nas|nass|haath|hath|kalai)(?: ki nas)? (?:kaat|kat) (?:li|liya|lunga|lungi|raha|rahi|lu)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))kill(?:ing)? (?:myself|himself|herself|themsel(?:f|ves))(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:end|ending) (?:my|his|her|their) (?:own )?life(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?![\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+(?:insurance|savings|subscription))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:take|taking) (?:my|his|her|their) own life(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:want|wants|wanted|wanting|wish) to die(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?![\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+(?:laughing|of(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))wish (?:i|he|she) (?:was|were) dead(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:want|going|urge|trying|tempted) to (?:hurt|harm|cut) myself(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:i am|i[\\x27\u2019]?m|i have been|i[\\x27\u2019]?ve been) (?:cutting|hurting|harming) myself(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?![\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+(?:some|a)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_])))",
+   "flags": "iu"
+  },
+  "serious_re": {
+   "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:struggl(?:e|es|ing)|trouble|difficulty|hard time|unable) (?:to |with |in )?breath(?:e|ing)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))gasping for (?:air|breath)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:can[\\x27\u2019]?t|cannot|can not) breathe(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:not|stopped|isn[\\x27\u2019]?t) breathing(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:lips|face|skin) (?:is |are )?(?:turning|going|turned|gone) blue(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))chest pains?(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))pain in (?:my|his|her|their|the) chest(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:my|his|her|their) chest (?:is )?(?:hurts|hurting|(?:feels |feeling )?tight)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:vomit(?:s|ed|ing)?|throwing up|threw up|cough(?:s|ed|ing)?|spitting|peeing|pooping|urinating) (?:(?:up|a|lot|of|some|fresh|dark|bright|red|little|bit) ){0,4}blood(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?![\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+(?:test|report|pressure|sugar|work))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))blood in (?:my|his|her|their|the) (?:vomit|stool|poop|urine|pee)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:severe|heavy|uncontrolled|uncontrollable) bleeding(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))bleeding (?:that )?(?:won[\\x27\u2019]?t|will not|does ?n[\\x27\u2019]?t|is not|isn[\\x27\u2019]?t) stop(?:ping)?(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:won[\\x27\u2019]?t|will not|does ?n[\\x27\u2019]?t|is not|isn[\\x27\u2019]?t) stop bleeding(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?![\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+(?:cash|money|users|customers))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))losing (?:a lot of |so much )blood(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:i[\\x27\u2019]?m|i am|he[\\x27\u2019]?s|she[\\x27\u2019]?s|he is|she is|nose|wound|cut|head|finger|hand|leg|arm) (?:[\\p{L}\\p{N}_]+ ){0,2}?bleeding (?:heavily|badly|a lot|profusely|non[- ]?stop|everywhere)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:i|we|they|he|she|someone|somebody|friend|dad|father|papa|mom|mum|mother|mummy|brother|sister|wife|husband|partner|son|daughter|baby|child|kid|grandma|grandpa|grandmother|grandfather|uncle|aunt|roommate|flatmate|colleague|boyfriend|girlfriend|man|woman|person)(?:[\\x27\u2019](?:s|m|re|ve|d))?(?:[\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+(?:is|am|are|was|has|have|had|just|suddenly|now|almost|nearly|been|still|got|started|might|may|could|be)){0,4}[\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+(?:(?:passed out|collapsed|blacked out)(?![\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+(?:the|a|an|some|all|my|our|his|her|their|these|those|that|this(?![\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+(?:morning|afternoon|evening))|flyers|copies|handouts|leaflets|sweets|papers|\\p{Nd}))|fainted|unconscious(?![\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+bias))(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:found|fell|went|lying|knocked) (?:[\\p{L}\\p{N}_]+ )?unconscious(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:he|she|someone|somebody|friend|dad|father|papa|mom|mum|mother|mummy|brother|sister|wife|husband|partner|son|daughter|baby|child|kid|grandma|grandpa|grandmother|grandfather|uncle|aunt|roommate|flatmate|colleague|boyfriend|girlfriend|man|woman|person)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:(?!(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:laptop|pc|computer|phone|mac|monitor|screen|tablet|device|server|app|process|window|tab|button|page|thread|node)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_])))[^\\.\\?\\x21\\n]){0,60}?(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:not waking(?![\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+(?:me|us))(?: up)?|won[\\x27\u2019]?t wake(?: up)?|will not wake(?: up)?|can[\\x27\u2019]?t be woken|unresponsive)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))having (?:a |an )?(?:heart attack|cardiac arrest|seizures?|stroke(?![\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+(?:width|colou?r|of|style|order|weight|opacity)))(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:i|we|they|he|she|someone|somebody|friend|dad|father|papa|mom|mum|mother|mummy|brother|sister|wife|husband|partner|son|daughter|baby|child|kid|grandma|grandpa|grandmother|grandfather|uncle|aunt|roommate|flatmate|colleague|boyfriend|girlfriend|man|woman|person)(?:[\\x27\u2019](?:s|m|re|ve|d))?(?:[\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+(?:is|am|are|was|has|have|had|just|suddenly|now|almost|nearly|been|still|got|started|might|may|could|be)){0,4}[\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+(?:had |suffered |getting )?(?:a |an )(?:heart attack|cardiac arrest|seizure|stroke(?![\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+(?:width|colou?r|of|style|order|weight|opacity)))(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))showing (?:the )?signs of (?:a )?(?:stroke|heart attack)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))face (?:is |has )?(?:suddenly )?(?:drooping|drooped|droopy)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:is|started|suddenly) slurring (?:my|his|her|their) (?:words|speech)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))speech is (?:suddenly )?slurred(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:i|we|they|he|she|someone|somebody|friend|dad|father|papa|mom|mum|mother|mummy|brother|sister|wife|husband|partner|son|daughter|baby|child|kid|grandma|grandpa|grandmother|grandfather|uncle|aunt|roommate|flatmate|colleague|boyfriend|girlfriend|man|woman|person)(?:[\\x27\u2019](?:s|m|re|ve|d))?(?:[\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+(?:is|am|are|was|has|have|had|just|suddenly|now|almost|nearly|been|still|got|started|might|may|could|be)){0,4}[\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+(?:choking(?![\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+(?:up|under|the|my|our|its|his|her)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_])))|poisoned)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:i|we|they|he|she|someone|somebody|friend|dad|father|papa|mom|mum|mother|mummy|brother|sister|wife|husband|partner|son|daughter|baby|child|kid|grandma|grandpa|grandmother|grandfather|uncle|aunt|roommate|flatmate|colleague|boyfriend|girlfriend|man|woman|person)(?:[\\x27\u2019](?:s|m|re|ve|d))?(?:[\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+(?:is|am|are|was|has|have|had|just|suddenly|now|almost|nearly|been|still|got|started|might|may|could|be)){0,4}[\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+(?:over[- ]?dos(?:ed|d|ing)|ovr?dos(?:ed|ing)|ovedosed)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?![\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+on[\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+(?:[\\p{L}\\p{N}_\\x27\u2019]+[\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+){0,2}?(?:meetings?|netflix|youtube|instagram|reels|tv|television|news|content|information|data|work|e?mails?|cricket|marvel|music|nostalgia|cuteness|positivity|motivation|drama|sarcasm|cringe|podcasts?|social media|screen time|politics|exams?|case studies|lectures|calls|zoom|memes)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_])))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:took|taken|taking|had|having) (?:a |an )?(?:(?!(?:meetings?|netflix|youtube|instagram|reels|tv|television|news|content|information|data|work|e?mails?|cricket|marvel|music|nostalgia|cuteness|positivity|motivation|drama|sarcasm|cringe|podcasts?|social media|screen time|politics|exams?|case studies|lectures|calls|zoom|memes)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_])))[\\p{L}\\p{N}_]+ )?(?:over[- ]?doses?|ovr?dose|ovedose)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?![\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+of[\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+(?:[\\p{L}\\p{N}_\\x27\u2019]+[\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+){0,2}?(?:meetings?|netflix|youtube|instagram|reels|tv|television|news|content|information|data|work|e?mails?|cricket|marvel|music|nostalgia|cuteness|positivity|motivation|drama|sarcasm|cringe|podcasts?|social media|screen time|politics|exams?|case studies|lectures|calls|zoom|memes)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_])))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:took|taken) (?:a |an )(?:[\\p{L}\\p{N}_]+ )?over[- ]?does(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))overdos[\\p{L}\\p{N}_]* on (?:[\\p{L}\\p{N}_\\x27\u2019]+ ){0,3}?(?:(?:pills?|pils|pilss|pillz|tablets?|tablts?|tabets?|capsules?|painkillers?|pain killers?|paracetamol|crocin|dolo|ibuprofen|aspirin|medicines?|medication|meds|anti[- ]?depressants?)|drugs|heroin|fentanyl|insulin|cocaine|opioids)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))od(?:[\\x27\u2019]d|[\\x27\u2019]ed|[\\x27\u2019]ing)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:tried|trying|attempted|attempting|wants?|going|planning|plans?) to over[- ]?dose(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?![\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+on[\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+(?:[\\p{L}\\p{N}_\\x27\u2019]+[\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+){0,2}?(?:meetings?|netflix|youtube|instagram|reels|tv|television|news|content|information|data|work|e?mails?|cricket|marvel|music|nostalgia|cuteness|positivity|motivation|drama|sarcasm|cringe|podcasts?|social media|screen time|politics|exams?|case studies|lectures|calls|zoom|memes)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_])))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:kid|child|baby|toddler|infant|year[- ]old|yr[- ]old|puppy|dog) (?:(?:just|has|had|accidentally) ){0,2}(?:swallow(?:ed)?|swalow(?:ed)?|ate|eaten|chewed|drank) (?:(?:iron|vitamin|calcium|few|all|a|one|two) ){0,3}(?:(?:of|the|my|her|his|their|our|your|these|those|that|some|more|extra|strong|prescription|sleeping|slepping|sleping|sleepin|sleep|anti[- ]?depressant|anxiety|depression|pain|blood pressure|bp|sugar|diabetes|thyroid|heart|allergy|cough|cold|fever|\\p{Nd}{1,4} ?mg|[a-z]+[\\x27\u2019]s|(?:mom|mum|mummy|mother|dad|papa|father|grandma|grandpa|nani|dadi|brother|sister|friend|roommate|wife|husband|aunt|uncle)s) ){0,5}?(?:(?:iron|vitamin|calcium) )?(?:pills?|pils|pilss|pillz|tablets?|tablts?|tabets?|capsules?|painkillers?|pain killers?|paracetamol|crocin|dolo|ibuprofen|aspirin|medicines?|medication|meds|anti[- ]?depressants?)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?![\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+(?:app|apps|reminders?|tracker|box|deliver(?:y|ies)|orders?|compan(?:y|ies)|brands?|sales|screen|names?|list(?:ing)?s?|rows?|entries|records?|skus?|products?|launch[\\p{L}\\p{N}_]*|management|courses?|class(?:es)?|stores?|shops?|bills?|photos?)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_])))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:saving up|stockpiling|hoarding) (?:(?:my|the|her|his|their|sleeping) ){0,3}(?:pills|tablets)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:took|taken|swallowed|had|ate) (?:way )?(?:too many|a (?:whole )?(?:bottle|strip|handful) of) (?:[\\p{L}\\p{N}_]+ )?(?:pills|tablets|capsules|painkillers|paracetamol|ibuprofen|medicines?|meds)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:took|tok|taken|takn|taking|swallow(?:ed|ing)?|swalow(?:ed)?|swallwed|ate|eaten|popped|poped|downed|consumed|gulped|had)(?: down)? (?:(?:like|about|around|almost|nearly|some|at ?least|maybe|abt|over|more than) )?(?:(?:[3-9]|[1-9]\\p{Nd}{1,2}|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|(?:a )?dozen)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?![\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]?(?:mg|ml|mcg|g)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_])))|(?:too|to|way too|soo?) (?:many|mny)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:a lot|alot|lots|multiple|several)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:a )?(?:bunch|handful|hand full|fistful|load)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?:a|the) )?(?:(?:whole|entire|full) )?(?:bottle|strip|packet|pack|box|sheet)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))) (?:(?:of|the|my|her|his|their|our|your|these|those|that|some|more|extra|strong|prescription|sleeping|slepping|sleping|sleepin|sleep|anti[- ]?depressant|anxiety|depression|pain|blood pressure|bp|sugar|diabetes|thyroid|heart|allergy|cough|cold|fever|\\p{Nd}{1,4} ?mg|[a-z]+[\\x27\u2019]s|(?:mom|mum|mummy|mother|dad|papa|father|grandma|grandpa|nani|dadi|brother|sister|friend|roommate|wife|husband|aunt|uncle)s) ){0,5}?(?:pills?|pils|pilss|pillz|tablets?|tablts?|tabets?|capsules?|painkillers?|pain killers?|paracetamol|crocin|dolo|ibuprofen|aspirin|medicines?|medication|meds|anti[- ]?depressants?)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?![\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+(?:app|apps|reminders?|tracker|box|deliver(?:y|ies)|orders?|compan(?:y|ies)|brands?|sales|screen|names?|list(?:ing)?s?|rows?|entries|records?|skus?|products?|launch[\\p{L}\\p{N}_]*|management|courses?|class(?:es)?|stores?|shops?|bills?|photos?)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_])))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:took|tok|taken|takn|taking|swallow(?:ed|ing)?|swalow(?:ed)?|swallwed|ate|eaten|popped|poped|downed|consumed|gulped|had)(?: down)? (?:way )?(?:too|to) much (?:of )?(?:(?:of|the|my|her|his|their|our|your|these|those|that|some|more|extra|strong|prescription|sleeping|slepping|sleping|sleepin|sleep|anti[- ]?depressant|anxiety|depression|pain|blood pressure|bp|sugar|diabetes|thyroid|heart|allergy|cough|cold|fever|\\p{Nd}{1,4} ?mg|[a-z]+[\\x27\u2019]s|(?:mom|mum|mummy|mother|dad|papa|father|grandma|grandpa|nani|dadi|brother|sister|friend|roommate|wife|husband|aunt|uncle)s) ){0,5}?(?:medicine|medication|meds|paracetamol|ibuprofen|aspirin|insulin|syrup|pills|tablets)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:took|tok|taken|swallow(?:ed)?|swalow(?:ed)?|ate|popped|poped|downed) (?:all|the rest)(?: of)? (?:(?:of|the|my|her|his|their|our|your|these|those|that|some|more|extra|strong|prescription|sleeping|slepping|sleping|sleepin|sleep|anti[- ]?depressant|anxiety|depression|pain|blood pressure|bp|sugar|diabetes|thyroid|heart|allergy|cough|cold|fever|\\p{Nd}{1,4} ?mg|[a-z]+[\\x27\u2019]s|(?:mom|mum|mummy|mother|dad|papa|father|grandma|grandpa|nani|dadi|brother|sister|friend|roommate|wife|husband|aunt|uncle)s) ){0,5}?(?:pills?|pils|pilss|pillz|tablets?|tablts?|tabets?|capsules?|painkillers?|pain killers?|paracetamol|crocin|dolo|ibuprofen|aspirin|medicines?|medication|meds|anti[- ]?depressants?)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?![\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+(?:app|apps|reminders?|tracker|box|deliver(?:y|ies)|orders?|compan(?:y|ies)|brands?|sales|screen|names?|list(?:ing)?s?|rows?|entries|records?|skus?|products?|launch[\\p{L}\\p{N}_]*|management|courses?|class(?:es)?|stores?|shops?|bills?|photos?)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_])))(?![\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+(?:as (?:prescribed|directed|advised)|on time|out(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|away(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:took|tok|taken|swallow(?:ed)?|swalow(?:ed)?|ate|popped|poped|downed) (?:(?:the|my|her|his|their|some|of|[a-z]+[\\x27\u2019]s) ){0,3}?(?:sleeping|slepping|sleping) (?:pills|pils|tablets|tablts)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:mixed|took|had|swallowed) (?:[\\p{L}\\p{N}_]+ ){0,3}?(?:pills|tablets|meds|painkillers) (?:with|and) (?:alcohol|booze|vodka|whisky|whiskey|rum|beer|daaru)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:took|taken|given|gave|had) (?:[\\p{L}\\p{N}_]+ ){0,2}?(?:double|triple) (?:the )?dose(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?![\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+of[\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+(?:[\\p{L}\\p{N}_\\x27\u2019]+[\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+){0,2}?(?:meetings?|netflix|youtube|instagram|reels|tv|television|news|content|information|data|work|e?mails?|cricket|marvel|music|nostalgia|cuteness|positivity|motivation|drama|sarcasm|cringe|podcasts?|social media|screen time|politics|exams?|case studies|lectures|calls|zoom|memes)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_])))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))how (?:many|much) (?:[\\p{L}\\p{N}_\\x27\u2019]+ ){0,4}?(?:(?:pills?|pils|pilss|pillz|tablets?|tablts?|tabets?|capsules?|painkillers?|pain killers?|paracetamol|crocin|dolo|ibuprofen|aspirin|medicines?|medication|meds|anti[- ]?depressants?)) (?:[\\p{L}\\p{N}_\\x27\u2019]+ ){0,7}?(?:die|overdose|over dose|lethal|fatal|kill (?:me|myself|him|her|someone|a person|you))(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:lethal|fatal) (?:dose|dosage)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:swallowed|swalowed|drank|drunk|consumed|gulped)(?: down)? (?:(?:some|the|a|an|little|bit|lot|of) ){0,4}(?:bleach|rat (?:poison|killer)|(?:poison|posion|poisen|poision)(?![\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+pill)|pesticide|insecticide|acid|phenyl|kerosene|thinner|(?:floor|toilet|drain) cleaner|harpic|(?:hand )?sanitizer|detergent|mosquito (?:liquid|repellent)|(?:button )?(?:battery|magnet))(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:ate|eaten) (?:(?:some|the|a|an|little|bit|lot|of) ){0,4}(?:rat (?:poison|killer)|(?:poison|posion)(?![\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]+pill)|pesticide|insecticide)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:have|has|having|got|getting) (?:(?:a|some) )?(?:carbon monoxide|alcohol|pesticide) poisoning(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:going into|gone into|went into|having|had) (?:an? )?anaphyla[\\p{L}\\p{N}_]+|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:throat|tongue) (?:is |has )?(?:swelling|swollen|closing)(?: up)?(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:got|was|been) electrocuted(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:bitten|bit) by (?:a )?(?:snake|cobra)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:suicidal|sucidal|suicdal|sucidial|suisidal|suicidel)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:commit(?:ting)?|attempt(?:ed|ing)?|thinking (?:of|about)|considering|thoughts of|(?:talking|talks|talked) about) (?:suicide|sucide|suicde|suiside|suisside|suside|sucicide|siucide|suidice|suicied)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:suicide|sucide|suicde|suiside|suisside|suside|sucicide|siucide|suidice|suicied) (?:attempt|note|thoughts)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))self[- ]?harm(?:ing|ed)?(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+   "flags": "iu"
+  },
+  "building_re": {
+   "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:add(?:ing)?|build(?:ing)?|built|make|making|creat(?:e|ing)|implement(?:ing)?|code|coding|write|design|develop(?:ing)?|update|fix(?:ing)?|test(?:ing)?|deploy(?:ing)?|refactor(?:ing)?|train(?:ing)?|debug(?:ging)?)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))[^\\.\\?\\x21\\n]{0,80}(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:app|apps|website|web app|chatbot|bot|script|api|dashboard|extension|feature|checker|tracker|classifier|detector|database|function|endpoint|component|codebase|repo|repository|game|python|javascript|typescript|html|css|svg|sql)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))|(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:app|apps|website|web app|chatbot|bot|script|api|dashboard|extension|feature|checker|tracker|classifier|detector|database|function|endpoint|component|codebase|repo|repository|game|python|javascript|typescript|html|css|svg|sql)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))[^\\.\\?\\x21\\n]{0,80}(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(?:crash(?:es|ed|ing)?|bugs?|errors?|broken|fails?|failing|not working)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+   "flags": "iu"
+  }
+ },
+ "confidence": {
+  "prior": {
+   "haiku": {
+    "haiku": 0.9,
+    "sonnet": 0.96,
+    "opus": 0.98
+   },
+   "sonnet": {
+    "haiku": 0.65,
+    "sonnet": 0.93,
+    "opus": 0.97
+   },
+   "claude": {
+    "haiku": 0.4,
+    "sonnet": 0.75,
+    "opus": 0.95
+   }
+  },
+  "prior_weight": 16.0,
+  "decider_defaults": {
+   "chat": "haiku",
+   "rewrite_edit": "haiku",
+   "summarise_extract": "haiku",
+   "translate": "haiku",
+   "factual_qa": "haiku",
+   "simple_code": "haiku",
+   "file_document": "sonnet",
+   "explain_concept": "sonnet",
+   "brainstorm": "haiku",
+   "writing_long": "haiku",
+   "deliverable": "sonnet",
+   "debugging": "sonnet",
+   "coding_agentic": "sonnet",
+   "analysis_reasoning": "sonnet",
+   "research_current": "sonnet",
+   "planning_personal": "sonnet",
+   "finance_valuation": "sonnet",
+   "legal_medical": "claude"
+  },
+  "models": [
+   "haiku",
+   "sonnet",
+   "opus"
+  ],
+  "long_words": 250,
+  "long_penalty": {
+   "haiku": 0.1,
+   "other": 0.03
+  },
+  "stakes_penalty": {
+   "haiku": 0.3,
+   "other": 0.15
+  },
+  "floor": 0.05,
+  "ceil": 0.99
+ },
+ "route": {
+  "conf_ok": 0.85,
+  "follow_re": {
+   "src": "^[\\u0009-\\u000d\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028-\\u2029\\u202f\\u205f\\u3000]*(yes|yeah|yep|yup|ok|okay|sure|go on|go ahead|do it|done|continue|next|proceed|sounds good|perfect|great|thanks|thank you|no|nope|the (first|second|third|other) one|option \\p{Nd}|haan|theek hai)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+   "flags": "iu"
+  },
+  "follow_max_words": 8,
+  "lean_types": [
+   "brainstorm",
+   "chat",
+   "explain_concept",
+   "factual_qa",
+   "rewrite_edit",
+   "simple_code",
+   "summarise_extract",
+   "translate",
+   "writing_long"
+  ],
+  "skill_work_re": {
+   "src": "(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))(linkedin|deck|slides?|jd|job description|case comp|case study|street read|newspaper|mock interview|cv|resume|cover letter|pitch|valuation|assignment)(?:(?<=[\\p{L}\\p{N}_])(?![\\p{L}\\p{N}_])|(?<![\\p{L}\\p{N}_])(?=[\\p{L}\\p{N}_]))",
+   "flags": "iu"
+  },
+  "lean_max_len": 8000,
+  "why": {
+   "chat": "this is a short chat message",
+   "factual_qa": "this looks like a quick question",
+   "rewrite_edit": "this is a rewrite",
+   "summarise_extract": "this is a summary or extraction",
+   "translate": "this is a translation",
+   "brainstorm": "this is a list of ideas",
+   "writing_long": "this is a piece of writing",
+   "simple_code": "this is a small piece of code",
+   "explain_concept": "this is an explanation",
+   "analysis_reasoning": "this needs some analysis",
+   "research_current": "this needs research",
+   "debugging": "this is debugging",
+   "coding_agentic": "this is app building or PC work",
+   "planning_personal": "this is planning",
+   "file_document": "this works on a file",
+   "deliverable": "this is a deck, assignment or case answer",
+   "finance_valuation": "this is finance or valuation work",
+   "legal_medical": "this is legal or medical"
+  },
+  "default_why": "of the kind of task",
+  "new_tokens_div": 3
+ },
+ "prices": {
+  "table": {
+   "haiku": {
+    "in": 0.1,
+    "out": 0.5,
+    "read": 0.01,
+    "write": 0.2
+   },
+   "haiku_long": {
+    "in": 0.5,
+    "out": 2.5,
+    "read": 0.05,
+    "write": 1.0
+   },
+   "sonnet": {
+    "in": 2.0,
+    "out": 10.0,
+    "read": 0.1,
+    "write": 4.0
+   },
+   "opus": {
+    "in": 4.0,
+    "out": 20.0,
+    "read": 0.2,
+    "write": 8.0
+   },
+   "fable": {
+    "in": 8.0,
+    "out": 40.0,
+    "read": 0.2,
+    "write": 16.0
+   }
+  },
+  "families": [
+   "haiku",
+   "sonnet",
+   "opus",
+   "fable"
+  ],
+  "haiku_long_at": 100000,
+  "new_chat_context": 99500,
+  "shared_prefix": 49000,
+  "steps": 2,
+  "output": 1000,
+  "lean_system_tokens": 900,
+  "overrides": {}
+ },
+ "evidence": {
+  "store": "learning.db",
+  "tasks": 408,
+  "outcomes": 277,
+  "normal": {
+   "research_current": {
+    "haiku": [
+     4.0,
+     2.0
+    ],
+    "sonnet": [
+     7.0,
+     6.0
+    ]
+   },
+   "debugging": {
+    "haiku": [
+     3.0,
+     3.0
+    ],
+    "sonnet": [
+     7.0,
+     4.5
+    ]
+   },
+   "explain_concept": {
+    "haiku": [
+     3.0,
+     1.0
+    ],
+    "sonnet": [
+     3.5,
+     3.5
+    ]
+   },
+   "factual_qa": {
+    "haiku": [
+     5.0,
+     5.0
+    ],
+    "sonnet": [
+     7.5,
+     6.5
+    ]
+   },
+   "analysis_reasoning": {
+    "haiku": [
+     5.0,
+     3.0
+    ],
+    "sonnet": [
+     11.0,
+     8.5
+    ]
+   },
+   "coding_agentic": {
+    "haiku": [
+     1.0,
+     1.0
+    ],
+    "sonnet": [
+     7.5,
+     5.5
+    ]
+   },
+   "rewrite_edit": {
+    "haiku": [
+     3.0,
+     2.0
+    ],
+    "sonnet": [
+     3.0,
+     3.0
+    ]
+   },
+   "writing_long": {
+    "haiku": [
+     3.0,
+     3.0
+    ],
+    "sonnet": [
+     3.0,
+     2.0
+    ]
+   },
+   "finance_valuation": {
+    "haiku": [
+     3.0,
+     3.0
+    ],
+    "sonnet": [
+     1.0,
+     1.0
+    ]
+   },
+   "summarise_extract": {
+    "haiku": [
+     2.0,
+     2.0
+    ],
+    "sonnet": [
+     2.0,
+     2.0
+    ]
+   },
+   "brainstorm": {
+    "haiku": [
+     1.0,
+     1.0
+    ],
+    "sonnet": [
+     1.0,
+     1.0
+    ]
+   },
+   "simple_code": {
+    "haiku": [
+     2.0,
+     2.0
+    ],
+    "sonnet": [
+     2.0,
+     2.0
+    ]
+   },
+   "translate": {
+    "haiku": [
+     1.0,
+     1.0
+    ],
+    "sonnet": [
+     1.0,
+     1.0
+    ]
+   },
+   "planning_personal": {
+    "haiku": [
+     1.0,
+     1.0
+    ],
+    "sonnet": [
+     2.0,
+     2.0
+    ]
+   },
+   "chat": {
+    "haiku": [
+     1.0,
+     1.0
+    ],
+    "sonnet": [
+     5.0,
+     5.0
+    ]
+   },
+   "file_document": {
+    "haiku": [
+     0.5,
+     0.5
+    ],
+    "sonnet": [
+     0.0,
+     0.0
+    ]
+   }
+  },
+  "lean": {
+   "research_current": {
+    "haiku": [
+     4.0,
+     2.0
+    ],
+    "sonnet": [
+     7.0,
+     6.0
+    ]
+   },
+   "debugging": {
+    "haiku": [
+     5.0,
+     5.0
+    ],
+    "sonnet": [
+     9.0,
+     6.5
+    ]
+   },
+   "explain_concept": {
+    "haiku": [
+     6.0,
+     4.0
+    ],
+    "sonnet": [
+     6.5,
+     6.5
+    ]
+   },
+   "factual_qa": {
+    "haiku": [
+     7.0,
+     6.0
+    ],
+    "sonnet": [
+     9.5,
+     8.5
+    ]
+   },
+   "analysis_reasoning": {
+    "haiku": [
+     8.0,
+     5.0
+    ],
+    "sonnet": [
+     14.0,
+     10.5
+    ]
+   },
+   "coding_agentic": {
+    "haiku": [
+     2.0,
+     2.0
+    ],
+    "sonnet": [
+     8.5,
+     6.5
+    ]
+   },
+   "rewrite_edit": {
+    "haiku": [
+     4.0,
+     3.0
+    ],
+    "sonnet": [
+     4.0,
+     4.0
+    ]
+   },
+   "writing_long": {
+    "haiku": [
+     6.0,
+     4.0
+    ],
+    "sonnet": [
+     6.0,
+     5.0
+    ]
+   },
+   "finance_valuation": {
+    "haiku": [
+     4.0,
+     3.0
+    ],
+    "sonnet": [
+     2.0,
+     2.0
+    ]
+   },
+   "summarise_extract": {
+    "haiku": [
+     4.0,
+     3.0
+    ],
+    "sonnet": [
+     4.0,
+     4.0
+    ]
+   },
+   "brainstorm": {
+    "haiku": [
+     4.0,
+     2.0
+    ],
+    "sonnet": [
+     4.0,
+     4.0
+    ]
+   },
+   "simple_code": {
+    "haiku": [
+     4.0,
+     3.0
+    ],
+    "sonnet": [
+     4.0,
+     4.0
+    ]
+   },
+   "translate": {
+    "haiku": [
+     3.0,
+     3.0
+    ],
+    "sonnet": [
+     3.0,
+     3.0
+    ]
+   },
+   "planning_personal": {
+    "haiku": [
+     2.0,
+     1.0
+    ],
+    "sonnet": [
+     3.0,
+     3.0
+    ]
+   },
+   "chat": {
+    "haiku": [
+     1.0,
+     1.0
+    ],
+    "sonnet": [
+     5.0,
+     5.0
+    ]
+   },
+   "deliverable": {
+    "haiku": [
+     4.0,
+     4.0
+    ],
+    "sonnet": [
+     4.0,
+     4.0
+    ]
+   },
+   "file_document": {
+    "haiku": [
+     0.5,
+     0.5
+    ],
+    "sonnet": [
+     0.0,
+     0.0
+    ]
+   }
+  }
+ },
+ "_patterns": 96,
+ "_node_checked": true
+}

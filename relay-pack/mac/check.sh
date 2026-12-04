@@ -1,0 +1,122 @@
+#!/bin/bash
+# Checks a Relay install on macOS. Prints PASS/FAIL/SKIP rows, exits 1 if any FAIL.
+#   bash check.sh [--target DIR] [--json] [--skip-agent] [--real-mac]
+# --skip-agent  do not require the LaunchAgent/server (an install made with --no-start)
+# --real-mac    the end of README-mac.md's 5-minute test on a real Mac: adds timed checks and asks three yes / no
+#               questions about what macOS showed, then prints one PASS / FAIL block to send back
+set -u
+HERE="$(cd "$(dirname "$0")" && pwd)"
+TARGET=""; JSON=0; SKIP_AGENT=0; REAL=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --target) [ -n "${2:-}" ] || { echo "$1 needs a value" >&2; exit 2; }; TARGET="$2"; shift 2 ;;
+    --json) JSON=1; shift ;;
+    --skip-agent) SKIP_AGENT=1; shift ;;
+    --real-mac) REAL=1; shift ;;
+    *) echo "Unknown option: $1" >&2; exit 2 ;;
+  esac
+done
+case "$TARGET" in ""|/*) ;; *) TARGET="$PWD/$TARGET" ;; esac   # the relay wrapper cd-s here from anywhere
+if [ -n "$TARGET" ]; then   # resolve "." and ".." so a folder is never named two ways (and the safety check below sees it)
+  _d="$TARGET"; _t=""; _s=0
+  while [ ! -d "$_d" ]; do _b="$(basename "$_d")"; _d="$(dirname "$_d")"
+    case "$_b" in .) ;; ..) _s=$((_s+1)) ;; *) if [ "$_s" -gt 0 ]; then _s=$((_s-1)); else _t="/$_b$_t"; fi ;; esac; done
+  _p="$(cd "$_d" && pwd)"; while [ "$_s" -gt 0 ]; do _p="$(dirname "$_p")"; _s=$((_s-1)); done
+  [ "$_p" = / ] && _p=""; TARGET="$_p$_t"; [ -n "$TARGET" ] || TARGET=/
+fi
+if [ -z "$TARGET" ]; then
+  if [ -f "$HERE/relay.py" ]; then TARGET="$HERE"; else TARGET="$HOME/Library/Application Support/Relay"; fi
+fi
+FAILS=0; ROWS=""; JROWS=""
+row() { # status name detail
+  [ "$1" = FAIL ] && FAILS=$((FAILS+1))
+  ROWS="${ROWS}$1  $2: $3
+"
+  d="$(printf '%s' "$3" | LC_ALL=C tr '\000-\037\177' ' ' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')"   # control characters would break the JSON
+  JROWS="${JROWS}${JROWS:+,}{\"status\":\"$1\",\"name\":\"$2\",\"detail\":\"$d\"}"
+}
+
+PY=""; [ -f "$TARGET/python.path" ] && PY="$(head -n 1 "$TARGET/python.path")"
+if [ -n "$PY" ] && [ -x "$PY" ]; then
+  v="$("$PY" -c 'import sys; print("%d.%d.%d" % sys.version_info[:3]); sys.exit(0 if sys.version_info >= (3,12) else 1)' 2>&1)" \
+    && row PASS "Python" "$v ($PY)" || row FAIL "Python" "needs 3.12 or newer, found: $v"
+else
+  row FAIL "Python" "no usable Python recorded in $TARGET/python.path; run the installer again"
+fi
+
+missing=""
+for f in relay.py server.py mcp_server.py router_v5.py config.json hooks/route_hook.py hooks/turn_done_hook.py pause.py bin/relay bin/relay-python web/index.html; do
+  [ -e "$TARGET/$f" ] || missing="$missing $f"
+done
+[ -z "$missing" ] && row PASS "Files" "Relay's files are in $TARGET" || row FAIL "Files" "missing:$missing"
+
+if command -v security >/dev/null 2>&1; then
+  # a locked keychain or a macOS question waits for the user: give it 10 s (perl's alarm: macOS has no 'timeout')
+  perl -e 'alarm shift @ARGV; exec @ARGV or exit 127' 10 security find-generic-password -s Relay -a RELAY_ANTHROPIC_API_KEY -w >/dev/null 2>&1; kc=$?
+  if [ "$kc" = 0 ]; then row PASS "API key" "Relay can read its key from the login Keychain (item Relay)"
+  elif [ "$kc" = 142 ] || [ "$kc" = 36 ] || [ "$kc" = 51 ] || [ "$kc" = 128 ]; then row FAIL "API key" "the Keychain did not answer (locked, or macOS is asking for permission); unlock it with: security unlock-keychain, then click Allow if macOS asks"
+  else row FAIL "API key" "no Keychain item Relay / RELAY_ANTHROPIC_API_KEY; add it with: security add-generic-password -U -s Relay -a RELAY_ANTHROPIC_API_KEY -w"; fi
+else
+  row SKIP "API key" "no Keychain here (not macOS)"
+fi
+
+if [ "$SKIP_AGENT" = 1 ]; then
+  row SKIP "LaunchAgent" "not required (--skip-agent)"; row SKIP "Server" "not required (--skip-agent)"
+else
+  if command -v launchctl >/dev/null 2>&1 && launchctl print "gui/$(id -u)/com.relay.server" >/dev/null 2>&1; then row PASS "LaunchAgent" "com.relay.server is loaded"
+  else row FAIL "LaunchAgent" "com.relay.server is not loaded; run: launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.relay.server.plist (if it will not stay on, allow 'python3' in System Settings > General > Login Items & Extensions)"; fi
+  code="$(curl -s -m 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:8765/ 2>/dev/null)"
+  case "$code" in ""|000) row FAIL "Server" "nothing answers at http://127.0.0.1:8765 (log: $TARGET/data/logs/server.err.log)" ;; *) row PASS "Server" "answers at http://127.0.0.1:8765 (HTTP $code)" ;; esac
+fi
+
+S="$HOME/.claude/settings.json"
+if [ -f "$S" ] && grep -qF "$TARGET/hooks/route_hook.py" "$S" && grep -qF "$TARGET/hooks/turn_done_hook.py" "$S"; then row PASS "Claude Code hooks" "Relay's hooks are in ~/.claude/settings.json"
+else row FAIL "Claude Code hooks" "Relay's hooks are not in ~/.claude/settings.json; run the installer again"; fi
+
+if command -v security >/dev/null 2>&1; then
+  [ -s "$TARGET/macos_ca.pem" ] && row PASS "Certificates" "macos_ca.pem present" || row FAIL "Certificates" "macos_ca.pem missing (HTTPS may fail with python.org Python)"
+else
+  row SKIP "Certificates" "not macOS"
+fi
+
+if [ -f "$TARGET/activation_policy.json" ]; then
+  st=""; [ -n "$PY" ] && [ -x "$PY" ] && st="$("$PY" -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import activation; print(activation.status())' "$TARGET" 2>/dev/null)"
+  case "$st" in
+    ok) row PASS "Activation" "this Mac is activated with an invite PIN" ;;
+    *) row FAIL "Activation" "not activated (${st:-unknown}); run: \"$TARGET/bin/relay-python\" \"$TARGET/activation.py\"" ;;
+  esac
+else
+  row SKIP "Activation" "not needed (public edition)"
+fi
+
+if [ "$REAL" = 1 ]; then
+  ms() { perl -MTime::HiRes=time -e 'printf "%d\n", time()*1000'; }
+  if [ -n "$PY" ] && [ -x "$PY" ]; then
+    a="$(ms)"; got="$(env -u RELAY_ANTHROPIC_API_KEY "$PY" -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import relay; print("yes" if relay.get_key("RELAY_ANTHROPIC_API_KEY") else "no")' "$TARGET" 2>/dev/null)"; b="$(ms)"
+    [ "$got" = yes ] && [ $((b - a)) -lt 3000 ] && row PASS "Key read by Relay" "$((b - a)) ms, no prompt" || row FAIL "Key read by Relay" "got '$got' in $((b - a)) ms (a prompt, a locked keychain or no key)"
+    a="$(ms)"; echo '{"session_id":"realmac","prompt":"write a haiku about tea","hook_event_name":"UserPromptSubmit","cwd":"/tmp"}' \
+      | perl -e 'alarm shift @ARGV; exec @ARGV or exit 127' 15 "$PY" "$TARGET/hooks/route_hook.py" >/dev/null 2>&1; rc=$?; b="$(ms)"
+    [ "$rc" = 0 ] && [ $((b - a)) -lt 5000 ] && row PASS "Route hook" "$((b - a)) ms (Claude Code allows 5000)" || row FAIL "Route hook" "exit $rc in $((b - a)) ms"
+  fi
+  A="$HOME/Applications/Relay.app"
+  if [ -d "$A" ]; then xattr -p com.apple.quarantine "$A" >/dev/null 2>&1 && row FAIL "Relay app" "carries a quarantine mark" || row PASS "Relay app" "built on this Mac, no quarantine mark"
+  else row FAIL "Relay app" "not in ~/Applications"; fi
+  row PASS "This Mac" "macOS $(sw_vers -productVersion 2>/dev/null) $(uname -m), Python $("${PY:-false}" -c 'import sys; print(sys.version.split()[0])' 2>/dev/null)"
+  if [ -t 0 ]; then
+    q() { printf '%s [y/n] ' "$2"; read -r a; case "$a" in y|Y|yes) row PASS "$1" "$3" ;; *) row FAIL "$1" "$4" ;; esac; }
+    echo
+    q "Install" "Did the steps in README-mac.md install Relay without anything you could not get past?" "yes" "no: note the exact message"
+    q "Relay app" "Open Relay from ~/Applications. Does it show its window, and does Check Relay say everything checks out?" "yes" "no"
+    q "Claude Code" "Restart Claude Code and send one message. Does it answer normally (no hook error)?" "yes" "no: note the error"
+  fi
+fi
+
+if [ "$JSON" = 1 ]; then
+  printf '{"ok":%s,"rows":[%s]}\n' "$([ "$FAILS" = 0 ] && echo true || echo false)" "$JROWS"
+else
+  [ "$REAL" = 1 ] && printf '\n===== RELAY REAL MAC RESULT: %s (copy this block) =====\n' "$([ "$FAILS" = 0 ] && echo PASS || echo FAIL)"
+  printf '%s' "$ROWS"
+  [ "$FAILS" = 0 ] && echo "Everything checks out." || echo "$FAILS check(s) failed."
+  [ "$REAL" = 1 ] && echo "====="
+fi
+[ "$FAILS" = 0 ]

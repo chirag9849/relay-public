@@ -1,0 +1,1961 @@
+/*
+ * Relay content script for claude.ai (Brave and Chrome, Manifest V3).
+ *
+ * While he types, a small chip above the message box shows Relay's pick. For a brand-new chat with at least 85%
+ * confidence it switches the page's own model picker when he pauses (with Undo); otherwise one click on the chip.
+ *
+ * Hard rules: it never presses send, never listens to or blocks Enter (no key listeners at all, no preventDefault),
+ * and writes into the box only the handover text, only after he clicks. No API key, no model call here: picks come
+ * from the local Relay server through the service worker, or from engine.js (rules) when it is unreachable.
+ */
+(function () {
+  'use strict';
+  if (window.__relayLoaded) return;
+  window.__relayLoaded = true;
+
+  // One live copy per page (4 Dec 2026). After an update the extension reloads itself and puts a fresh copy into
+  // every open claude.ai tab. The old copy keeps running in its own world with a dead connection, so the new copy
+  // tells copies that know this event to stop, and removes any chip or rating row it did not make itself (copies from
+  // before this version do not know the event). A copy whose connection died retires on its next message.
+  var GEN = 'g' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  var dead = false;
+  var offs = [];       // how to undo each page listener and timer this copy added
+  var guard = null;
+  try { document.dispatchEvent(new CustomEvent('relay-ext-retire', { detail: GEN })); } catch (e) { /* nothing older */ }
+
+  function on(target, type, fn, opts) {
+    target.addEventListener(type, fn, opts);
+    offs.push(function () { target.removeEventListener(type, fn, opts); });
+  }
+
+  function every(fn, ms) {
+    var id = setInterval(function () { if (!dead) fn(); }, ms);
+    offs.push(function () { clearInterval(id); });
+  }
+
+  function retire() {
+    if (dead) return;
+    dead = true;
+    for (var i = 0; i < offs.length; i++) { try { offs[i](); } catch (e) { /* already gone */ } }
+    offs = [];
+    if (guard) guard.disconnect();
+    var mine = document.querySelectorAll('[data-relay-gen="' + GEN + '"]');
+    for (var j = 0; j < mine.length; j++) mine[j].remove();
+  }
+
+  function sweepForeign() {
+    var nodes = document.querySelectorAll('#relay-chip,#relay-rate');
+    for (var i = 0; i < nodes.length; i++) if (nodes[i].getAttribute('data-relay-gen') !== GEN) nodes[i].remove();
+  }
+
+  function guardPage() {
+    on(document, 'relay-ext-retire', function (e) { if (!e || e.detail !== GEN) retire(); });
+    sweepForeign();
+    try {
+      guard = new MutationObserver(function (recs) {   // runs before the next paint: an old copy's chip never shows
+        if (dead) return;
+        for (var i = 0; i < recs.length; i++) {
+          var added = recs[i].addedNodes;
+          for (var j = 0; j < added.length; j++) {
+            var id = added[j].id;
+            if ((id === 'relay-chip' || id === 'relay-rate') && added[j].getAttribute('data-relay-gen') !== GEN) {
+              sweepForeign();
+              return;
+            }
+          }
+        }
+      });
+      guard.observe(document.body, { childList: true });
+    } catch (e) { /* no observer: the old copy may show a second chip until the page reloads */ }
+  }
+
+  function connectionDead() {
+    try { return !(chrome.runtime && chrome.runtime.id); } catch (e) { return true; }
+  }
+
+  var L = window.RelayLogic;
+  var E = window.RelayEngine;
+  var T = window.RELAY_TEST || null;   // set only by the DOM tests
+  // Click-only (28 Nov 2026): switching by itself opened the page's model menu while he was typing and took the
+  // cursor out of the box. Relay changes the model only after his click. Only the old tests turn this on.
+  var AUTO_SWITCH = !!(T && T.auto);
+
+  var SEL = {
+    composer: '[data-testid="chat-input"]',
+    picker: '[data-testid="model-selector-dropdown"]',
+    send: '[data-testid="chat-input-send"]',
+    // A reply is still streaming while the stop button exists. Seen live on 28 Nov 2026.
+    stop: '[aria-label="Stop response"],[data-testid="stop-button"]',
+    reply: '[data-testid="assistant-message"],.font-claude-response',
+    // The composer's attachment thumbnails (rule 72), all changeable from extension storage (key relaySelectors); a
+    // selector that matches nothing just means "no attachments read". Seen live: a pasted block is a file-thumbnail
+    // with buttons "<label>", "Remove <label>", "Edit <label>" next to it, and its own text is the pasted text.
+    // Everything else here is unverified (real files, and how a sent message shows them).
+    thumb: '[data-testid="file-thumbnail"],[data-testid="pasted-content"],[data-testid="paste-thumbnail"]',
+    thumbName: '[data-testid="file-name"],[class*="file-name"],[class*="filename"]',
+    thumbSize: '[data-testid="file-size"],[class*="file-size"]',
+    thumbPreview: '[data-testid="pasted-preview"],[data-testid="paste-preview"]',
+    // Finished chat turns for Relay's learning. userMsg and replyMsg are lists tried in order (the first one that
+    // matches anything is used). A stream is the stop button above or `streaming` (on the reply element itself).
+    // Seen live on 28 Nov 2026: the first entry of each list, `streaming`, `actions` (inside the reply element, with
+    // a relative time such as "just now"), `replyDone`, `notAnswer` and `temporary`. The other entries are guesses.
+    // `notAnswer` also lists guessed marks for other thinking and tool-use blocks (unverified), and sendTurn sends nothing for a reply that still shows a block header it could not strip.
+    userMsg: ['[data-testid="user-message"]', '.font-user-message'],
+    replyMsg: ['[data-testid="assistant-message"]', '.font-claude-response', '.font-claude-message'],
+    streaming: '[data-is-streaming="true"]',
+    actions: '[data-testid="message-actions"]',
+    replyDone: '[data-testid="message-actions"] [data-testid="action-bar-retry"]',
+    // parts of a reply that are not it: the first four seen live (the fourth, 30 Nov 2026, is the thinking or tool line
+    // above the answer and what it opens), the rest guesses at thinking and tool-use blocks
+    notAnswer: '.sr-only,[data-find-omitted],[data-testid="message-actions"],[class~="group/status"],' +
+      '[data-testid*="thinking"],[data-testid*="thought"],[data-testid*="tool-use"],[data-testid*="tool_use"],' +
+      '[data-testid*="tool-call"],[data-testid*="tool-result"],[data-testid*="tool_result"]',
+    temporary: '[data-testid="incognito-frame"],[data-testid="chat-input"][aria-label^="Incognito chat"],button[aria-label="Exit incognito"]'
+  };
+  // Rule 70: the draft must stay unchanged this long before Relay asks the server. Storage key relaySettings
+  // { settle_ms } changes it; the DOM tests set RELAY_TEST.settle.
+  var SETTLE_DEFAULT = 2000;
+  var SETTLE_MIN = 300;
+  var SETTLE_MAX = 10000;
+  var settleMs = T && (T.settle != null || T.debounce != null) ? (T.settle != null ? T.settle : T.debounce) : SETTLE_DEFAULT;
+  // v6: the first paint. After this much quiet the instant answer (rules and offline v5, free, no API call) shows at
+  // once; the full answer (the Haiku second opinion) follows after settleMs and replaces it. The DOM tests set
+  // RELAY_TEST.quick (or leave it off with a short settle, which skips the first paint).
+  var QUICK_DEFAULT = 600;
+  var quickMs = T && T.quick != null ? T.quick : QUICK_DEFAULT;
+  var QUICK_LIMIT = 900;           // the instant answer is a local call: it either comes back fast or the built-in rules answer
+  var CONVO_WAIT = 400;            // the chat-size read may not hold the pick back longer than this
+  var ATT_POLL = T && T.attPoll != null ? T.attPoll : 400;
+  var LATE_MS = T && T.lateMs != null ? T.lateMs : 4000;   // a "late" Opus answer is ready on the server about this long after
+  var STEP_WAIT = T && T.stepWait != null ? T.stepWait : 1500;
+  var SELF_WAIT = T && T.selfWait != null ? T.selfWait : 8000;
+  var STABLE_MS = T && T.stableMs != null ? T.stableMs : 1500;      // stop button gone and reply text unchanged this long
+  var REPLY_POLL = T && T.replyPoll != null ? T.replyPoll : 500;
+  var RATE_MS = T && T.rateMs != null ? T.rateMs : 60000;           // the dislike row goes away by itself
+  var THANKS_MS = T && T.thanksMs != null ? T.thanksMs : 2000;      // "Thanks" stays this long after a click
+  var LONG_STABLE_MS = T && T.longStableMs != null ? T.longStableMs : 6000;   // quiet needed when no action row is found
+  var ARM_MS = T && T.armMs != null ? T.armMs : 2000;     // a chat must be watched this long before regenerate or edit counts
+  var ANCHOR_MS = T && T.anchorMs != null ? T.anchorMs : 2000;   // the sent message must be on the page this soon
+  var SENT_MS = 15000;             // what was in the box counts as "just sent" this long
+  var GIVE_UP_MS = 30000;          // quiet with no readable reply this long: the turn is dropped
+  var CONTEXT_MAX = 6000;
+  var PROMPT_MAX = 100000;         // bytes as sent: /chat_turn refuses a body over 512 KB, and with the context
+  var REPLY_MAX = 320000;          // (CONTEXT_MAX) and the file names these two leave room for it
+  var DRAFT_MIN = 40;
+  var DRAFT_MAX = 20000;
+  var ROUTE_LIMIT = T && T.routeLimit != null ? T.routeLimit : 6300;   // a little over the service worker's limit
+  var PLACE_GAP = 8;               // the chip keeps this far from the window edges and the message box
+  var ROOM_MIN = 220;              // with this much room above the message box the chip scrolls inside rather than cover it
+  var MSG_FAILED = 'Could not switch, pick it yourself';
+  var MSG_PAUSED = 'Relay: claude.ai changed, routing paused';
+  var PENDING_MAX_AGE = 10 * 60 * 1000;
+
+  var state = {
+    paused: false,
+    serverPaused: false, // the last /route said Relay is paused: show nothing, send no draft
+    rating: null,        // { model, effort, key, thanks }: the "Didn't like this answer?" line (its own element) is showing
+    ratingTimer: null,
+    rateBusy: false,
+    lastDraftSent: null,
+    pick: null,          // { plan, current }
+    msg: null,           // { text, bad, undo }
+    long: null,          // { tokens, files }
+    awaiting: null,      // in-chat handover waiting for his reply
+    notice: null,        // one-off line (files to re-attach, budget note)
+    autoDone: false,
+    suppressed: false,
+    settling: false,     // the draft is still changing (or the answer is on its way): show the spinner
+    provisional: false,  // the instant answer is showing while the Haiku second opinion is still on its way
+    quick: null,         // { typed, plan }: the server's instant answer for the current draft
+    closed: null,        // { hadText } after he closes the chip: nothing shown or asked until the box empties
+    pos: null,           // { left, top } where he dragged the chip, or null for above the message box
+    offer: null,         // what the page's picker offers: { models, efforts, forModel }, read after a failed switch
+    split: null,         // { text, how } from the last settled answer
+    copied: false,
+    infoOpen: false,     // the Info part: closed for every new draft and after the chip was closed
+    busy: false,
+    prev: null,          // { model, effort } before the last switch
+    lastSource: null,
+    shownKey: null,
+    chatId: null,
+    convo: null,
+    convoAt: 0,
+    typed: 0,            // counts every change of the draft or its attachments
+    seq: 0
+  };
+
+  // ------------------------------------------------------------------ small helpers
+
+  function qs(sel, root) { return (root || document).querySelector(sel); }
+  function qsa(sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); }
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function path() { return (T && T.path) || location.pathname; }
+
+  function waitFor(fn, ms) {
+    return new Promise(function (resolve) {
+      var t0 = Date.now();
+      (function tick() {
+        var v = null;
+        try { v = fn(); } catch (e) { v = null; }
+        if (v) return resolve(v);
+        if (Date.now() - t0 >= ms) return resolve(null);
+        setTimeout(tick, 25);
+      })();
+    });
+  }
+
+  function withTimeout(p, ms) {
+    return new Promise(function (resolve) {
+      var done = false;
+      var t = setTimeout(function () { if (!done) { done = true; resolve(null); } }, ms);
+      p.then(function (v) { if (!done) { done = true; clearTimeout(t); resolve(v); } },
+             function () { if (!done) { done = true; clearTimeout(t); resolve(null); } });
+    });
+  }
+
+  // Ask the service worker (it alone talks to the local server).
+  function send(type, body) {
+    return new Promise(function (resolve) {
+      if (dead) { resolve({ ok: false }); return; }
+      if (connectionDead()) { retire(); resolve({ ok: false }); return; }   // the extension was reloaded or removed
+      try {
+        chrome.runtime.sendMessage({ type: type, body: body }, function (r) {
+          if (chrome.runtime.lastError) resolve({ ok: false });
+          else resolve(r || { ok: false });
+        });
+      } catch (e) {
+        if (connectionDead()) retire();
+        resolve({ ok: false });
+      }
+    });
+  }
+
+  var store = {
+    get: function (k) {
+      return new Promise(function (resolve) {
+        try { chrome.storage.local.get(k, function (o) { resolve((o && o[k]) || null); }); } catch (e) { resolve(null); }
+      });
+    },
+    set: function (k, v) {
+      return new Promise(function (resolve) {
+        var o = {}; o[k] = v;
+        try { chrome.storage.local.set(o, function () { resolve(); }); } catch (e) { resolve(); }
+      });
+    },
+    remove: function (k) {
+      return new Promise(function (resolve) {
+        try { chrome.storage.local.remove(k, function () { resolve(); }); } catch (e) { resolve(); }
+      });
+    }
+  };
+
+  function ev(event, model, effort, router) {
+    var body = { event: event, surface: 'extension' };
+    if (model) body.model = model;
+    if (model) body.value = model;
+    if (effort) body.effort = effort;
+    if (router) body.router = router;
+    send('event', body);
+  }
+
+  // Rating events carry the verdict in `value`; the model and effort are the ones the answer came from.
+  function evRating(event, value, model, effort, agoMs) {
+    var body = { event: event, surface: 'extension' };
+    if (agoMs != null) body.ago_ms = agoMs;
+    if (value) body.value = value;
+    if (model) body.model = model;
+    if (effort) body.effort = effort;
+    send('event', body);
+  }
+
+  function go(url) {
+    if (T && T.navigate) { T.navigate(url); return; }
+    location.assign(url);
+  }
+
+  // ------------------------------------------------------------------ page access
+
+  function composerEl() { return qs(SEL.composer); }
+  function pickerEl() { return qs(SEL.picker); }
+
+  function readDraft() {
+    var c = composerEl();
+    return c ? (c.innerText || c.textContent || '').replace(/ /g, ' ').trim() : '';
+  }
+
+  function currentPick() {
+    var p = pickerEl();
+    var pick = L.parseLabel(p ? p.getAttribute('aria-label') : '');
+    return pick.model || !p ? pick : L.parseLabel(textOf(p));
+  }
+
+  function safeQsa(sel, root) {
+    try { return qsa(sel, root); } catch (e) { return []; }
+  }
+
+  function textOf(el) { return el ? (el.innerText || el.textContent || '') : ''; }
+
+  function outermost(els) {
+    return els.filter(function (e) { return !els.some(function (o) { return o !== e && o.contains(e); }); });
+  }
+
+  // The "Remove <label>" button next to a thumbnail in the composer, as its label; '' when there is none. Looks a few
+  // levels up, only while that box holds this one thumbnail.
+  function removeLabel(thumb) {
+    for (var box = thumb.parentElement, i = 0; box && i < 3 && safeQsa(SEL.thumb, box).length === 1; box = box.parentElement, i++) {
+      var b = box.querySelector('button[aria-label^="Remove "]');
+      if (b) return b.getAttribute('aria-label').slice(7).trim();
+    }
+    return '';
+  }
+
+  // Read the composer's thumbnails: pasted blocks and files (rule 72). Never throws. Returns
+  // { count, pasted, pasted_chars, blocks, files: [{name, kind, bytes}], names }. A thumbnail that cannot be read
+  // still counts in `count`, so the server adds a typical file for it. A thumbnail's own text is never its name (for
+  // a pasted block it is the pasted text): with a button label next to it, only the label is read.
+  function readAttachments(list) {
+    var out = { count: 0, pasted: '', pasted_chars: 0, blocks: 0, files: [], names: [] };
+    var els = outermost(list || safeQsa(SEL.thumb));
+    out.count = els.length;
+    var previews = [];
+    els.forEach(function (e) {
+      try {
+        var nameEl = safeQsa(SEL.thumbName, e)[0], sizeEl = safeQsa(SEL.thumbSize, e)[0], prevEl = safeQsa(SEL.thumbPreview, e)[0];
+        var img = e.querySelector('img');
+        var label = removeLabel(e), first = label.split(', ')[0];
+        var t = L.parseThumb({
+          testid: e.getAttribute('data-testid') || '', aria: e.getAttribute('aria-label') || label, text: label || textOf(e),
+          name: textOf(nameEl) || (img && img.getAttribute('alt')) || e.getAttribute('title') ||
+                (/\.[A-Za-z0-9]{1,6}$/.test(first) ? first : ''),
+          size: textOf(sizeEl), preview: prevEl ? (prevEl.textContent || '') : '', hasImage: !!img
+        });
+        var shown = t.pasted ? L.truncName(label) : t.name;
+        if (shown && out.names.length < L.FILES_MAX) out.names.push(shown);
+        if (t.pasted) {
+          out.blocks++;
+          out.pasted_chars += t.chars;
+          if (t.preview) previews.push(t.preview);
+        } else if (t.name && out.files.length < L.FILES_MAX) {
+          out.files.push({ name: t.name, kind: t.kind, bytes: t.bytes });
+        }
+      } catch (x) { /* an unreadable thumbnail still counts above */ }
+    });
+    out.pasted = previews.join('\n\n').slice(0, L.PASTED_MAX);
+    return out;
+  }
+
+  function draftAttachments() {
+    return readAttachments().count;
+  }
+
+  // Something to route: a few typed characters, or a block or file waiting in the box (it has a Remove button; the
+  // thumbnails of sent messages or of a project's files do not count).
+  function hasDraft(text) {
+    return text.length >= 3 || safeQsa(SEL.thumb).some(function (e) { return !!removeLabel(e); });
+  }
+
+  // Changes when a thumbnail is added or removed, so a paste or an attach (which may not fire an input event in
+  // the box) restarts the settle wait too.
+  function attSignature() {
+    var a = readAttachments();
+    return a.count + '|' + a.pasted_chars + '|' + a.files.map(function (f) { return f.name + ':' + f.bytes; }).join(',');
+  }
+
+  function isChatPage() {
+    var p = path();
+    return L.isFirstPath(p) || !!L.chatIdFromPath(p);
+  }
+
+  // Put text into the box (only the handover, only after his click). Uses the editor's own insert command.
+  function setComposerText(text) {
+    var c = composerEl();
+    if (!c) return false;
+    c.focus();
+    var ok = false;
+    try {
+      document.execCommand('selectAll', false, null);
+      var lines = String(text).split('\n');
+      ok = true;
+      for (var i = 0; i < lines.length; i++) {
+        if (i > 0) document.execCommand('insertParagraph', false, null);
+        if (lines[i]) ok = document.execCommand('insertText', false, lines[i]) && ok;
+      }
+    } catch (e) { ok = false; }
+    if (!ok || !readDraft()) {
+      c.textContent = text;
+      c.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    return true;
+  }
+
+  // ------------------------------------------------------------------ the page's own model picker
+
+  function mouseSeq(el, kinds) {
+    var r = el.getBoundingClientRect();
+    var base = { bubbles: true, cancelable: true, composed: true, button: 0, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
+    kinds.forEach(function (k) {
+      var Ctor = k.indexOf('pointer') === 0 && window.PointerEvent ? window.PointerEvent : MouseEvent;
+      var init = Object.assign({}, base);
+      if (k.indexOf('pointer') === 0) { init.pointerType = 'mouse'; init.isPrimary = true; }
+      if (k === 'pointerdown' || k === 'mousedown') init.buttons = 1;
+      el.dispatchEvent(new Ctor(k, init));
+    });
+  }
+
+  // Radix-style menus open on pointerdown and select on click, so send the whole sequence.
+  function press(el) { mouseSeq(el, ['pointerover', 'pointerenter', 'pointermove', 'pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']); }
+  function hoverOpen(el) { mouseSeq(el, ['pointerover', 'pointerenter', 'pointermove', 'mouseover']); }
+
+  // A menu row's name and its note are separate elements with no space between them ("EffortLow", "Sonnet 5.5Most
+  // efficient"), so its text is read piece by piece and joined with spaces.
+  function itemName(el) {
+    var aria = el.getAttribute('aria-label'), parts = [], n;
+    if (!aria) {
+      var walk = document.createTreeWalker(el, 4);   // 4: text nodes only
+      while ((n = walk.nextNode())) parts.push(n.nodeValue);
+    }
+    return (aria || parts.join(' ')).replace(/\s+/g, ' ').trim();
+  }
+
+  function menuItems() {
+    return qsa('[role="menuitemradio"],[role="menuitem"],[role="option"]').filter(function (el) {
+      return !el.closest('[hidden],[aria-hidden="true"],[data-state="closed"]');
+    });
+  }
+
+  function findItem(rx, notRx) {
+    var items = menuItems();
+    for (var i = 0; i < items.length; i++) {
+      var n = itemName(items[i]);
+      if (rx.test(n) && !(notRx && notRx.test(n))) return items[i];
+    }
+    return null;
+  }
+
+  // Among the items whose name matches, the newest version ("Sonnet 5.5" beats "Sonnet 4.5").
+  function findNewest(rx) {
+    var best = null, bestV = -1;
+    menuItems().forEach(function (it) {
+      var n = itemName(it);
+      if (!rx.test(n)) return;
+      var m = /\b(\d+(?:\.\d+)?)\b/.exec(n);
+      var v = m ? parseFloat(m[1]) : 0;
+      if (v > bestV) { best = it; bestV = v; }
+    });
+    return best;
+  }
+
+  function closeMenu() {
+    try {
+      var tgt = qs('[role="menu"]') || document.body;
+      tgt.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+    } catch (e) { /* ignore */ }
+  }
+
+  async function openPicker() {
+    var p = pickerEl();
+    if (!p) return false;
+    press(p);
+    return !!(await waitFor(function () { return menuItems().length > 0; }, STEP_WAIT));
+  }
+
+  async function chooseModel(model) {
+    var rx = L.modelRegex(model);
+    var item = findNewest(rx);
+    if (!item) {
+      var more = findItem(/^\s*more models\b/i);
+      if (!more) return false;
+      hoverOpen(more); press(more);
+      item = await waitFor(function () { return findNewest(rx); }, STEP_WAIT);
+      if (!item) return false;
+      await sleep(60);            // let a slower submenu finish listing, then take the newest
+      item = findNewest(rx) || item;
+    }
+    press(item);
+    return true;
+  }
+
+  async function chooseEffort(level) {
+    var rx = L.effortRegex(level);
+    if (!rx) return false;
+    var trigger = findItem(/^\s*effort\b/i);
+    if (!trigger) return false;
+    hoverOpen(trigger); press(trigger);
+    var item = await waitFor(function () { return findItem(rx, /^\s*(effort|more models)\b/i); }, STEP_WAIT);
+    if (!item) return false;
+    press(item);
+    return true;
+  }
+
+  // Read, without choosing anything, which models and effort levels the page's picker lists right now (only after
+  // a switch that did not work: the table is always on screen, and opening the menu while he types would take the
+  // keyboard from him). Returns { models, efforts, forModel } or null when nothing readable was found; the menu is
+  // closed again either way. The effort list belongs to the model that is set now.
+  async function probeOffer() {
+    var cur = currentPick();
+    var offer = { models: {}, efforts: {}, forModel: cur.model };
+    function readModels() {
+      menuItems().forEach(function (it) {
+        var n = itemName(it);
+        L.ALL_MODELS.forEach(function (m) { if (L.modelRegex(m).test(n)) offer.models[m] = true; });
+      });
+    }
+    try {
+      if (!(await openPicker())) { closeMenu(); return null; }
+      readModels();
+      var more = findItem(/^\s*more models\b/i);
+      if (more) { hoverOpen(more); press(more); await sleep(150); readModels(); }
+      var trigger = findItem(/^\s*effort\b/i);
+      if (trigger) {
+        hoverOpen(trigger); press(trigger);
+        await waitFor(function () {
+          return L.EFFORTS.some(function (lvl) { return !!findItem(L.effortRegex(lvl), /^\s*(effort|more models)\b/i); });
+        }, STEP_WAIT);
+        L.EFFORTS.forEach(function (lvl) {
+          if (findItem(L.effortRegex(lvl), /^\s*(effort|more models)\b/i)) offer.efforts[lvl] = true;
+        });
+      }
+    } catch (e) { offer = null; }
+    closeMenu();
+    if (!offer || !Object.keys(offer.models).length) return null;
+    return offer;
+  }
+
+  // Switch the page's picker; verify the picker's own label afterwards. Returns { ok, effortFailed }.
+  // The model menu takes the cursor: after his click, put it back in the message box.
+  async function backToBox() {
+    await sleep(60);         // after the page's own "focus back to the menu button"
+    var box = composerEl();
+    if (box) box.focus();
+  }
+
+  async function switchTo(model, effort) {
+    var before = currentPick();
+    try {
+      if (before.model !== model) {
+        if (!(await openPicker())) { closeMenu(); return { ok: false }; }
+        if (!(await chooseModel(model))) { closeMenu(); return { ok: false }; }
+        var changed = await waitFor(function () { return currentPick().model === model; }, STEP_WAIT);
+        closeMenu();
+        if (!changed) return { ok: false };
+      }
+      var res = { ok: true, effortFailed: false };
+      if (effort && currentPick().effort !== effort) {
+        var good = false;
+        if (await openPicker() && await chooseEffort(effort)) {
+          good = !!(await waitFor(function () { return currentPick().effort === effort; }, STEP_WAIT));
+        }
+        closeMenu();
+        res.effortFailed = !good;
+      }
+      return res;
+    } catch (e) {
+      closeMenu();
+      return { ok: false };
+    }
+  }
+
+  // ------------------------------------------------------------------ chat size (read-only, same origin)
+
+  var orgId = null;
+
+  async function getJson(url) {
+    var r = await withTimeout(fetch(url, { credentials: 'include', headers: { Accept: 'application/json' } }), 8000);
+    if (!r || !r.ok) return null;
+    return withTimeout(r.json(), 8000);
+  }
+
+  async function findOrg() {
+    if (orgId) return orgId;
+    var orgs = await getJson('/api/organizations');
+    if (!Array.isArray(orgs) || !orgs.length) return null;
+    var chosen = orgs.filter(function (o) { return o && Array.isArray(o.capabilities) && o.capabilities.indexOf('chat') >= 0; })[0] || orgs[0];
+    orgId = chosen && chosen.uuid ? chosen.uuid : null;
+    return orgId;
+  }
+
+  async function getConvo(force) {
+    var id = L.chatIdFromPath(path());
+    if (!id) return null;
+    if (!force && state.convo && state.chatId === id && Date.now() - state.convoAt < 60000) return state.convo;
+    var org = await findOrg();
+    if (!org) return null;
+    var c = await getJson('/api/organizations/' + org + '/chat_conversations/' + id + '?tree=False&rendering_mode=messages');
+    if (c && typeof c === 'object') { state.convo = c; state.chatId = id; state.convoAt = Date.now(); return c; }
+    return null;
+  }
+
+  async function refreshLong() {
+    var c = await getConvo(false);
+    if (!c) { state.long = null; return; }
+    var tokens = L.estimateTokens(c);
+    state.long = tokens > L.LONG_TOKENS ? { tokens: tokens, files: L.fileNames(c) } : null;
+  }
+
+  // ------------------------------------------------------------------ Relay's text in his Claude profile (read-only, same origin)
+  // The setup skips its by-hand Profile step when this finds the text there (profile_check.py). Only one word
+  // (match or old) goes to the local server; the profile itself never leaves the page.
+
+  var PROFILE_GAP = 15000;
+  var PROFILE_URLS = ['/api/account_profile', '/api/account'];   // wherever claude.ai keeps the preferences
+  var profileAt = 0, profileText = null, profileSent = null;
+
+  async function profileCheck() {
+    if (T && !T.profile) return;
+    if (profileSent === 'match') return;   // found and told: the account is not read again this page
+    if (Date.now() - profileAt < PROFILE_GAP) return;
+    profileAt = Date.now();
+    try {
+      if (!profileText) {
+        var r = await send('get', { path: '/api/profile_text' });
+        if (!(r && r.ok && r.data && typeof r.data.text === 'string' && r.data.text)) return;
+        profileText = r.data.text;
+      }
+      var found = [];
+      for (var i = 0; i < PROFILE_URLS.length; i++) {
+        var j = await getJson(PROFILE_URLS[i]);
+        if (j) found = found.concat(L.markedStrings(j));
+        if (L.profileState(found, profileText) === 'match') break;   // the next address is not read
+      }
+      var st = L.profileState(found, profileText);
+      if (st && st !== profileSent) {
+        var sent = await send('profile', { state: st });
+        if (sent && sent.ok) profileSent = st;
+      }
+    } catch (e) { /* a help for the setup, never a blocker */ }
+  }
+
+  // ------------------------------------------------------------------ the pick
+
+  async function loadPolicy() {
+    if (E.hasPolicy()) return true;
+    var r = await withTimeout(send('policy'), 3000);
+    if (r && r.ok && r.data) { try { E.setPolicy(r.data); } catch (e) { /* no policy */ } }
+    return E.hasPolicy();
+  }
+
+  async function getPick(text, ctx, fast) {
+    var req = { text: text, first: ctx.first, current: ctx.current, chat_tokens: ctx.chatTokens, attachments: ctx.attachments, surface: 'extension' };
+    if (ctx.effort) req.effort = ctx.effort;
+    if (fast) req.fast = true;
+    var att = ctx.att;
+    if (att) {
+      if (att.pasted_chars > 0) req.pasted_chars = att.pasted_chars;
+      if (att.pasted) req.pasted = att.pasted;
+      if (att.files.length) req.files = att.files;
+    }
+    // A temporary (incognito) chat: the draft is never sent to the server (/route may call Haiku, /draft keeps it in
+    // memory). The built-in rules answer, from the policy file shipped inside the extension.
+    var r = isTemporary() ? null : await withTimeout(send('route', req), fast ? QUICK_LIMIT : ROUTE_LIMIT);
+    if (r && r.ok && r.data && typeof r.data === 'object' && !Array.isArray(r.data)) {
+      var plan = L.normalizePlan(r.data, ctx.current);
+      if (plan.ok && (plan.paused || Object.keys(plan.options).length)) {
+        plan.source = 'server'; plan.asked = ctx.current; plan.chatTokens = ctx.chatTokens;   // for the best pick words
+        plan.late = !fast && !!(r.data.haiku && r.data.haiku.opus === 'late');   // the server goes on reading and keeps Opus's answer
+        return plan;
+      }
+    }
+    if (!(await loadPolicy())) return null;
+    var local = L.normalizePlan(E.plan(text, { first: ctx.first, current: ctx.current, chatTokens: ctx.chatTokens, attachments: ctx.attachments, lastModel: ctx.current }), ctx.current);
+    local.source = 'local';
+    return local;
+  }
+
+  function effortFor(plan, model) {
+    var t = L.recTarget(plan);
+    if (t && t.model === model && plan.recCell) return t.effort;
+    var o = plan.options[model];
+    return o && o.effort ? o.effort : null;
+  }
+
+  // Rule 70: runs once, after the draft has been unchanged for settleMs. The spinner stays until the answer is in.
+  async function evaluate() {
+    var mine = state.typed;
+    try { await evaluateNow(); }
+    finally {
+      if (mine === state.typed && (state.settling || state.provisional)) { state.settling = false; state.provisional = false; render(); }   // he has not typed again since
+    }
+  }
+
+  async function evaluateNow() {
+    if (state.paused || state.closed || !isChatPage()) return;
+    var mySeq = ++state.seq;
+    var text = readDraft();
+    if (!hasDraft(text)) { state.pick = null; state.split = null; render(); return; }
+    if (!composerEl() || !pickerEl() || !(qs(SEL.send) || qs(SEL.stop))) { pause(); return; }   // Stop can stand in for Send while a reply streams
+    var cur = currentPick();
+    if (!cur.model) { state.pick = null; state.split = null; render(); return; }
+    var first = L.isFirstPath(path());
+    if (!first && !state.long) await withTimeout(refreshLong(), CONVO_WAIT);   // v6: never hold the pick back for a slow page read
+    if (mySeq !== state.seq) return;
+    var tokens = state.long ? state.long.tokens : (state.convo ? L.estimateTokens(state.convo) : 0);
+    chipTokens = { path: path(), n: tokens };
+    var att = readAttachments();
+    // The server counts a pasted block once; extra blocks are folded into pasted_chars, so they are not "attachments".
+    var attachments = Math.max(0, att.count - Math.max(0, att.blocks - 1));
+    var plan = await getPick(text, { first: first, current: cur.model, effort: cur.effort, chatTokens: tokens, attachments: attachments, att: att });
+    if (mySeq !== state.seq || state.paused) return;
+    // The full answer did not come: the server's instant answer for the same draft (it has the table) stands,
+    // rather than the built-in rules, which have none.
+    if ((!plan || plan.source !== 'server') && state.quick && state.quick.typed === state.typed && !isTemporary()) plan = state.quick.plan;
+    state.provisional = false;
+    state.lastSource = plan ? plan.source : null;
+    state.serverPaused = !!(plan && plan.paused);
+    if (state.serverPaused) { state.pick = null; state.split = null; clearRating(); render(); return; }   // paused: nothing shown, no draft sent
+    if (plan && plan.source === 'server') postDraft(text, cur, tokens);
+    if (plan && plan.late && lateText !== text) {      // ask once more for this draft, when the late answer is in
+      var lateTyped = state.typed;
+      lateText = text;
+      clearTimeout(lateTimer);
+      lateTimer = setTimeout(function () {
+        if (lateTyped !== state.typed || state.paused || state.closed || state.busy || readDraft() !== text) return;
+        evaluate();
+      }, LATE_MS);
+    }
+    state.split = plan && plan.source === 'server' && !state.suppressed ? plan.split : null;
+    state.copied = false;
+    var now0 = currentPick();
+    if (!plan || state.suppressed) { state.pick = null; render(); return; }
+    if (!L.shouldShow(plan, now0.model, now0.effort)) {
+      // Already on the best pick: the table still shows, so he can choose another (rule 83).
+      state.pick = plan.source === 'server' && plan.grid.length
+        ? { plan: plan, current: now0.model, effort: now0.effort } : null;
+      render(); return;
+    }
+    var now = currentPick();
+    if (AUTO_SWITCH && L.shouldAuto(plan, now.model, first, state.autoDone, now.effort)) {
+      state.autoDone = true;
+      state.settling = false;      // the answer is in: the loading line goes while the picker switches
+      var t = L.recTarget(plan);
+      await doSwitch(t.model, effortFor(plan, t.model), now, true, plan);
+      return;
+    }
+    state.pick = { plan: plan, current: now.model, effort: now.effort };
+    var tt = L.recTarget(plan);
+    var key = tt.model + '|' + (tt.effort || '') + '|' + now.model;
+    if (state.shownKey !== key) { state.shownKey = key; ev('shown', tt.model, effortFor(plan, tt.model), plan.router); }
+    state.notice = plan.note || null;
+    render();
+  }
+
+  // v6: the first paint. Same question as evaluateNow but the server is asked for the instant answer (no Haiku call),
+  // nothing is switched, no event or draft is sent, and the Haiku answer replaces it when evaluate() gets it.
+  async function evaluateQuick() {
+    var mine = state.typed;
+    if (state.paused || state.closed || state.suppressed || state.serverPaused || !isChatPage()) return;
+    var text = readDraft();
+    if (!hasDraft(text) || !composerEl() || !pickerEl()) return;
+    var cur = currentPick();
+    if (!cur.model) return;
+    var mySeq = state.seq;
+    var first = L.isFirstPath(path());
+    var tokens = state.long ? state.long.tokens : (state.convo ? L.estimateTokens(state.convo) : 0);
+    chipTokens = { path: path(), n: tokens };
+    var att = readAttachments();
+    var attachments = Math.max(0, att.count - Math.max(0, att.blocks - 1));
+    var plan = await getPick(text, { first: first, current: cur.model, effort: cur.effort, chatTokens: tokens, attachments: attachments, att: att }, true);
+    if (mine !== state.typed || mySeq !== state.seq || state.paused || !plan || plan.paused) return;
+    var now = currentPick();
+    if (plan.source === 'server') state.quick = { typed: mine, plan: plan };
+    state.settling = false; state.provisional = true;
+    state.lastSource = plan.source;
+    state.split = null;
+    if (!L.shouldShow(plan, now.model, now.effort)) {
+      state.pick = plan.source === 'server' && plan.grid.length
+        ? { plan: plan, current: now.model, effort: now.effort } : null;
+    } else state.pick = { plan: plan, current: now.model, effort: now.effort };
+    render();
+  }
+
+  // The stable draft goes to the local server once per distinct draft (contract 3). Fire and forget: no await,
+  // no retry, nothing kept here. Never while paused, never under 40 characters.
+  function postDraft(text, cur, tokens) {
+    if (state.serverPaused || isTemporary() || text.length < DRAFT_MIN || text === state.lastDraftSent) return;
+    state.lastDraftSent = text;
+    send('draft', { text: text.slice(0, DRAFT_MAX), surface: 'extension', model: cur.model, effort: cur.effort || null, chat_tokens: tokens || 0 });
+  }
+
+  // Rule 83: after a switch the table stays (with the cell he is on marked "current"), so he can still choose
+  // another. Plans without a table (built-in rules, an older server) keep the old behaviour.
+  function keepPicks(plan) {
+    if (plan && plan.source === 'server' && plan.grid && plan.grid.length) {
+      var now = currentPick();
+      state.pick = { plan: plan, current: now.model, effort: now.effort };
+    } else state.pick = null;
+  }
+
+  async function doSwitch(model, effort, before, auto, plan) {
+    state.busy = true; render();
+    var res = await switchTo(model, effort);
+    // It did not work: read what the page's picker lists, so cells it does not offer are greyed.
+    if (!res.ok || res.effortFailed) state.offer = (await probeOffer()) || state.offer;
+    await backToBox();   // last: every menu Relay opened has given the cursor to the menu button
+    state.busy = false;
+    if (!res.ok) {
+      keepPicks(plan);
+      state.msg = { text: MSG_FAILED, bad: true };
+      ev('failed', model, effort);
+    } else {
+      state.prev = { model: before.model, effort: before.effort };
+      keepPicks(plan);
+      var txt = before.model === model
+        ? 'Set ' + L.NAMES[model] + ' to ' + (L.LEVEL_WORDS[effort] || effort || 'its own') + ' effort. '
+        : 'Switched from ' + L.NAMES[before.model] + ' to ' + L.NAMES[model] + '. ';
+      if (res.effortFailed) txt += 'Could not set the effort level. ';
+      state.msg = { text: txt, undo: true };
+      ev('switched', model, effort, plan ? plan.router : null);
+      if (!auto) ev('chosen', model, effort, plan ? plan.router : null);
+    }
+    render();
+  }
+
+  async function undo() {
+    var p = state.prev;
+    if (!p) return;
+    state.busy = true; render();
+    var res = await switchTo(p.model, p.effort);
+    await backToBox();
+    state.busy = false;
+    state.suppressed = true;
+    state.pick = null;
+    state.prev = null;
+    if (res.ok) { state.msg = { text: 'Back on ' + L.NAMES[p.model] + '. Relay will stay quiet in this chat.', undo: false }; ev('undone', p.model, p.effort); }
+    else { state.msg = { text: MSG_FAILED, bad: true }; ev('failed', p.model, p.effort); }
+    render();
+  }
+
+  // ------------------------------------------------------------------ long chats and handover
+
+  function pendingFor(text, files, project) {
+    return store.set('relayPending', { text: text, draft: readDraft(), files: files, project: project || null, at: Date.now() });
+  }
+
+  async function continueFresh() {
+    var convo = await getConvo(true);
+    if (!convo) { state.msg = { text: 'Could not read this chat, so no summary was made.', bad: true }; render(); return; }
+    var files = L.fileNames(convo);
+    var project = convo.project_uuid || null;
+    state.busy = true; state.notice = 'Asking for a summary...'; render();
+    // A temporary chat's text never goes to the server: the summary is asked for inside the chat instead.
+    var r = isTemporary() ? null : await withTimeout(send('handover', { conversation: L.transcript(convo) }), 35000);
+    state.busy = false; state.notice = null;
+    var text = r && r.ok && r.data && typeof r.data.text === 'string' ? r.data.text.trim() : '';
+    if (text) {
+      ev('chosen', null, null, 'handover');
+      await pendingFor(text, files, project);
+      go(project ? '/project/' + project : '/new');
+      return;
+    }
+    await inChatHandover(convo, files, project);
+  }
+
+  // No server, or it refused (sensitive text, budget): ask Haiku inside this chat. He sends the request himself.
+  async function inChatHandover(convo, files, project) {
+    var before = currentPick();
+    state.busy = true; render();
+    var res = await switchTo('haiku', null);
+    state.busy = false;
+    if (!res.ok) { state.msg = { text: MSG_FAILED, bad: true }; ev('failed', 'haiku'); render(); return; }
+    state.prev = { model: before.model, effort: before.effort };
+    var draft = readDraft();
+    setComposerText(L.HANDOVER_REQUEST);
+    state.awaiting = { chat: L.chatIdFromPath(path()), files: files, project: project, draft: draft, at: Date.now() };
+    await store.set('relayAwaiting', state.awaiting);
+    state.msg = { text: 'This chat is on Haiku and the summary request is in the box. Press send yourself, then click Use this summary.', undo: false };
+    ev('chosen', 'haiku', null, 'handover');
+    render();
+  }
+
+  async function useSummary() {
+    var a = state.awaiting;
+    if (!a) return;
+    var convo = await getConvo(true);
+    var ms = convo ? convo.chat_messages || [] : [];
+    var humanReq = false, reply = '';
+    for (var i = ms.length - 1; i >= 0; i--) {
+      if (ms[i].sender === 'assistant' && !reply && !humanReq) reply = L.msgText(ms[i]).trim();
+      if (ms[i].sender === 'human') { humanReq = L.msgText(ms[i]).indexOf(L.HANDOVER_REQUEST.slice(0, 40)) >= 0; break; }
+    }
+    if (!humanReq || !reply) {
+      state.msg = { text: 'No summary yet. Send the request and wait for the reply, then click Use this summary.', bad: true };
+      render(); return;
+    }
+    await store.set('relayPending', { text: reply, draft: a.draft || '', files: a.files || [], project: a.project || null, at: Date.now() });
+    await store.remove('relayAwaiting');
+    state.awaiting = null;
+    go(a.project ? '/project/' + a.project : '/new');
+  }
+
+  async function cancelAwaiting() {
+    state.awaiting = null;
+    await store.remove('relayAwaiting');
+    render();
+  }
+
+  // On a fresh chat page: put a carried handover in the box (his draft goes after it). He sends.
+  async function applyPending() {
+    var p = await store.get('relayPending');
+    if (!p) return;
+    await store.remove('relayPending');
+    if (!p.at || Date.now() - p.at > PENDING_MAX_AGE || !L.isFirstPath(path())) return;
+    var box = await waitFor(composerEl, SELF_WAIT);
+    if (!box) return;
+    var text = p.text;
+    if (p.draft) text += '\n\nMy message:\n' + p.draft;
+    setComposerText(text);
+    var files = Array.isArray(p.files) ? p.files : [];
+    state.notice = 'Handover added to the box, read it and send.' + (files.length ? ' Files in the old chat, re-attach what you need: ' + files.join(', ') + '.' : '');
+    render();
+  }
+
+  async function restoreAwaiting() {
+    var a = await store.get('relayAwaiting');
+    var id = L.chatIdFromPath(path());
+    if (a && id && a.chat === id) { state.awaiting = a; render(); }
+  }
+
+  // ------------------------------------------------------------------ the chip
+
+  var chip = null;
+
+  function ensureChip() {
+    if (chip && chip.isConnected) return chip;
+    chip = document.createElement('div');
+    chip.id = 'relay-chip';
+    chip.setAttribute('data-relay-gen', GEN);
+    chip.setAttribute('role', 'status');
+    document.body.appendChild(chip);
+    return chip;
+  }
+
+  function el(tag, text, cls) {
+    var e = document.createElement(tag);
+    if (text != null) e.textContent = text;
+    if (cls) e.className = cls;
+    return e;
+  }
+
+  function btn(label, fn, pressed) {
+    var b = el('button', label);
+    b.type = 'button';
+    if (pressed != null) b.setAttribute('aria-pressed', pressed ? 'true' : 'false');
+    b.addEventListener('click', function (e) { e.stopPropagation(); fn(); });
+    return b;
+  }
+
+  // Choose a table cell: sets both the model and the effort in the page's own picker.
+  function chooseCell(c, plan) {
+    ev('picked', c.model, c.effort, plan.router);   // at his click, whatever the switch then does
+    ev('chosen', c.model, c.effort, plan.router);
+    doSwitch(c.model, c.effort, currentPick(), false, plan);
+  }
+
+  // A button for one table cell: "93% · 13" (the colour carries the rest); the full sentence is the tooltip.
+  // A cell the page's picker does not offer stays visible, greyed, saying "not in this app".
+  function cellButton(c, plan) {
+    var full = L.cellLabel(c);
+    var offered = L.cellOffered(c, state.offer);
+    var cur = state.pick;
+    var same = !!cur && cur.current === c.model && !!cur.effort && cur.effort === c.effort;
+    var b = btn(null, function () { chooseCell(c, plan); }, same);
+    var pct = Math.round((c.conf || 0) * 100);
+    var sub = el('span', null, 'relay-bs');
+    sub.appendChild(el('span', (pct ? pct + '%' : '') + (pct && c.idx != null ? ' · ' : '') + (c.idx != null ? c.idx : ''), 'relay-idx'));
+    b.appendChild(sub);
+    b.className = 'relay-cell' + (c.rec ? ' relay-rec' : '') + (offered ? '' : ' relay-na');
+    b.title = full + (c.rec ? ' (recommended)' : '') + (c.basis === 'your ratings' ? ' (from your ratings)' : '') + (offered ? '' : ' (not in this app)');
+    b.setAttribute('aria-label', b.title);
+    if (c.basis === 'your ratings') sub.appendChild(el('span', '*', 'relay-mark'));
+    if (same) { b.classList.add('relay-current'); b.appendChild(el('span', 'now', 'relay-cur')); }
+    if (!offered) { b.disabled = true; b.appendChild(el('span', 'not in this app', 'relay-nai')); }
+    return b;
+  }
+
+  // The lines of the Info part: only what applies to what the chip is showing.
+  function infoLines(plan) {
+    var lines = [], table = plan.grid.length > 0;
+    var indexed = table || L.MODELS.some(function (m) { return !!plan.options[m] && plan.options[m].idx != null; });
+    if (indexed) lines.push((table ? 'Each box: how sure Relay is · cost. ' : '') + L.indexLine(plan.base));
+    if (table) lines.push('Gold box: Relay\'s pick. now: what you have selected.');
+    if (L.countedNote(plan)) lines.push('The costs compared assume this chat is still cached on the model you were on.');
+    if (plan.grid.some(function (c) { return c.basis === 'your ratings'; })) lines.push('* from your ratings');
+    if (plan.routerCost) lines.push(L.routerLine(plan.routerCost));
+    return lines;
+  }
+
+  // Save the picker on the server, then ask the route again for the current draft.
+  async function setPicker(p) {
+    var r = await withTimeout(send('picker', { picker: p }), 3000);
+    state.pickerError = !(r && r.ok && r.data && r.data.picker === p);
+    if (state.pickerError) { render(); return; }
+    state.quick = null;
+    render();
+    evaluate();
+  }
+
+  // Nothing shown until Relay is started again (the desktop icon).
+  function goQuiet() {
+    state.serverPaused = true; state.pick = null; state.split = null; state.settling = false; state.infoOpen = false;
+    clearTimeout(timer); clearTimeout(qtimer);
+    clearRating();
+    render();
+  }
+
+  async function pauseRelay() {
+    var r = await withTimeout(send('pause', {}), 3000);
+    state.pauseError = !(r && r.ok && r.data && r.data.paused === true);
+    if (state.pauseError) render(); else goQuiet();
+  }
+
+  // Back in this window: Relay may have been paused or started with the icon meanwhile.
+  async function checkPause() {
+    var r = await withTimeout(send('get', { path: '/api/pause' }), 2500);
+    if (!r || !r.ok || !r.data || state.paused) return;
+    if (r.data.paused === true && !state.serverPaused) goQuiet();
+    else if (r.data.paused === false && state.serverPaused) { state.serverPaused = false; noteChange(); }
+  }
+
+  // The footer (the server's one cost line and the Info button) and, when he opened it, the Info part. A split
+  // sits in Info because helpers cannot run in a chat.
+  function addFooter(root, plan) {
+    // Built-in rules because the server did not answer: that matters more than a cost. (While the quick answer
+    // shows, the server may still answer.)
+    var note = plan.source === 'local' ? (state.provisional ? '' : 'Built-in rules: the Relay server did not answer')
+      : (plan.routerCost && plan.routerCost.short) || '';
+    var lines = infoLines(plan), split = state.split, picker = plan.source === 'server' && plan.picker, server = plan.source === 'server', more = lines.length > 0 || !!split || server;
+    if (!note && !more) return;
+    var foot = el('div', null, 'relay-row relay-foot');
+    if (note) foot.appendChild(el('span', note));
+    if (more) {
+      var toggle = btn(state.infoOpen ? 'Info ▴' : 'Info ▾', function () {
+        state.infoOpen = !state.infoOpen;
+        render();
+        if (state.infoOpen) chip.scrollTop = chip.scrollHeight;   // a chip that scrolls inside shows what he opened
+      });
+      toggle.className = 'relay-info-btn';
+      toggle.setAttribute('aria-expanded', state.infoOpen ? 'true' : 'false');
+      foot.appendChild(toggle);
+    }
+    root.appendChild(foot);
+    if (!more || !state.infoOpen) return;
+    var info = el('div', null, 'relay-row relay-info');
+    lines.forEach(function (t) { info.appendChild(el('span', t)); });
+    if (picker) {
+      var prow = el('div', null, 'relay-infoact relay-picker');
+      prow.appendChild(el('span', 'Picker:'));
+      L.PICKERS.forEach(function (p) { prow.appendChild(btn(p, function () { setPicker(p); }, p === picker)); });
+      info.appendChild(prow);
+      info.appendChild(el('span', state.pickerError ? 'Could not change the picker' : L.PICKER_LINE));
+    }
+    if (server) {
+      var zrow = el('div', null, 'relay-infoact relay-pause');
+      zrow.appendChild(btn('Pause Relay', function () { pauseRelay(); }));
+      zrow.appendChild(el('span', state.pauseError ? 'Could not pause Relay' : 'Start it again from Relay on the desktop.'));
+      info.appendChild(zrow);
+    }
+    if (split) {
+      info.appendChild(el('span', split.text, 'relay-infosplit'));
+      var act = el('div', null, 'relay-infoact');
+      act.appendChild(el('span', 'Helpers run only in the Code tab.'));
+      if (split.how) {
+        act.appendChild(btn('Copy', function () {
+          copyText(split.how).then(function (ok) { state.copied = !!ok; render(); });
+        }));
+        if (state.copied) act.appendChild(el('span', 'Copied'));
+      }
+      info.appendChild(act);
+    }
+    root.appendChild(info);
+  }
+
+  // The full table as a heat map (owner, 28 Nov 2026): models as columns, their efforts below, each cell "93% · 13"
+  // (confidence and index). The pick is the deepest blue; the others fade with distance from it (L.heatLevels).
+  function gridRow(plan) {
+    var row = el('div', null, 'relay-row relay-grid');
+    var table = el('table');
+    var head = el('tr'), byKey = {}, heat = L.heatLevels(plan.grid);
+    var models = L.ALL_MODELS.filter(function (m) { return plan.grid.some(function (c) { return c.model === m; }); });
+    head.appendChild(el('th', ''));
+    models.forEach(function (m) { head.appendChild(el('th', L.NAMES[m])); });
+    table.appendChild(head);
+    plan.grid.forEach(function (c) { byKey[c.model + '|' + c.effort] = c; });
+    L.EFFORTS.forEach(function (e) {
+      if (!plan.grid.some(function (c) { return c.effort === e; })) return;
+      var tr = el('tr');
+      tr.appendChild(el('th', L.LEVEL_WORDS[e]));
+      models.forEach(function (m) {
+        var td = el('td'), c = byKey[m + '|' + e];
+        if (c) {
+          var b = cellButton(c, plan);
+          if (!b.disabled) b.style.backgroundColor = L.heatColor(heat[m + '|' + e] || 0);
+          td.appendChild(b);
+        }
+        tr.appendChild(td);
+      });
+      table.appendChild(tr);
+    });
+    row.appendChild(table);
+    return row;
+  }
+
+  // Copy text for him to paste himself. Nothing is ever typed into the box.
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) { await navigator.clipboard.writeText(text); return true; }
+    } catch (e) { /* fall through to the older way */ }
+    var keep = document.activeElement, ok = false;
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = text; ta.setAttribute('readonly', '');
+      ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+      document.body.appendChild(ta); ta.select();
+      ok = document.execCommand('copy');
+      ta.remove();
+    } catch (e) { ok = false; }
+    try { if (keep && keep.focus) keep.focus(); } catch (e) { /* ignore */ }
+    return ok;
+  }
+
+  // The message box with its frame: up to three parents, but never a tall wrapper such as the whole chat column,
+  // which would put the chip at the top of the window.
+  // The message box he sees: the rounded box around the text area (claude.ai, 29 Nov). Without one, the old guess.
+  function boxRect(c) {
+    for (var k = 0, e = c.parentElement; k < 10 && e && e !== document.body; k++, e = e.parentElement) {
+      if (parseFloat(getComputedStyle(e).borderTopLeftRadius) >= 10) return e.getBoundingClientRect();
+    }
+    var box = c, inner = c.getBoundingClientRect().height;
+    for (var i = 0; i < 3 && box.parentElement && box.parentElement !== document.body; i++) {
+      var pr = box.parentElement.getBoundingClientRect();
+      if (pr.height > inner + ROOM_MIN) break;
+      if (pr.width > 0 && pr.width <= window.innerWidth) box = box.parentElement;
+    }
+    return box.getBoundingClientRect();
+  }
+
+  function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+  // The table slims down and wraps its words only when it does not fit the chip (a narrow window, larger text). If
+  // one word is still wider than its column, words may break. Nothing is ever outside its box.
+  function fitTable() {
+    var row = chip.querySelector('.relay-grid');
+    chip.classList.remove('relay-tight', 'relay-break');
+    if (!row) return;
+    ['relay-tight', 'relay-break'].forEach(function (c) { if (row.scrollWidth > row.clientWidth + 1) chip.classList.add(c); });
+  }
+
+  // The whole chip is always inside the window. Where he dragged it, or above the message box; when it is too tall
+  // for the room there it scrolls inside, and only when that room is too small for the table does it cover the box.
+  function place() {
+    if (!chip) return;
+    // The visible area without any page scrollbar: that is what a fixed element is placed against.
+    var root = document.documentElement;
+    var keep = chip.scrollTop, vw = root.clientWidth || window.innerWidth, vh = root.clientHeight || window.innerHeight, most = vh - 2 * PLACE_GAP;
+    chip.style.maxHeight = '';
+    if (state.pos) {
+      chip.style.maxWidth = Math.min(780, vw - 2 * PLACE_GAP) + 'px';
+      chip.style.maxHeight = most + 'px';
+      chip.style.bottom = 'auto';
+      fitTable();
+      chip.style.left = clamp(state.pos.left, PLACE_GAP, vw - PLACE_GAP - chip.offsetWidth) + 'px';
+      chip.style.top = clamp(state.pos.top, PLACE_GAP, vh - PLACE_GAP - chip.offsetHeight) + 'px';
+    } else {
+      var c = composerEl(), r = c ? boxRect(c) : null;
+      var above = r ? Math.max(PLACE_GAP, vh - r.top + PLACE_GAP) : 16;
+      chip.style.top = 'auto';
+      chip.style.left = PLACE_GAP + 'px';                       // measured here, so nothing squeezes it
+      chip.style.maxWidth = Math.min(780, vw - 2 * PLACE_GAP) + 'px';
+      fitTable();
+      var h = chip.offsetHeight, room = vh - above - PLACE_GAP;
+      if (h <= room) chip.style.bottom = above + 'px';
+      else if (room >= ROOM_MIN) { chip.style.bottom = above + 'px'; chip.style.maxHeight = room + 'px'; }
+      else { chip.style.bottom = Math.max(PLACE_GAP, vh - PLACE_GAP - h) + 'px'; chip.style.maxHeight = most + 'px'; }
+      fitTable();                                               // again: a scrollbar takes some of the width
+      // Owner, 29 Nov 2026: top right corner of the box, right edges lined up, moved left only as far as the window
+      // needs. Done last, because a height limit adds a scrollbar, which widens the chip.
+      chip.style.left = clamp(r ? r.right - chip.offsetWidth : 16, PLACE_GAP, vw - PLACE_GAP - chip.offsetWidth) + 'px';
+    }
+    chip.scrollTop = keep;
+    placeRate();
+  }
+
+  // ---- close and drag. Pointer events only; nothing is prevented or blocked.
+
+  function closeChip() {
+    state.closed = { hadText: !!readDraft() };
+    state.infoOpen = false;
+    clearTimeout(timer); clearTimeout(qtimer);
+    state.seq++;                       // an answer still on its way is dropped
+    state.settling = false; state.provisional = false;
+    render();
+  }
+
+  // Closed with a message in the box: it stays closed until that message is sent or cleared. Closed over an empty
+  // box: until he starts the next one. A new chat page also opens it again.
+  function checkReopen() {
+    if (!state.closed || !!readDraft() === state.closed.hadText) return;
+    state.closed = null; state.pick = null; state.split = null; state.msg = null;
+    render();
+  }
+
+  var drag = null;
+
+  function onButton(e) { return !!(e.target && e.target.closest && e.target.closest('button')); }
+
+  function startDrag(e) {
+    if (e.button !== 0 || onButton(e)) return;
+    var r = chip.getBoundingClientRect();
+    drag = { dx: e.clientX - r.left, dy: e.clientY - r.top, x: e.clientX, y: e.clientY, moved: false };
+  }
+
+  function moveDrag(e) {
+    if (!drag) return;
+    if (e.buttons === 0) { endDrag(); return; }
+    if (!drag.moved && Math.abs(e.clientX - drag.x) + Math.abs(e.clientY - drag.y) < 4) return;
+    drag.moved = true;
+    state.pos = { left: e.clientX - drag.dx, top: e.clientY - drag.dy };
+    place();
+  }
+
+  function endDrag() {
+    if (!drag) return;
+    var moved = drag.moved;
+    drag = null;
+    if (!moved) return;
+    var r = chip.getBoundingClientRect();
+    state.pos = { left: Math.round(r.left), top: Math.round(r.top) };
+    store.set('relayPos', state.pos);    // kept in this browser for claude.ai
+  }
+
+  function resetPos(e) {
+    if (onButton(e)) return;
+    state.pos = null;
+    store.remove('relayPos');
+    place();
+  }
+
+  function spinner() {
+    var s = el('span', null, 'relay-spinner');
+    s.setAttribute('aria-hidden', 'true');
+    for (var i = 0; i < 4; i++) s.appendChild(el('i'));
+    return s;
+  }
+
+  // The top line: drag handle, the loading words while an answer is on its way, and the close button.
+  function barRow(loading) {
+    var bar = el('div', null, 'relay-bar');
+    bar.title = 'Drag to move. Double-click to put it back above the message box.';
+    bar.appendChild(el('span', 'Relay', 'relay-name'));
+    if (loading) {
+      var wait = el('span', null, 'relay-spin');
+      wait.appendChild(spinner());
+      wait.appendChild(el('span', state.provisional ? 'Still checking, this may change' : 'Choosing a model...'));
+      bar.appendChild(wait);
+    }
+    var x = btn('×', closeChip);
+    x.className = 'relay-x';
+    x.title = 'Close. It comes back with your next message.';
+    x.setAttribute('aria-label', 'Close Relay');
+    bar.appendChild(x);
+    bar.addEventListener('pointerdown', startDrag);
+    bar.addEventListener('dblclick', resetPos);
+    return bar;
+  }
+
+  function render() {
+    if (dead) return;
+    var root = ensureChip(), scrolled = root.scrollTop;
+    renderRate();                      // the dislike line is its own element, never part of the chip
+    while (root.firstChild) root.removeChild(root.firstChild);
+    if (state.closed) { root.setAttribute('data-show', '0'); return; }
+    var any = false;
+
+    if (state.msg) {
+      var row = el('div', null, 'relay-row relay-msg' + (state.msg.bad ? ' relay-bad' : ''));
+      row.appendChild(el('span', state.msg.text));
+      if (state.msg.undo && state.prev) row.appendChild(btn('Undo', undo));
+      row.appendChild(btn('Dismiss', function () { state.msg = null; render(); }));
+      root.appendChild(row); any = true;
+    }
+
+    var quiet = state.paused || state.serverPaused || state.suppressed;
+    // On its way: the draft is still changing, the answer has not come, or the quick answer is showing.
+    var loading = !quiet && (state.settling || state.provisional);
+
+    if (state.busy) {
+      var rb = el('div', null, 'relay-row'); rb.appendChild(el('span', state.notice || 'Working...'));
+      root.appendChild(rb); any = true;
+    }
+
+    if (!state.paused && !state.serverPaused && state.awaiting) {
+      var ra = el('div', null, 'relay-row relay-await');
+      ra.appendChild(el('span', 'Waiting for the summary from this chat.'));
+      ra.appendChild(btn('Use this summary', useSummary));
+      ra.appendChild(btn('Cancel', cancelAwaiting));
+      root.appendChild(ra); any = true;
+    } else if (!state.paused && !state.serverPaused && state.long && !state.busy) {
+      var rl = el('div', null, 'relay-row relay-long');
+      rl.appendChild(el('span', 'This chat is long (about ' + Math.round(state.long.tokens / 1000) + 'k tokens).'));
+      rl.appendChild(btn('Continue in a fresh chat with a summary', continueFresh));
+      if (state.long.files.length) rl.appendChild(el('span', 'Files here: ' + state.long.files.join(', '), 'relay-note'));
+      root.appendChild(rl); any = true;
+    }
+
+    if (state.notice && !state.busy) {
+      var rn = el('div', null, 'relay-row'); rn.appendChild(el('span', state.notice, 'relay-note'));
+      rn.appendChild(btn('Dismiss', function () { state.notice = null; render(); }));
+      root.appendChild(rn); any = true;
+    }
+
+    // Rule 70: while the draft is changing no pick is shown, only the loading line in the top bar.
+    if (!state.paused && state.pick && !state.busy && !state.settling) {
+      var plan = state.pick.plan;
+      if (plan.grid.length) {
+        // Owner, 28 Nov 2026: the whole table of models and efforts, every time, with the best pick also said in words.
+        root.appendChild(el('div', L.bestLine(plan), 'relay-row relay-best'));
+        var should = L.switchLine(plan, state.pick.current);
+        if (should) root.appendChild(el('div', should, 'relay-row relay-best relay-should'));
+        var table = gridRow(plan);
+        if (plan.why) table.title = plan.why;
+        root.appendChild(table);
+      } else {
+        // Built-in rules and older servers send no table: the pick in words and a button per model.
+        var row2 = el('div', null, 'relay-row relay-pick');
+        row2.appendChild(el('span', L.pickText(plan)));
+        L.MODELS.forEach(function (m) {
+          row2.appendChild(btn(L.optionLabel(plan, m), function () {
+            var o = plan.options[m];
+            ev('chosen', m, o && o.effort, plan.router);
+            doSwitch(m, o && o.effort, currentPick(), false, plan);
+          }, m === state.pick.current));
+        });
+        if (plan.why) row2.title = plan.why;
+        root.appendChild(row2);
+      }
+      noteShown(plan);
+      addFooter(root, plan);
+      any = true;
+    }
+
+    if (any || loading) { root.insertBefore(barRow(loading), root.firstChild); any = true; }
+    root.setAttribute('data-show', any ? '1' : '0');
+    root.scrollTop = scrolled;
+    place();
+  }
+
+  // ---- the dislike line (owner, 29 Nov 2026): its own small one-line element, always centred under the message box
+  // (never dragged, never left or right), in the strip where the model name and the "can make mistakes" line sit. It
+  // is put in the nearest free gap below the box, as an icon when the full line does not fit, and hidden rather than
+  // laid over anything the page shows or can click.
+
+  var rateBox = null;
+  var RATE_GAP = 2;                // from the box and the window edge
+  var RATE_NOTICE = /can make mistakes/i;   // Claude's notice under the box
+  var RATE_ROW = 40;         // px under the box: the row that shows the model name
+  var RATE_BLOCKS = 'button,a,input,textarea,select,[role=button],[role=link],[role=textbox],[role=menuitem],[contenteditable=true],img,svg,video,canvas';
+  var THUMB_SVG = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false"><path fill="currentColor" d="M2 2h3v7H2zM6 9V2.5h6.2c.6 0 1.1.4 1.2 1l.5 4c.1.7-.4 1.3-1.1 1.3H9.3l.5 2.4c.1.6-.2 1.2-.8 1.4L8.4 13z"/></svg>';
+
+  function renderRate() {
+    if (dead) return;
+    var on = !!state.rating && !state.paused && !state.serverPaused;
+    if (!rateBox || !rateBox.isConnected) {
+      if (!on) return;
+      rateBox = document.createElement('div');
+      rateBox.id = 'relay-rate';
+      rateBox.setAttribute('data-relay-gen', GEN);
+      rateBox.setAttribute('role', 'status');
+      document.body.appendChild(rateBox);
+    }
+    while (rateBox.firstChild) rateBox.removeChild(rateBox.firstChild);
+    if (!on) { rateBox.setAttribute('data-show', '0'); return; }
+    if (state.rating.thanks) {
+      rateBox.appendChild(el('span', 'Thanks, Relay will use this', 'relay-rq relay-rk'));
+    } else {
+      rateBox.appendChild(el('span', "Didn't like this answer?", 'relay-rq'));
+      var b = btn('', function () { rate(true); });
+      b.appendChild(el('span', "I didn't like it", 'relay-rt'));
+      var ic = el('span', null, 'relay-ri'); ic.innerHTML = THUMB_SVG;
+      b.appendChild(ic);
+      b.title = "I didn't like it"; b.setAttribute('aria-label', "I didn't like it");
+      rateBox.appendChild(b);
+      var rx = btn('x', function () { rate(false); });
+      rx.title = 'Close'; rx.setAttribute('aria-label', 'Close');
+      rateBox.appendChild(rx);
+    }
+    rateBox.setAttribute('data-show', '1');
+    placeRate();
+  }
+
+  // Does the page show something at this point that the line must not cover? Our own elements are skipped.
+  function blockedAt(x, y) {
+    var list = document.elementsFromPoint(x, y);
+    for (var i = 0; i < list.length; i++) {
+      var e = list[i];
+      if (e === chip || e === rateBox || (chip && chip.contains(e)) || (rateBox && rateBox.contains(e))) continue;
+      if (e === document.documentElement || e === document.body) return false;
+      if (RATE_NOTICE.test(e.textContent || '') && (e.textContent || '').length < 120) continue;   // he said it may be covered
+      if (e.closest && e.closest(RATE_BLOCKS)) return true;
+      for (var n = e.firstChild; n; n = n.nextSibling) {
+        if (n.nodeType !== 3 || !n.textContent.trim()) continue;
+        var rg = document.createRange(); rg.selectNodeContents(n);
+        var rs = rg.getClientRects();
+        for (var k = 0; k < rs.length; k++) {
+          if (x >= rs[k].left - 3 && x <= rs[k].right + 3 && y >= rs[k].top - 3 && y <= rs[k].bottom + 3) return true;
+        }
+      }
+      return false;                  // the topmost thing here is plain background
+    }
+    return false;
+  }
+
+  function freeSpot(x, y, w, h) {
+    var xs = [], ys = [y - 2, y + h / 2, y + h + 2];
+    for (var px = x - 4; px < x + w + 4; px += 10) xs.push(px);
+    xs.push(x + w + 4);
+    for (var i = 0; i < xs.length; i++) for (var j = 0; j < ys.length; j++) if (blockedAt(xs[i], ys[j])) return false;
+    return true;
+  }
+
+  function placeRate() {
+    if (!rateBox || rateBox.getAttribute('data-show') !== '1') return;
+    var c = composerEl();
+    rateBox.style.visibility = 'hidden';
+    if (!c) return;
+    var root = document.documentElement, vw = root.clientWidth || window.innerWidth, vh = root.clientHeight || window.innerHeight;
+    var r = boxRect(c), cx = (r.left + r.right) / 2, limit = Math.min(r.width, vw - 2 * PLACE_GAP);
+    var top = Math.ceil(r.bottom) + RATE_GAP, low = Math.ceil(r.bottom) + RATE_ROW;   // the row with the model name
+    // Always centred: in the model-name row (full, then the short wording, then the icon), else lower down. If nothing is
+    // free the line stays hidden.
+    if (['', 'relay-short', 'relay-compact'].some(function (m) { return tryRate(m, top, low); })) return;
+    tryRate('', low, vh) || tryRate('relay-compact', top, vh);
+
+    function tryRate(mode, y0, y1) {
+      rateBox.classList.remove('relay-short', 'relay-compact');
+      if (mode) rateBox.classList.add(mode);
+      rateBox.style.left = '0px'; rateBox.style.top = '0px';
+      var w = rateBox.offsetWidth, h = rateBox.offsetHeight, left = Math.round(cx - w / 2);
+      if (w > limit || left < RATE_GAP || left + w > vw - RATE_GAP) return false;
+      for (var y = y0; y <= y1 && y + h <= vh - RATE_GAP; y += 3) {
+        if (!freeSpot(left, y, w, h)) continue;
+        rateBox.style.left = left + 'px'; rateBox.style.top = y + 'px';
+        rateBox.style.visibility = 'visible';
+        return true;
+      }
+      return false;
+    }
+  }
+
+  // ------------------------------------------------------------------ "I didn't like it" after a reply
+  // Every answer counts as fine. After each finished reply one small optional row is shown; only a click on
+  // "I didn't like it" sends anything. Untouched or closed: nothing is sent.
+
+  var stream = null;       // { model, effort, len, quietSince } while a reply streams and just after
+
+  function clearRating() {
+    clearTimeout(state.ratingTimer);
+    state.ratingTimer = null;
+    state.rating = null;
+  }
+
+  function replyLen() {
+    var els = qsa(SEL.reply);
+    var last = els[els.length - 1];
+    return last ? (last.textContent || '').length : 0;
+  }
+
+  // Polled, read only. A reply is finished when the stop button has been gone and the last reply's text has not
+  // changed for STABLE_MS. The model is the one the picker showed when the reply began.
+  function watchReply() {
+    if (state.paused || !isChatPage()) return;
+    var now = Date.now();
+    if (qs(SEL.stop)) {
+      if (!stream) { var c = currentPick(); stream = { model: c.model, effort: c.effort, len: -1, quietSince: 0 }; }
+      stream.quietSince = 0;
+      return;
+    }
+    if (!stream) return;
+    var len = replyLen();
+    if (!stream.quietSince || len !== stream.len) { stream.quietSince = now; stream.len = len; return; }
+    if (now - stream.quietSince < STABLE_MS) return;
+    var done = stream;
+    stream = null;
+    replyFinished(done);
+  }
+
+  async function replyFinished(s) {
+    if (!s.model || state.rateBusy || state.serverPaused) return;
+    state.rateBusy = true;
+    try {
+      var ps = await withTimeout(send('get', { path: '/api/pause' }), 2500);
+      if (ps && ps.ok && ps.data && ps.data.paused) return;       // paused: show nothing
+      if (state.serverPaused || state.paused) return;
+      clearRating();                                              // a new reply replaces the previous row
+      var key = Date.now() + '|' + s.model;
+      state.rating = { model: s.model, effort: s.effort, key: key, thanks: false, at: Date.now() };
+      state.ratingTimer = setTimeout(function () {
+        if (state.rating && state.rating.key === key) { state.rating = null; render(); }   // untouched: nothing is sent
+      }, RATE_MS);
+      render();
+    } finally { state.rateBusy = false; }
+  }
+
+  function rate(disliked) {
+    var r = state.rating;
+    if (!r || r.thanks) return;
+    clearTimeout(state.ratingTimer);
+    state.ratingTimer = null;
+    if (!disliked) { state.rating = null; render(); return; }    // closed: nothing is sent
+    evRating('dislike', 'bad', r.model, r.effort, Date.now() - r.at);
+    r.thanks = true;
+    state.ratingTimer = setTimeout(function () {
+      if (state.rating === r) { state.rating = null; render(); }
+    }, THANKS_MS);
+    render();
+  }
+
+  // ------------------------------------------------------------------ finished turns, for Relay's learning
+  // When a reply he asked for while Relay was watching has finished, that one turn is read from the page and sent to
+  // the local server (through the service worker). Read only: nothing here types, clicks, focuses or changes the
+  // page. Polled, no observer: while a reply streams only the stream signals are looked at (after the first moment).
+  // Anything doubtful sends nothing.
+
+  var typed = null;        // what was last seen in the message box: { path, at, text, pick, shown, att, users, lastEl, lastPrompt }
+  var onScreen = null;     // the pick the chip has shown since the box was last empty, or null: none appeared yet
+  var chipTokens = null;   // { path, n }: the chat size the chip last asked with
+  var stopAt = 0;          // when he last pressed Stop under a reply
+  var idle = null;         // the last quiet look at the open chat: { path, since, prompt, reply }
+  var turn = null;         // the reply being followed
+  var sentTurns = {};
+  var privateWords = Object.create(null);   // typed or shown in a temporary chat (memory only): never sent, wherever it shows later
+  var privateEls = new WeakSet();
+
+  function firstMatches(list) {
+    for (var i = 0; i < list.length; i++) {
+      var els = safeQsa(list[i]);
+      if (els.length) return outermost(els);
+    }
+    return [];
+  }
+
+  // b comes after a on the page and is not inside it.
+  function follows(a, b) {
+    var pos = a.compareDocumentPosition(b);
+    return !!(pos & 4) && !(pos & 16);
+  }
+
+  function rawText(el) { return ((el && el.textContent) || '').trim(); }
+
+  // A reply element also holds a screen-reader heading ("Claude responded: ...") and the action row. Only the rest is
+  // the answer. `read` is textOf (as shown) or rawText (cheap).
+  function answerText(el, read) {
+    if (!el.querySelector(SEL.notAnswer)) return read(el).trim();
+    return Array.prototype.map.call(el.childNodes, function (n) {
+      if (n.nodeType === 3) return n.textContent.trim();
+      if (n.nodeType !== 1 || n.matches(SEL.notAnswer) || n.querySelector(SEL.actions)) return '';
+      return answerText(n, read);
+    }).filter(Boolean).join('\n');
+  }
+
+  // A header of a thinking or tool-use block (a button or summary such as "Thought process") that notAnswer did not
+  // strip: its text would travel as part of the answer. Unsure means send nothing (the reply is dropped).
+  var BLOCK_HEAD = /^(thought process|thinking\b|thought for\b|extended thinking|searched the web|searching the web|web search|used \d+ tools?|used (a|an|the) [^.]{0,40}tool|ran (code|a command|\d+ commands?)|running (code|a command))/i;
+  function hasBlockHead(el) {
+    return safeQsa('button,summary,[role="button"]', el).some(function (h) {
+      return !h.closest(SEL.notAnswer) && BLOCK_HEAD.test(rawText(h).slice(0, 80));
+    });
+  }
+
+  // The last message he sent and the reply under it. A reply is only ever taken from after that message.
+  function lookTurn() {
+    var users = firstMatches(SEL.userMsg), all = firstMatches(SEL.replyMsg), last = users[users.length - 1] || null;
+    var replies = last ? all.filter(function (r) { return follows(last, r); }) : [];
+    return { users: users, all: all, last: last, replies: replies, prompt: last ? rawText(last) : null,
+             reply: replies.map(function (r) { return answerText(r, rawText); }).join('\n').trim() };
+  }
+
+  function tight(s) { return String(s || '').replace(/\s+/g, '').slice(0, 200); }
+  function letters(s) { return String(s || '').replace(/[^\p{L}]+/gu, '').slice(0, 200); }
+
+  // The same words in the box and in the sent message (the page may drop markdown marks and line breaks).
+  function sameWords(a, b) {
+    if (tight(a) && tight(a) === tight(b)) return true;
+    return letters(a).length >= 8 && letters(a) === letters(b);
+  }
+
+  function isTemporary() {
+    var search = T && T.search != null ? T.search : location.search;
+    return /[?&](incognito|temporary)(=|&|$)/i.test(search) || safeQsa(SEL.temporary).length > 0;
+  }
+
+  function remember(s) {
+    if (tight(s)) privateWords[tight(s)] = true;
+    if (letters(s).length >= 8) privateWords['~' + letters(s)] = true;
+  }
+
+  function wasPrivate(s) { return !!privateWords[tight(s)] || !!privateWords['~' + letters(s)]; }
+
+  // In a temporary chat nothing is followed; what is typed or shown there is only remembered, to be refused later.
+  function privatePage() {
+    if (!isTemporary()) return false;
+    remember(readDraft());
+    firstMatches(SEL.userMsg).forEach(function (u) { privateEls.add(u); remember(rawText(u)); });
+    typed = null; idle = null; turn = null;
+    return true;
+  }
+
+  // The composer's own thumbnails: those in the largest box around the message box that holds no message.
+  function composerAttachments() {
+    var box = composerEl();
+    if (!box || !safeQsa(SEL.thumb).length) return readAttachments([]);
+    var msgs = firstMatches(SEL.userMsg).concat(firstMatches(SEL.replyMsg));
+    while (box.parentElement && !msgs.some(function (m) { return box.parentElement.contains(m); })) box = box.parentElement;
+    return readAttachments(safeQsa(SEL.thumb, box));
+  }
+
+  // Called each time a pick is drawn. With a draft in the box it belongs to that message.
+  function noteShown(plan) {
+    var best = (L.recTarget(plan) || {}).model || plan.rec;
+    if (!readDraft()) return;
+    onScreen = L.MODELS.indexOf(best) < 0 ? null : best;      // fable is not recorded, nor is an older pick kept over it
+    if (typed && typed.path === path()) typed.shown = onScreen;
+  }
+
+  // Passive: only notes that he pressed Stop (such a reply is unfinished, so it is never judged).
+  function noteStop(e) {
+    if (e.target && e.target.closest && e.target.closest(SEL.stop)) stopAt = Date.now();
+  }
+
+  // Called while he types and by the attachment poll; an emptied box (a send) leaves the last look in place.
+  function noteTyped(withAttachments) {
+    if (privatePage() || !isChatPage()) return;
+    var text = readDraft(), p = path();
+    if (!text) return;
+    // On a keystroke what was already seen for this message is kept (its thumbnails, and the messages that were on
+    // the page before it); the first keystroke and the attachment poll read them again.
+    var keep = !withAttachments && typed && typed.path === p ? typed : null;
+    var users = keep ? null : firstMatches(SEL.userMsg);
+    typed = { path: p, at: Date.now(), text: text, pick: currentPick(), shown: onScreen, att: keep ? keep.att : composerAttachments(),
+              users: keep ? keep.users : users.length, lastEl: keep ? keep.lastEl : users[users.length - 1] || null,
+              lastPrompt: keep ? keep.lastPrompt : rawText(users[users.length - 1]) };
+  }
+
+  // The message that was just in the box is now on the page as a new message. This does not depend on catching the
+  // reply while it streams: a very short one can come and go between two looks.
+  function justSent(t, p, now) {
+    if (!typed || !t.last || now - typed.at > SENT_MS || readDraft() === typed.text) return false;
+    // A new chat whose address changed before this look: only a longer message, alone in that chat.
+    if (typed.path !== p && !(L.isFirstPath(typed.path) && t.users.length === 1 && typed.text.length >= 20)) return false;
+    var isNew = t.users.length > typed.users || (t.last !== typed.lastEl && t.prompt !== typed.lastPrompt);
+    return isNew && sameWords(typed.text, t.prompt);
+  }
+
+  // The model shown when the message was sent: the look from just before. A picker that now says otherwise: unsure.
+  // Only known for a message tied to what was in the box (retry and edit may run on a model the picker does not show).
+  function pickAtSend(was) {
+    var now = currentPick();
+    if (!was || !was.model || (now.model && now.model !== was.model)) return { model: null, effort: null };
+    return { model: was.model, effort: now.model && now.effort !== was.effort ? null : was.effort };
+  }
+
+  function startTurn(now, p) {
+    var chat = L.chatIdFromPath(p);
+    var sent = typed && now - typed.at <= SENT_MS && (typed.path === p || L.isFirstPath(typed.path)) ? typed : null;
+    var base = idle && idle.path === p && idle.since && now - idle.since >= ARM_MS ? idle : null;
+    typed = null;                    // used once: a later regenerate cannot borrow it
+    var size = chipTokens && chipTokens.path === p && (chipTokens.n > 0 || L.isFirstPath(p)) ? chipTokens.n : null;
+    return { path: p, chat: chat, sent: sent, base: base, pick: pickAtSend(sent && sent.pick), tokens: size, from: sent ? sent.at : now,
+             anchor: null, anchorUntil: now + ANCHOR_MS, sig: null, quietSince: 0, wasQuiet: false, streamed: false };
+  }
+
+  function learnPoll() {
+    if (privatePage()) return;
+    if (!isChatPage()) { turn = null; idle = null; return; }
+    var now = Date.now(), p = path(), streaming = !!qs(SEL.stop) || safeQsa(SEL.streaming).length > 0;
+    if (!turn) {
+      var sentAlready = null;
+      if (!streaming) {
+        var seen = lookTurn();
+        if (justSent(seen, p, now)) sentAlready = seen.prompt;
+        else {
+          if (!idle || idle.path !== p) idle = { path: p, since: 0 };
+          if (seen.prompt === null) idle.since = 0;
+          else if (!idle.since) idle.since = now;
+          idle.prompt = seen.prompt; idle.reply = seen.reply;
+          return;
+        }
+      }
+      turn = startTurn(now, p);
+      turn.anchor = sentAlready;
+    }
+    // Never mix chats: leaving drops the turn. The one allowed change is a new chat getting its own address.
+    var chat = L.chatIdFromPath(p);
+    if (turn.chat ? chat !== turn.chat : (!chat && p !== turn.path)) { turn = null; idle = null; return; }
+    if (!turn.chat && chat) turn.chat = chat;
+
+    var seenNow = null;
+    // Which message this reply belongs to is fixed early. If the list later shows another one (scrolled away,
+    // re-rendered, another chat), nothing is sent.
+    if (now <= turn.anchorUntil) {
+      seenNow = lookTurn();
+      var typedNow = !!(turn.sent && seenNow.last && sameWords(turn.sent.text, seenNow.prompt));
+      if (seenNow.last && (typedNow || p === turn.path)) turn.anchor = seenNow.prompt;
+    }
+    if (streaming) {
+      turn.streamed = true;
+      // He sent the next message before the last reply had settled: follow the new one.
+      if (turn.wasQuiet && typed) {
+        var next = lookTurn();
+        if (next.prompt !== turn.anchor && sameWords(typed.text, next.prompt)) {
+          turn = startTurn(now, p); turn.anchor = next.prompt; turn.streamed = true; return;
+        }
+      }
+      turn.quietSince = 0; return;
+    }
+
+    turn.wasQuiet = true;
+    var t = seenNow || lookTurn();
+    var sig = t.prompt + '\n' + t.reply;
+    if (!turn.quietSince || sig !== turn.sig) { turn.quietSince = now; turn.sig = sig; return; }
+    var quiet = now - turn.quietSince;
+    if (!t.reply) { if (quiet >= GIVE_UP_MS) turn = null; return; }
+    var lastReply = t.replies[t.replies.length - 1];
+    var done = !!lastReply.querySelector(SEL.replyDone);
+    // Never seen streaming: only the finished reply's own action row counts as proof that it is complete.
+    if (!turn.streamed && !done) { if (quiet >= GIVE_UP_MS) turn = null; return; }
+    if (quiet < (done ? STABLE_MS : LONG_STABLE_MS)) return;
+    var finished = turn;
+    turn = null;
+    idle = { path: p, since: now - ARM_MS, prompt: t.prompt, reply: t.reply };
+    sendTurn(finished, t);
+  }
+
+  // The attachments of the sent message: thumbnails between the message before it and its reply.
+  function sentThumbs(t) {
+    var before = t.users.slice(0, -1).concat(t.all.filter(function (r) { return follows(r, t.last); }));
+    return safeQsa(SEL.thumb).filter(function (th) {
+      return before.every(function (m) { return follows(m, th); }) && follows(th, t.replies[0]);
+    });
+  }
+
+  // The earlier messages on the page, newest kept, at most CONTEXT_MAX characters.
+  function contextOf(t) {
+    var list = t.users.slice(0, -1).map(function (e) { return { who: 'User: ', el: e }; })
+      .concat(t.all.filter(function (r) { return follows(r, t.last); }).map(function (e) { return { who: 'Claude: ', el: e }; }));
+    list.sort(function (a, b) { return follows(a.el, b.el) ? -1 : 1; });
+    var parts = [], len = 0;
+    for (var i = list.length - 1; i >= 0 && len < CONTEXT_MAX; i--) {
+      var s = list[i].who + (list[i].who === 'Claude: ' ? answerText(list[i].el, textOf) : textOf(list[i].el).trim());
+      parts.unshift(s);
+      len += s.length + 2;
+    }
+    return parts.join('\n\n').slice(-CONTEXT_MAX);
+  }
+
+  // At most max bytes of s as it travels (JSON, UTF-8): its start (a third) and its end, as the judge clips.
+  function clipBytes(s, max) {
+    var enc = new TextEncoder();
+    function fits(x) { return enc.encode(JSON.stringify(x)).length <= max; }
+    if (s.length <= max && fits(s)) return s;
+    var chars = Array.from(s), lo = 0, hi = Math.min(chars.length, max), best = '';
+    while (lo <= hi) {
+      var k = (lo + hi) >> 1, head = Math.floor(k / 3);
+      var x = chars.slice(0, head).join('') + '\n[middle shortened]\n' + chars.slice(chars.length - (k - head)).join('');
+      if (fits(x)) { best = x; lo = k + 1; } else hi = k - 1;
+    }
+    return best;
+  }
+
+  async function sha256(s) {
+    var buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
+    return Array.prototype.map.call(new Uint8Array(buf), function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+  }
+
+  // Everything is read from the page before the first await, so a later change of page cannot slip in.
+  async function sendTurn(f, t) {
+    if (!f.chat || f.anchor === null || t.prompt !== f.anchor) return;
+    if (wasPrivate(t.prompt) || t.users.some(function (u) { return privateEls.has(u); })) return;
+    if (t.replies.some(hasBlockHead)) return;
+    // Either it is what was just in the box (a draft from the new-chat page only fits a chat with that one message),
+    // or a chat already being watched changed under a stream (retry, edit).
+    var typedHere = !!(f.sent && (f.sent.path === f.path || t.users.length === 1) && sameWords(f.sent.text, t.prompt));
+    if (!typedHere && !(f.base && (t.prompt !== f.base.prompt || t.reply !== f.base.reply))) return;
+    var own = readAttachments(sentThumbs(t));
+    var box = typedHere && f.sent.att ? f.sent.att : { count: 0, files: [] };
+    var names = [];
+    (box.names || []).concat(own.names).forEach(function (n) { if (names.indexOf(n) < 0) names.push(n); });
+    var body = {
+      surface: 'web', chat: null, turn: null,
+      prompt: clipBytes(textOf(t.last).trim(), PROMPT_MAX),
+      reply: clipBytes(t.replies.map(function (r) { return answerText(r, textOf); }).join('\n').trim(), REPLY_MAX),
+      context: contextOf(t), model: typedHere ? f.pick.model : null, effort: typedHere ? f.pick.effort : null,
+      attachments: names.slice(0, L.FILES_MAX).map(function (n) { return n.slice(0, 200); }),
+      // The extension never opens a file or a whole pasted block, so any of them is unread.
+      unread_attachments: Math.max(own.count, box.count) > 0
+    };
+    if (typedHere) {                     // only for a message seen in the box: what was on the chip when he sent it
+      body.shown = f.sent.shown || 'none';
+      if (f.tokens != null) body.chat_tokens = f.tokens;
+    }
+    if (stopAt >= f.from) body.unfinished = true;
+    if (!body.prompt || !body.reply) return;
+    try {
+      var settings = await store.get('relaySettings');
+      if (settings && settings.learn_chats === false) return;
+      if (state.serverPaused) return;
+      var ps = await withTimeout(send('get', { path: '/api/pause' }), 2500);
+      if (ps && ps.ok && ps.data && ps.data.paused) return;
+      body.chat = await sha256(f.chat);
+      body.turn = await sha256([f.chat, body.prompt, body.reply].join('\u0000'));
+      if (sentTurns[body.turn]) return;
+      sentTurns[body.turn] = true;
+      send('chat_turn', body);       // fire and forget: if the server is off it is dropped
+    } catch (e) { /* drop silently */ }
+  }
+
+  // ------------------------------------------------------------------ self-check and wiring
+
+  function pause() {
+    if (state.paused) return;
+    state.paused = true;
+    state.pick = null; state.long = null; state.awaiting = null; state.settling = false; state.split = null;
+    var shown = false;
+    try { shown = sessionStorage.getItem('relayPausedShown') === '1'; sessionStorage.setItem('relayPausedShown', '1'); } catch (e) { /* ignore */ }
+    state.msg = shown ? null : { text: MSG_PAUSED, bad: true };
+    render();
+  }
+
+  async function selfCheck() {
+    if (!isChatPage()) return true;
+    var ok = await waitFor(function () { return composerEl() && pickerEl(); }, SELF_WAIT);
+    if (!ok) { pause(); return false; }
+    return true;
+  }
+
+  // Rule 70: every change of the draft restarts the wait. While it runs the chip shows only the loading line and
+  // no call is made; one call goes out when the draft has been unchanged for settleMs.
+  var timer = null, qtimer = null, lateTimer = null, lateText = null;
+  function noteChange() {
+    if (!readDraft()) onScreen = null;
+    if (state.paused || !isChatPage()) return;
+    checkReopen();
+    if (state.closed) return;
+    state.typed++;
+    state.infoOpen = false;            // a new draft: Info starts closed again
+    state.seq++;                       // an answer still on its way is out of date now
+    clearTimeout(timer); clearTimeout(qtimer); clearTimeout(lateTimer);
+    state.provisional = false;
+    state.settling = !state.suppressed && !state.serverPaused && hasDraft(readDraft());
+    if (!state.settling) { state.pick = null; state.split = null; }
+    render();
+    timer = setTimeout(evaluate, settleMs);
+    if (state.settling && settleMs > quickMs + 150) qtimer = setTimeout(evaluateQuick, quickMs);
+  }
+
+  function onInput(e) {
+    var c = composerEl();
+    if (!c || !e.target || !(e.target === c || c.contains(e.target))) return;
+    noteTyped(false);
+    noteChange();
+  }
+
+  var lastAtt = null, hadDraft = false;
+  function pollAttachments() {
+    noteTyped(true);
+    if (state.paused || !isChatPage()) return;
+    checkReopen();                     // sending empties the box without an input event
+    place();                           // the message box grows and shrinks without a resize or scroll event
+    var sig, has;
+    try { sig = attSignature(); has = hasDraft(readDraft()); } catch (e) { return; }
+    // Ctrl+A, Delete can empty the box without an input event too: the table goes, and the Undo notice with it.
+    var emptied = hadDraft && !has && !!composerEl();
+    if (emptied) onScreen = null;
+    if (emptied && state.msg && state.msg.undo) state.msg = null;
+    if (emptied) lateText = null;
+    // He changed the model in the page's own picker: the "now" in the table follows, unless Relay is switching itself.
+    if (state.pick && !state.busy && !emptied) {
+      var cp = currentPick();
+      if (cp.model && (cp.model !== state.pick.current || (cp.effort || null) !== (state.pick.effort || null))) {
+        state.pick.current = cp.model; state.pick.effort = cp.effort;
+        render();
+      }
+    }
+    if (emptied || (lastAtt !== null && sig !== lastAtt && (has || state.pick || state.settling))) noteChange();
+    lastAtt = sig;
+    hadDraft = has;
+  }
+
+  // settle_ms from extension storage: relaySettings { settle_ms }. Out-of-range or missing values keep the default.
+  async function loadSettings() {
+    if (!(T && (T.settle != null || T.debounce != null))) {      // the DOM tests fix their own wait
+      var s = await store.get('relaySettings');
+      var n = s && typeof s === 'object' ? +s.settle_ms : NaN;
+      if (isFinite(n) && n >= SETTLE_MIN && n <= SETTLE_MAX) settleMs = Math.round(n);
+    }
+    var pos = await store.get('relayPos');   // where he dragged the chip
+    if (pos && typeof pos === 'object' && isFinite(pos.left) && isFinite(pos.top)) { state.pos = { left: +pos.left, top: +pos.top }; place(); }
+    var sel = await store.get('relaySelectors');
+    if (sel && typeof sel === 'object') {
+      ['thumb', 'thumbName', 'thumbSize', 'thumbPreview'].forEach(function (k) {
+        if (typeof sel[k] !== 'string' || !sel[k]) return;
+        try { document.querySelector(sel[k]); SEL[k] = sel[k]; } catch (e) { /* a broken selector is ignored */ }
+      });
+    }
+  }
+
+  var lastHref = null;
+  async function onUrlChange() {
+    state.seq++;      // a pick still on its way belongs to the old chat
+    state.pick = null; state.msg = null; state.long = null; state.convo = null; state.awaiting = null; state.notice = null;
+    state.autoDone = false; state.suppressed = false; state.shownKey = null; state.prev = null; state.paused = false; state.serverPaused = false;
+    state.settling = false; state.provisional = false; state.closed = null; state.quick = null; state.split = null; state.copied = false; state.offer = null; state.infoOpen = false;
+    clearTimeout(timer); clearTimeout(qtimer); clearTimeout(lateTimer); lateText = null;
+    clearRating();
+    render();
+    if (!isChatPage()) return;
+    if (await selfCheck()) {
+      await applyPending();
+      await restoreAwaiting();
+      if (L.chatIdFromPath(path())) { await refreshLong(); render(); }
+    }
+  }
+
+  function start() {
+    guardPage();
+    // Only passive input and click listeners: no key listeners, nothing that can delay or block typing or Enter.
+    on(document, 'input', onInput, { capture: true, passive: true });
+    on(document, 'click', noteStop, { capture: true, passive: true });
+    on(window, 'resize', place, { passive: true });
+    try {
+      if (chrome.storage.onChanged) chrome.storage.onChanged.addListener(function (ch, area) {   // another tab moved the chip
+        if (dead) return;
+        if (area !== 'local' || !ch || !ch.relayPos || drag) return;
+        var v = ch.relayPos.newValue;
+        state.pos = v && isFinite(v.left) && isFinite(v.top) ? { left: +v.left, top: +v.top } : null;
+        place();
+      });
+    } catch (e) { /* no storage events here */ }
+    on(window, 'focus', function () { if (state.serverPaused || state.pick || state.split || state.rating || state.long) checkPause(); });
+    on(window, 'scroll', function (e) {
+      if (!(chip && e.target && e.target.nodeType === 1 && chip.contains(e.target))) place();
+    }, { passive: true, capture: true });
+    on(window, 'pointermove', moveDrag, { passive: true });
+    on(window, 'pointerup', endDrag, { passive: true });
+    on(window, 'pointercancel', endDrag, { passive: true });
+    lastHref = path() + '|' + location.search;
+    every(function () {
+      var h = path() + '|' + location.search;
+      if (h !== lastHref) { lastHref = h; onUrlChange(); }
+    }, 1000);
+    every(watchReply, REPLY_POLL);
+    every(learnPoll, REPLY_POLL);
+    every(pollAttachments, ATT_POLL);
+    onUrlChange();
+    loadPolicy();
+    loadSettings();
+    profileCheck();
+    on(window, 'focus', profileCheck);
+    every(function () { if (/^\/settings/.test(path())) profileCheck(); }, PROFILE_GAP + 1000);   // he may be saving it now
+  }
+
+  if (T) window.__relay = { state: state, evaluate: evaluate, switchTo: switchTo, render: render, undo: undo, readAttachments: readAttachments, learnPoll: learnPoll };
+  start();
+})();

@@ -1,0 +1,114 @@
+# Relay for Mac
+
+Relay sends each request to the cheapest model that can do it well, and adds helpers to Claude Code.
+A copy from an invite asks once for your 6-digit PIN (the same PIN you downloaded it with, on Windows or Mac). The
+public edition needs no PIN and sends nothing to anyone (shared learning is off).
+
+## What you need
+
+- macOS 13 (Ventura) or newer
+- Python 3.12 or newer. Apple's own `/usr/bin/python3` is too old and is not used. Install one of:
+  - the official signed installer from https://www.python.org/downloads/macos/ , or
+  - Homebrew: `brew install python@3.13`
+- Claude Code (https://claude.com/claude-code)
+- Your own Anthropic API key (https://console.anthropic.com/settings/keys)
+
+No admin password and no `sudo` is needed at any point.
+
+## Install
+
+The surest way, on every macOS version (nothing to allow, no right-click tricks):
+
+1. Unzip the download (double-click the zip). Open the folder.
+2. Open **Terminal** (Applications > Utilities). Type `bash ` (with a space), drag **install.sh** from the folder into
+   the Terminal window, and press Return.
+3. If macOS asks "Terminal would like to access files in your Downloads folder", click **Allow**.
+4. Paste your API key when asked (typing is hidden). Press Return to skip and add it later.
+   A copy from an invite then asks for your PIN.
+5. Restart Claude Code. Open **Relay** from `~/Applications` (status, Pause or Start, Open chat, Check Relay).
+
+Double-clicking **Install Relay.command** also works, but macOS blocks it the first time, because it came from the
+internet and is not signed by Apple. See "If macOS blocks it" below.
+
+The installer is safe to run again: an update keeps your `data` folder and `config.json`.
+Options: `--target DIR`, `--no-key`, `--key-from-env`, `--no-start`, `--pin NNNNNN`, `--yes`.
+If Python 3.12 or newer is missing, the installer stops before it changes anything and says how to get it.
+
+Relay lives in `~/Library/Application Support/Relay`. The `relay` command is in `bin/` there; it is also linked into
+`/usr/local/bin` or `~/.local/bin` when one of them is writable without a password.
+
+## If macOS blocks it (Gatekeeper)
+
+A file downloaded in a browser is marked "quarantined", and unzipping passes the mark to every file inside. A
+double-click on the unsigned **Install Relay.command** is then refused ("Apple could not verify ... is free of
+malware"). Click **Done** (not Move to Trash), then either:
+
+- macOS 15 (Sequoia) and newer: open System Settings > Privacy & Security, scroll to the bottom, click
+  **Open Anyway** next to "Install Relay.command was blocked", confirm with your password or Touch ID, and
+  double-click the file again. (Right-click > Open no longer skips the check on macOS 15 and newer.)
+- macOS 13 and 14: right-click (or Control-click) **Install Relay.command**, choose **Open**, then **Open** again.
+- Any version: use the Terminal steps above. `bash install.sh` is never blocked, because you started `bash` yourself.
+
+The Relay app is built on your own Mac by the installer (with `osacompile`), so it carries no quarantine mark and
+opens without any of this. Nothing in Relay is signed or notarized.
+
+## What the prompts mean
+
+- **Keychain**: Relay stores your API key in your login Keychain (item `Relay`, account `RELAY_ANTHROPIC_API_KEY`),
+  not in a file. Both storing and reading go through Apple's own `security` tool, which the item trusts, so macOS
+  normally asks nothing. If your login keychain is locked, or the item was made another way, Relay does not wait for
+  you: each Claude Code message goes on without the key for 2 minutes and Check Relay says what to do (unlock it,
+  or click Allow when macOS asks). The installer hands the key over through `security -i` (standard input), so it
+  does not appear in the process list.
+- **Downloads folder**: macOS may ask once whether Terminal may open files in Downloads. Allow it to run the installer
+  from there.
+- **Accessibility, Automation, Screen Recording**: not needed. Relay does not control any other app; the Relay app's
+  Update item opens a file in Terminal with `open`, which needs no permission.
+- **Background item notice**: macOS 13+ shows a "Background Items Added" notice for a Python item. That is the
+  LaunchAgent `~/Library/LaunchAgents/com.relay.server.plist`, which starts Relay's chat server at sign-in on
+  `127.0.0.1:8765` only. If you turn it off in System Settings > General > Login Items & Extensions, Check Relay
+  shows the LaunchAgent as FAIL.
+- **Network**: Relay calls the Anthropic API (and the free providers you add keys for). Nothing goes to Relay's authors.
+  Free model offload is off until you add a provider key and run `relay offload on`. Use free-tier keys only: Relay
+  calls only free models, but a key on a paid (billed) plan could still be charged by that provider.
+
+## Check, pause, remove
+
+- Open **Relay** (the app) > Check Relay, or run `"$HOME/Library/Application Support/Relay/check.sh"`.
+- Pause or Start: the Relay app, or `relay-python -c "import pause; pause.toggle()"` from `bin/`.
+- Remove everything: `bash "$HOME/Library/Application Support/Relay/uninstall.sh"`. It stops and removes the LaunchAgent,
+  takes Relay's hooks out of Claude Code's files (only what Relay added), deletes the app, the Keychain item and the
+  folder. `--keep-data` keeps your `data` folder and `config.json`; `--keep-key` keeps the Keychain item.
+
+## Updates
+
+A copy from an invite: open the Relay app and choose **Update Relay**, or run `relay update` in Terminal. It
+  fetches the newest pack signed by the person who invited you, checks the signature and installs it over your copy. No
+  new PIN, and your settings and data are kept. The public edition has no Update item: download the new release and
+  run `install.sh` again.
+
+## Not in the Mac version yet
+
+- The desk helper chip in the Claude desktop app (DeskHelper) and Chat tab capture are Windows-only.
+- Games detection (Relay stops the local AI while a game runs) is Windows-only.
+- The Brave/Chrome extension works on Mac: in the browser open `chrome://extensions`, turn on Developer mode, and
+  Load unpacked from `Relay/ext` inside the install folder.
+
+## The 5-minute test on a real Mac (for the person who checks a release)
+
+GitHub's Macs test everything a machine can (see `.github/workflows/macos.yml`). These steps add what only a real
+Mac with a person in front of it can show: the real download and the dialogs, your real login Keychain, the
+Relay app on screen and Claude Code itself. Use a test key or your own; nothing is sent anywhere else.
+
+1. Download the Mac zip in Safari or Brave, double-click it to unzip, double-click **Install Relay.command**. Write
+   down what macOS showed, then get past it as "If macOS blocks it" says (or use the Terminal steps).
+2. Paste the API key when asked. Watch for any Keychain or "Background Items" notice.
+3. Open **Relay** from `~/Applications`, choose Check Relay. Restart Claude Code and send one message.
+4. In Terminal run the one check (it asks three yes / no questions, then prints one block):
+
+   ```
+   bash "$HOME/Library/Application Support/Relay/check.sh" --real-mac
+   ```
+
+5. Send back the block between the `=====` lines, plus what step 1 showed. To remove everything afterwards:
+   `bash "$HOME/Library/Application Support/Relay/uninstall.sh"`.

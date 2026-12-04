@@ -1,0 +1,515 @@
+/*
+ * Relay extension: pure helpers (no DOM, no network, no storage). Used by content.js and by the node tests.
+ * globalThis.RelayLogic in a page, module.exports in node.
+ */
+(function (root) {
+  'use strict';
+
+  var MODELS = ['haiku', 'sonnet', 'opus'];
+  var PICKERS = ['7p', '10p', '17p'];
+  var PICKER_LINE = '7p is the default. 10p asks Opus when Haiku is unsure. 17p asks Opus unless Haiku finds it easy. New chats only.';
+  var NAMES = { haiku: 'Haiku', sonnet: 'Sonnet', opus: 'Opus', fable: 'Fable' };
+  var ALL_MODELS = ['haiku', 'sonnet', 'opus', 'fable'];          // the grid has four rows; MODELS stays the three the old chip knew
+  var EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+  var PASTED_MAX = 20000;
+  var FILES_MAX = 50;
+  var NAME_MAX = 80;
+  var LINE_CHARS = 60;                                            // a pasted block known only by its line count
+  var LONG_TOKENS = 60000;
+  var AUTO_CONF = 0.85;
+  // Testing period for the "How was this answer?" prompt (rules 61, 65). The server's GET /api/status
+  // learning.shadow_until wins when it is exposed; this is the fallback. The only place the date lives.
+  var RATING_UNTIL_FALLBACK = '2026-12-04';
+
+  // An effort as the app or the server may write it ("Extra", "Extra high", "xhigh") -> the internal id, or null.
+  function effortId(word) {
+    var w = String(word || '').toLowerCase().replace(/[ -]/g, '');
+    if (w === 'extra' || w === 'extrahigh') w = 'xhigh';
+    return EFFORTS.indexOf(w) >= 0 ? w : null;
+  }
+
+  // A sentence from the server, shown as it is except that xhigh is called "extra", as the app calls it.
+  function plainWords(s) { return s.replace(/\b(extra[ -]?high|x-?high)\b/gi, 'extra'); }
+
+  // "Model: Opus 5.5 High" -> { model: "opus", effort: "high", name: "Opus 5.5" }
+  function parseLabel(label) {
+    var s = String(label || '').replace(/^\s*model\s*:\s*/i, '').trim();
+    var m = /(haiku|sonnet|opus|fable)/i.exec(s);
+    var out = { model: m ? m[1].toLowerCase() : null, effort: null, name: s };
+    var e = /\b(low|medium|high|extra(?:[ -]?high)?|x-?high|max)\s*$/i.exec(s);
+    if (e) out.effort = effortId(e[1]);
+    return out;
+  }
+
+  // The words a menu item for an effort level may start with.
+  function effortRegex(level) {
+    switch (level) {
+      case 'low': return /^\s*low\b/i;
+      case 'medium': return /^\s*med/i;
+      case 'high': return /^\s*high\b/i;
+      // The app's item is "Extra" (older: "Extra high"). Its "Extra usage" item is something else.
+      case 'xhigh': return /^\s*(extra([ -]?high)?|x-?high)\b(?!\s*(usage|credits?)\b)/i;
+      case 'max': return /^\s*max/i;
+      default: return null;
+    }
+  }
+
+  function modelRegex(model) {
+    return new RegExp('^\\s*' + NAMES[model] + '\\b', 'i');
+  }
+
+  // A new chat: /new, or a project page (project chats start on the project page).
+  function isFirstPath(path) {
+    path = String(path || '').split('?')[0].replace(/\/+$/, '');
+    return path === '/new' || path === '' || /^\/project\/[^/]+$/.test(path) || /^\/projects\/[^/]+$/.test(path);
+  }
+
+  function chatIdFromPath(path) {
+    var m = /^\/chat\/([0-9a-f-]{8,})/i.exec(String(path || ''));
+    return m ? m[1] : null;
+  }
+
+  function msgText(msg) {
+    var parts = [];
+    if (msg && Array.isArray(msg.content)) {
+      for (var i = 0; i < msg.content.length; i++) {
+        var b = msg.content[i];
+        if (b && typeof b.text === 'string') parts.push(b.text);
+      }
+    }
+    if (!parts.length && msg && typeof msg.text === 'string') parts.push(msg.text);
+    var atts = (msg && msg.attachments) || [];
+    for (var j = 0; j < atts.length; j++) {
+      if (atts[j] && typeof atts[j].extracted_content === 'string') parts.push(atts[j].extracted_content);
+    }
+    return parts.join('\n');
+  }
+
+  function convoMessages(convo) {
+    return (convo && Array.isArray(convo.chat_messages)) ? convo.chat_messages : [];
+  }
+
+  function estimateTokens(convo) {
+    var chars = 0, ms = convoMessages(convo);
+    for (var i = 0; i < ms.length; i++) chars += msgText(ms[i]).length;
+    return Math.ceil(chars / 4);
+  }
+
+  // Plain-text transcript for the handover request, capped (the server trims further).
+  function transcript(convo, maxChars) {
+    var out = [], ms = convoMessages(convo);
+    for (var i = 0; i < ms.length; i++) {
+      var who = ms[i].sender === 'human' ? 'User' : 'Claude';
+      out.push(who + ': ' + msgText(ms[i]));
+    }
+    var s = out.join('\n\n');
+    maxChars = maxChars || 400000;
+    if (s.length > maxChars) {
+      var head = Math.floor(maxChars / 5);
+      s = s.slice(0, head) + '\n[... middle of the chat cut ...]\n' + s.slice(s.length - (maxChars - head));
+    }
+    return s;
+  }
+
+  function fileNames(convo) {
+    var seen = {}, out = [], ms = convoMessages(convo);
+    function add(n) { if (n && !seen[n]) { seen[n] = 1; out.push(n); } }
+    for (var i = 0; i < ms.length; i++) {
+      var a = ms[i].attachments || [], f = ms[i].files || ms[i].files_v2 || [];
+      for (var j = 0; j < a.length; j++) add(a[j] && a[j].file_name);
+      for (var k = 0; k < f.length; k++) add(f[k] && f[k].file_name);
+    }
+    return out;
+  }
+
+  function lastAssistantText(convo) {
+    var ms = convoMessages(convo);
+    for (var i = ms.length - 1; i >= 0; i--) {
+      if (ms[i].sender === 'assistant') return msgText(ms[i]).trim();
+    }
+    return '';
+  }
+
+  // Server plans and engine plans share one shape; make it safe to read.
+  function normalizePlan(p, current) {
+    var out = { rec: null, options: {}, category: null, why: null, router: 'rules', note: null, paused: false, ok: false };
+    if (!p || typeof p !== 'object') return out;
+    out.ok = true;
+    out.rec = MODELS.indexOf(p.rec) >= 0 ? p.rec : null;
+    if (p.options && typeof p.options === 'object') {
+      for (var i = 0; i < MODELS.length; i++) {
+        var o = p.options[MODELS[i]];
+        if (o && typeof o === 'object') {
+          out.options[MODELS[i]] = { conf: +o.conf || 0, effort: effortId(o.effort), cost: o.cost,
+                                     idx: idxOf(o.idx) };
+        }
+      }
+    }
+    out.paused = p.paused === true;
+    if (out.paused) out.rec = null;
+    out.category = p.category || null;
+    out.why = typeof p.why === 'string' ? plainWords(p.why) : null;
+    out.router = p.router === 'haiku' ? 'haiku' : (/^v5/.test(String(p.router)) ? 'v5' : 'rules');
+    out.note = typeof p.note === 'string' ? plainWords(p.note) : null;
+    out.grid = []; out.choices = []; out.recCell = null; out.split = null; out.routerCost = null; out.base = null;
+    out.picker = PICKERS.indexOf(p.picker) >= 0 ? p.picker : null;   // which picker the server used (7p, 10p, 17p)
+    if (!out.paused) {
+      out.routerCost = normalizeRouter(p.router_cost);
+      out.base = p.base ? effortId(p.base.effort) : null;   // the effort behind index 100
+      out.grid = normalizeCells(p.grid);
+      out.choices = normalizeCells(p.choices);
+      out.recCell = findRec(out.grid) || findRec(out.choices);
+      out.split = normalizeSplit(p.split);
+      out.switchAdvice = normalizeSwitch(p['switch']);
+    }
+    return out;
+  }
+
+  function normalizeSwitch(s) {
+    if (!s || ALL_MODELS.indexOf(s.to) < 0 || ALL_MODELS.indexOf(s.from) < 0 || !SWITCH_WORDS[s.verdict]) return null;
+    return { from: s.from, to: s.to, verdict: s.verdict, payback: s.payback > 0 ? Math.round(s.payback) : null };
+  }
+
+  var SWITCH_WORDS = {
+    yes: 'Yes, switch. Re-reading the chat is counted',
+    stronger: 'Switch only if you want the stronger model. Re-reading the chat is counted and costs extra.',
+    stay: 'Better to stay. Re-reading the chat is counted, and the saving does not win it back soon.'
+  };
+
+  // A long chat whose pick is another model: should he switch? The server's verdict (choices.switch_advice), in words.
+  function switchLine(plan, current) {
+    var s = plan && plan.switchAdvice, t = recTarget(plan);
+    if (!s || !t || s.to !== t.model || current === s.to) return '';
+    var answer = SWITCH_WORDS[s.verdict];
+    if (s.verdict === 'yes') {
+      answer += s.payback ? ': won back in about ' + s.payback + ' message' + (s.payback === 1 ? '.' : 's.') : '.';
+    }
+    return "Should you switch? This chat's context is on " + NAMES[s.from] + '. ' + answer;
+  }
+
+  function findRec(cells) {
+    for (var i = 0; i < cells.length; i++) if (cells[i].rec) return cells[i];
+    return null;
+  }
+
+  // Grid cells and quick picks from the server: keep only well-formed ones (a known model and effort).
+  function normalizeCells(list) {
+    var out = [];
+    if (!Array.isArray(list)) return out;
+    for (var i = 0; i < list.length && out.length < 40; i++) {
+      var c = list[i], effort = c && typeof c === 'object' ? effortId(c.effort) : null;
+      if (!effort || ALL_MODELS.indexOf(c.model) < 0) continue;
+      out.push({ model: c.model, effort: effort, conf: +c.conf || 0, basis: c.basis === 'your ratings' ? 'your ratings' : 'estimate',
+                 idx: idxOf(c.idx), own: c.own === true, rec: c.rec === true });
+    }
+    return out;
+  }
+
+  // The usage index (server's usage_index.py): a whole number, 100 = an Opus reply at the effort he has set.
+  function idxOf(v) { return typeof v === 'number' && isFinite(v) && v >= 0 ? Math.round(v) : null; }
+
+  function idxPhrase(idx) {
+    if (idx == null) return '';
+    if (idx === 100) return 'about the same as an Opus reply';
+    return 'uses about ' + idx + '% of an Opus reply' + (idx > 100 ? ' (more)' : '');
+  }
+
+  var ROUTER_NAMES = { rules: 'rules', v5: 'v5 offline', haiku: 'Haiku 5.5' };
+
+  // router_cost from the server: which router answered and, when the API was asked, what that cost. The only rupees.
+  // `short` is the server's footer line. Its monthly figures are not read: the chip never shows them.
+  function normalizeRouter(r) {
+    if (!r || typeof r !== 'object') return null;
+    function n(v) { return typeof v === 'number' && isFinite(v) ? v : null; }
+    var key = /^v5/.test(String(r.router)) ? 'v5' : (r.router === 'haiku' ? 'haiku' : 'rules');
+    return { router: key, name: ROUTER_NAMES[key], called: r.called_api === true, cached: r.cached === true,
+             inr: n(r.inr), tokIn: n(r.tokens_in_est), tokOut: n(r.tokens_out_est),
+             short: typeof r.short === 'string' && r.short.trim() ? r.short.trim() : null };
+  }
+
+  function rs(v) { return 'Rs ' + (v < 0.1 ? v.toFixed(3) : v < 10 ? v.toFixed(2) : v.toFixed(1)); }
+
+  // The router detail for the Info part, worded like the server's router_cost.text:
+  // "Router: Haiku 5.5, about 6286 tokens in (mostly cached) and 40 out, Rs 0.015 for this call"
+  function routerLine(rc) {
+    if (!rc) return '';
+    var parts = ['Router: ' + rc.name];
+    if (rc.called) {
+      if (rc.tokIn != null && rc.tokOut != null) parts.push('about ' + rc.tokIn + ' tokens in (mostly cached) and ' + rc.tokOut + ' out');
+      if (rc.inr != null) parts.push(rc.cached ? 'answer kept from a minute ago, Rs 0 this time (it cost ' + rs(rc.inr) + ')' : rs(rc.inr) + ' for this call');
+    } else parts.push('no API call, no cost');
+    return parts.join(', ');
+  }
+
+  // What index 100 means; `base` is the effort the server measured it at, or null.
+  function indexLine(base) {
+    return '100 = Opus at ' + (base ? LEVEL_WORDS[base] + ' effort, your usual' : 'your usual effort') + '. Lower costs less.';
+  }
+
+  function normalizeSplit(sp) {
+    if (!sp || typeof sp !== 'object' || typeof sp.text !== 'string' || !sp.text.trim()) return null;
+    return { text: plainWords(sp.text.trim()), how: typeof sp.how === 'string' ? plainWords(sp.how) : '', where: sp.where || 'code_tab' };
+  }
+
+  // What the chip recommends: the grid's recommended cell when the server sent one, else the old per-model option.
+  function recTarget(plan) {
+    if (!plan) return null;
+    if (plan.recCell) return plan.recCell;
+    if (!plan.rec) return null;
+    var o = plan.options[plan.rec] || {};
+    return { model: plan.rec, effort: o.effort || null, conf: o.conf || 0, idx: o.idx == null ? null : o.idx };
+  }
+
+  function confOf(plan, model) {
+    if (!model) { var t = recTarget(plan); return t ? t.conf : 0; }
+    var o = plan && plan.options && plan.options[model];
+    return o ? o.conf : 0;
+  }
+
+  // The server's bar for "sure enough" (choices.py CONF_OK).
+  var CONF_OK = 0.85;
+
+  // What the pick really counted. choices.build_grid takes the router's own pick (that model at its own effort)
+  // without comparing cost when it is sure enough; otherwise it takes the cheapest cell that is sure enough, and that
+  // cost has the current model reading this chat from its cache while any other model reads it again; with no sure
+  // cell it takes the surest, whatever it costs. Words are returned only for the middle case in a chat with history.
+  // plan.asked and plan.chatTokens are what the request carried.
+  function countedNote(plan) {
+    var t = plan && plan.recCell;
+    if (!t || !(plan.chatTokens > 0) || MODELS.indexOf(plan.asked) < 0) return '';
+    if (!(plan.grid || []).some(function (c) { return c.own; })) return '';
+    if (t.conf < CONF_OK || (t.own && t.model === plan.rec)) return '';
+    return t.model === plan.asked ? 'even counting the cache' : 'even counting the switch';
+  }
+
+  // The words above the table: which box is the best pick.
+  function bestLine(plan) {
+    var t = recTarget(plan);
+    if (!t) return '';
+    var note = plan.switchAdvice ? '' : countedNote(plan);   // the "should you switch" line says it instead
+    return 'Best pick: ' + NAMES[t.model] + ', ' + LEVEL_WORDS[t.effort] + (note ? ', ' + note : '');
+  }
+
+  // Should the chip show a pick? Not when the pick is what is already set, or there is none. With a grid the
+  // effort counts too (when the page's picker label shows one).
+  function shouldShow(plan, current, curEffort) {
+    var t = recTarget(plan);
+    if (!t) return false;
+    if (t.model !== current) return true;
+    return !!(plan.recCell && t.effort && curEffort && t.effort !== curEffort);
+  }
+
+  // Switching by itself only for the three models every claude.ai picker lists; Fable is always one click.
+  function shouldAuto(plan, current, first, alreadyAuto, curEffort) {
+    var t = recTarget(plan);
+    return !!(first && !alreadyAuto && t && t.model !== 'fable' && shouldShow(plan, current, curEffort) && confOf(plan) >= AUTO_CONF);
+  }
+
+  var LEVEL_WORDS = { low: 'low', medium: 'medium', high: 'high', xhigh: 'extra', max: 'max' };
+
+  function pickText(plan) {
+    var t = recTarget(plan) || {};
+    var o = t;
+    var pct = Math.round((o.conf || 0) * 100);
+    var s = 'Relay: ' + NAMES[t.model || plan.rec];
+    if (o.effort) s += ', ' + (LEVEL_WORDS[o.effort] || o.effort) + ' effort';
+    if (pct) s += ', ' + pct + '% sure';
+    if (o.idx != null) s += ', ' + idxPhrase(o.idx);
+    return s;
+  }
+
+  // Button label: "Sonnet medium 38". Effort and index are left out when the server did not send them.
+  function optionLabel(plan, model) {
+    var o = (plan && plan.options && plan.options[model]) || {};
+    var s = NAMES[model];
+    if (o.effort) s += ' ' + (LEVEL_WORDS[o.effort] || o.effort);
+    if (o.idx != null) s += ' ' + o.idx;
+    return s;
+  }
+
+  // Quick pick sentence: "Sonnet, medium, 90%, uses about 38% of an Opus reply". Parts the server did not send are left out.
+  function cellLabel(c) {
+    var parts = [NAMES[c.model] || c.model, LEVEL_WORDS[c.effort] || c.effort];
+    var pct = Math.round((c.conf || 0) * 100);
+    if (pct) parts.push(pct + '%');
+    if (c.idx != null) parts.push(idxPhrase(c.idx));
+    return parts.join(', ');
+  }
+
+  // Short text inside a grid cell: "90%  38".
+  function cellShort(c) {
+    var pct = Math.round((c.conf || 0) * 100);
+    var s = pct ? pct + '%' : '';
+    if (c.idx != null) s += (s ? '  ' : '') + c.idx;
+    return s;
+  }
+
+  // Owner, 28 Nov 2026: a distance heat map. The recommended cell has the deepest colour and cells get lighter
+  // (fainter) the further they are from it: distance = columns away + rows away in the table as shown, capped at 4.
+  // Returns { "model|effort": t } with t = 1 - distance / 4; with no recommended cell everything is 0.
+  // The desk helper (DeskHelper.ps1, Get-HeatLevels) uses the same formula and colours.
+  var HEAT_STEPS = 4;
+  var HEAT_COLORS = ['#1e6cff', 'rgb(24, 84, 200)', 'rgb(19, 63, 150)', 'rgb(15, 43, 100)', 'rgb(11, 25, 55)'];   // by distance
+  function heatLevels(cells) {
+    var out = {}, list = (cells || []).filter(function (c) { return c && c.model && c.effort; });
+    var cols = ALL_MODELS.filter(function (m) { return list.some(function (c) { return c.model === m; }); });
+    var rows = EFFORTS.filter(function (e) { return list.some(function (c) { return c.effort === e; }); });
+    var rec = findRec(list);
+    list.forEach(function (c) {
+      var d = rec ? Math.abs(cols.indexOf(c.model) - cols.indexOf(rec.model)) +
+                    Math.abs(rows.indexOf(c.effort) - rows.indexOf(rec.effort)) : HEAT_STEPS;
+      out[c.model + '|' + c.effort] = 1 - Math.min(HEAT_STEPS, d) / HEAT_STEPS;
+    });
+    return out;
+  }
+
+  function heatColor(t) {
+    var d = Math.round((1 - Math.max(0, Math.min(1, t))) * HEAT_STEPS);
+    return HEAT_COLORS[d];
+  }
+
+  // Is this cell offered by the page's picker? offer = { models: {model: true}, efforts: {level: true}, forModel }
+  // from one read of the open menu, or null when it was not read (then everything counts as offered). The effort
+  // list the page shows belongs to the model that was set at that time, so it only judges that model's cells.
+  function cellOffered(c, offer) {
+    if (!offer || !offer.models || !Object.keys(offer.models).length) return true;
+    if (!offer.models[c.model]) return false;
+    if (offer.efforts && Object.keys(offer.efforts).length && c.model === offer.forModel && !offer.efforts[c.effort]) return false;
+    return true;
+  }
+
+  // ---- attachments read from the composer thumbnails (rule 72)
+
+  var HAS_EXT = /\.[A-Za-z0-9]{1,6}$/;
+
+  function fileKind(name, hasImage) {
+    var m = /\.([a-z0-9]{1,6})$/.exec(String(name || '').toLowerCase());
+    var ext = m ? m[1] : '';
+    if (/^(png|jpe?g|gif|webp|bmp|heic)$/.test(ext)) return 'image';
+    if (ext === 'pdf') return 'pdf';
+    if (/^(xlsx|xls|csv|tsv)$/.test(ext)) return 'sheet';
+    if (/^(docx|doc|pptx|ppt|epub)$/.test(ext)) return 'doc';
+    if (/^(txt|md|py|js|ts|json|html|css|java|c|cpp|go|rs|sql|yaml|yml|toml|xml|log|ps1|sh)$/.test(ext)) return 'text';
+    return !ext && hasImage ? 'image' : 'other';
+  }
+
+  // Shorten a long name but keep its extension: "a-very-long-na...x.pdf".
+  function truncName(name, max) {
+    name = String(name || '').trim();
+    max = max || NAME_MAX;
+    if (name.length <= max) return name;
+    var m = /\.[A-Za-z0-9]{1,8}$/.exec(name);
+    var ext = m ? m[0] : '';
+    return name.slice(0, Math.max(1, max - ext.length - 3)) + '...' + ext;
+  }
+
+  var UNIT = { b: 1, byte: 1, bytes: 1, kb: 1024, mb: 1048576, gb: 1073741824 };
+
+  // "1.2 MB" -> bytes, or 0 when the text holds no size.
+  function parseSize(text) {
+    var m = /(\d+(?:[.,]\d+)?)\s*(bytes?|kb|mb|gb|b)(?![a-z])/i.exec(String(text || ''));
+    if (!m) return 0;
+    var n = parseFloat(m[1].replace(',', '.'));
+    return isFinite(n) ? Math.round(n * UNIT[m[2].toLowerCase()]) : 0;
+  }
+
+  // "120 lines", "4,300 characters", "1.2k chars" -> { lines, chars }
+  function parseCounts(text) {
+    var out = { lines: 0, chars: 0 };
+    var rx = /(\d[\d,]*(?:\.\d+)?)\s*([km])?\s+(lines?|characters?|chars?)(?![a-z])/ig, m;
+    var t = String(text || '');
+    while ((m = rx.exec(t))) {
+      var n = parseFloat(m[1].replace(/,/g, ''));
+      if (!isFinite(n)) continue;
+      if (m[2]) n *= m[2].toLowerCase() === 'k' ? 1000 : 1000000;
+      n = Math.round(n);
+      if (/^line/i.test(m[3])) out.lines = n; else out.chars = n;
+    }
+    return out;
+  }
+
+  // One thumbnail. info = { testid, aria, text, name, size, preview, hasImage } (strings read from the page).
+  // Returns { pasted, name, kind, bytes, chars, lines, preview }; never throws.
+  function parseThumb(info) {
+    info = info || {};
+    var text = String(info.text || '').replace(/\s+/g, ' ').trim();
+    var counts = parseCounts(text + ' ' + (info.size || ''));
+    var preview = String(info.preview || '').trim();
+    var name = String(info.name || '').replace(/\s+/g, ' ').trim();
+    var hint = /past/i.test(String(info.testid || '') + ' ' + String(info.aria || '')) || /^pasted\b/i.test(text) || /\bpasted\b/i.test(name);
+    var pasted = hint || !!preview || ((counts.lines > 0 || counts.chars > 0) && !HAS_EXT.test(name) && !parseSize(text));
+    if (pasted) {
+      var chars = counts.chars || (counts.lines ? counts.lines * LINE_CHARS : 0) || preview.length;
+      return { pasted: true, name: '', kind: 'text', bytes: 0, chars: chars, lines: counts.lines, preview: preview.slice(0, PASTED_MAX) };
+    }
+    var kind = fileKind(name, !!info.hasImage);
+    if (kind === 'other' && !HAS_EXT.test(name)) {
+      var tag = /\b(PDF|PNG|JPE?G|GIF|WEBP|CSV|XLSX?|DOCX?|PPTX?|TXT|MD)\b/.exec(text);
+      if (tag) kind = fileKind('x.' + tag[1].toLowerCase());
+    }
+    return { pasted: false, name: truncName(name), kind: kind, bytes: parseSize((info.size || '') + ' ' + text), chars: 0, lines: 0, preview: '' };
+  }
+
+  // The end of the testing period as epoch ms, from a server value (ISO date or time, or epoch seconds) or the fallback.
+  // A bare date lasts through that whole day, like the server's own check.
+  function untilMs(v) {
+    if (typeof v === 'number' && isFinite(v)) return v < 1e12 ? v * 1000 : v;
+    if (typeof v === 'string' && v) {
+      var t = Date.parse(v);
+      if (!isNaN(t)) return /^\d{4}-\d{2}-\d{2}$/.test(v.trim()) ? t + 86400000 : t;
+    }
+    return null;
+  }
+
+  // Is the rating prompt on? status is the parsed GET /api/status (or null when not exposed).
+  function ratingOn(nowMs, status) {
+    var l = status && typeof status === 'object' ? status.learning : null;
+    if (l && l.shadow === false) return false;
+    if (l && l.shadow === true) return true;
+    var end = untilMs(l && l.shadow_until);
+    if (end == null) end = untilMs(RATING_UNTIL_FALLBACK);
+    return nowMs < end;
+  }
+
+  // ---- is Relay's text in his Claude profile? (profile_check.py, 2 Dec 2026). Only strings that carry the marker
+  // are kept, so the rest of the account's data is never looked at again or sent anywhere.
+  var PROFILE_MARKER = 'Model advice (Relay)';
+  function squash(s) { return String(s || '').replace(/\r\n/g, '\n').replace(/\s+/g, ' ').trim(); }
+  function markedStrings(obj) {
+    var out = [];
+    (function walk(v, depth) {
+      if (depth > 8 || out.length >= 20) return;
+      if (typeof v === 'string') { if (v.indexOf(PROFILE_MARKER) >= 0) out.push(v); return; }
+      if (v && typeof v === 'object') { for (var k in v) { if (Object.prototype.hasOwnProperty.call(v, k)) walk(v[k], depth + 1); } }
+    })(obj, 0);
+    return out;
+  }
+  // 'match' when one string holds the text word for word (spaces and line breaks aside), 'old' when a Relay text
+  // is there but not this one, null when none is there or there is nothing to compare with.
+  function profileState(found, expected) {
+    var want = squash(expected);
+    if (!want || !Array.isArray(found) || !found.length) return null;
+    for (var i = 0; i < found.length; i++) { if (squash(found[i]).indexOf(want) >= 0) return 'match'; }
+    return 'old';
+  }
+
+  var HANDOVER_REQUEST = 'Please write a handover note so I can continue this work in a fresh chat. ' +
+    'Use these headings: Goal, Decisions made, Current state, Open items, Key facts and files. ' +
+    'At most 600 words. Reply with only the note.';
+
+  var api = {
+    PICKERS: PICKERS, PICKER_LINE: PICKER_LINE, MODELS: MODELS, NAMES: NAMES, LONG_TOKENS: LONG_TOKENS, AUTO_CONF: AUTO_CONF, HANDOVER_REQUEST: HANDOVER_REQUEST,
+    parseLabel: parseLabel, effortRegex: effortRegex, modelRegex: modelRegex, isFirstPath: isFirstPath,
+    chatIdFromPath: chatIdFromPath, msgText: msgText, estimateTokens: estimateTokens, transcript: transcript,
+    fileNames: fileNames, lastAssistantText: lastAssistantText, normalizePlan: normalizePlan, confOf: confOf,
+    shouldShow: shouldShow, shouldAuto: shouldAuto, pickText: pickText,
+    ALL_MODELS: ALL_MODELS, EFFORTS: EFFORTS, LEVEL_WORDS: LEVEL_WORDS, PASTED_MAX: PASTED_MAX, FILES_MAX: FILES_MAX,
+    recTarget: recTarget, cellLabel: cellLabel, cellShort: cellShort, cellOffered: cellOffered, fileKind: fileKind,
+    heatLevels: heatLevels, heatColor: heatColor, countedNote: countedNote, bestLine: bestLine, switchLine: switchLine,
+    truncName: truncName, parseSize: parseSize, parseCounts: parseCounts, parseThumb: parseThumb,
+    idxPhrase: idxPhrase, routerLine: routerLine, indexLine: indexLine, optionLabel: optionLabel, ratingOn: ratingOn, RATING_UNTIL_FALLBACK: RATING_UNTIL_FALLBACK,
+    markedStrings: markedStrings, profileState: profileState
+  };
+  root.RelayLogic = api;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+})(typeof globalThis !== 'undefined' ? globalThis : this);

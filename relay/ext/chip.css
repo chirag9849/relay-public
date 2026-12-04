@@ -1,0 +1,203 @@
+/*
+ * Relay chip, SUI design look (v6): black, a fine dot grid, 5 px blocky corners and stepped blue blocks.
+ * The tokens below are the SUI design tokens, copied here so nothing is linked at run time. The desk helper
+ * uses the same values.
+ */
+#relay-chip, #relay-rate {
+  --sui-black: #040509;
+  --sui-navy: #081646;
+  --sui-blue: #1e6cff;
+  --sui-white: #eef2fa;
+  --sui-text: #f4f6fc;
+  --sui-dim: #96a0b6;
+  --sui-line: #283450;
+  --sui-warn: #ff7050;
+  --sui-best: #ffd23f;   /* only the best pick uses this gold */
+  --sui-panel: #06080e;
+  --sui-panel-2: #0a0e18;
+  --sui-hair: #161d2e;
+  --ramp-1: #060f2d;
+  --ramp-2: #081646;
+  --ramp-3: #133e9c;
+  --ramp-4: #1e6cff;
+  --ramp-5: #86aef8;
+  --ramp-6: #eef2fa;
+  --sui-mono: Consolas, "Cascadia Mono", "Courier New", monospace;
+  position: fixed;
+  z-index: 2147483000;
+  display: none;
+  flex-direction: column;
+  width: max-content;
+  max-width: min(780px, 94vw);
+  font: 300 13px/1.4 "Segoe UI Light", "Segoe UI", system-ui, sans-serif;
+  color: var(--sui-text);
+  background-color: var(--sui-panel);
+  background-image: radial-gradient(circle at center, rgba(238, 242, 250, 0.13) 0.7px, transparent 0.9px);
+  background-size: 5px 5px;
+  border: 1px solid var(--sui-line);
+  border-radius: 5px;
+  overflow-x: auto;   /* a last resort: nothing is ever cut off */
+  overflow-y: auto;
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.45);
+}
+#relay-chip[data-show="1"] { display: flex; }
+#relay-chip > * { flex-shrink: 0; }
+
+/* The top line: drag handle, loading words and close. It stays in view when the chip scrolls. */
+#relay-chip .relay-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 6px 4px 11px;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--sui-black);
+  cursor: move;
+  user-select: none;
+  touch-action: none;
+}
+#relay-chip .relay-name { font: 11px/1 var(--sui-mono); text-transform: uppercase; letter-spacing: 0.06em; color: var(--sui-dim); }
+#relay-chip .relay-bar button.relay-x { margin-left: auto; flex: 0 0 auto; min-width: 24px; font-size: 16px; line-height: 1; text-align: center; cursor: pointer; }
+
+/* One panel, rows divided by hairlines (no stack of separate boxes). */
+#relay-chip .relay-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 11px;
+  border: 0;
+  border-top: 1px solid var(--sui-hair);
+  background: transparent;
+  box-shadow: none;
+  border-radius: 0;
+}
+#relay-chip .relay-row:first-child { border-top: 0; }
+#relay-chip .relay-row[hidden] { display: none; }
+#relay-chip .relay-bad { box-shadow: inset 3px 0 0 var(--sui-warn); }
+#relay-chip .relay-note { color: var(--sui-dim); }
+/* Compact rows that wrap instead of overflowing: the text takes what is left, a short button label never breaks. */
+#relay-chip .relay-row > span { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+#relay-chip .relay-pick, #relay-chip .relay-rate { gap: 6px; }
+
+/* The pick line (only when there is no table) starts with the Sui triangle. */
+#relay-chip .relay-pick > span:first-child::before {
+  content: "";
+  display: inline-block;
+  margin-right: 8px;
+  vertical-align: 1px;
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-bottom: 7px solid var(--sui-blue);
+}
+
+/* Buttons: black blocks, a blue outline when pressed, solid blue for the recommendation. */
+#relay-chip button, #relay-rate button {
+  font: 400 12px/1.25 "Segoe UI", system-ui, sans-serif;
+  padding: 3px 9px;
+  border: 1px solid var(--sui-line);
+  border-radius: 5px;
+  background: var(--sui-panel-2);
+  color: var(--sui-text);
+  cursor: pointer;
+  white-space: nowrap;
+  text-align: left;
+}
+#relay-chip .relay-long button { max-width: 100%; box-sizing: border-box; white-space: normal; overflow-wrap: anywhere; }   /* its label is long */
+#relay-chip button:hover, #relay-rate button:hover { background: var(--ramp-1); border-color: var(--ramp-3); }
+#relay-chip button:focus-visible, #relay-rate button:focus-visible { outline: 2px solid var(--sui-blue); outline-offset: 1px; }
+#relay-chip button[aria-pressed="true"] { border-color: var(--sui-blue); box-shadow: inset 0 0 0 1px var(--sui-blue); }
+#relay-chip button.relay-rec { background: var(--ramp-2); border-color: var(--sui-blue); }
+#relay-chip button.relay-rec:hover { background: var(--ramp-3); }
+#relay-chip button.relay-na,
+#relay-chip button.relay-na:hover { opacity: 0.4; cursor: not-allowed; background: var(--sui-panel-2); border-color: var(--sui-line); }
+#relay-chip .relay-nai { display: block; font: 10px/1.2 var(--sui-mono); text-transform: uppercase; color: var(--sui-dim); }
+#relay-chip .relay-cur { display: block; font: 400 10px/1 var(--sui-mono); color: rgba(244, 246, 252, 0.85); }
+#relay-chip .relay-mark { margin-left: 1px; }
+
+/* The table as a heat map and the main thing in the chip (the largest type): models as columns, efforts as rows;
+   content.js sets each cell's colour. A cell is confidence and index. */
+#relay-chip .relay-grid table { border-collapse: separate; border-spacing: 3px; }
+#relay-chip .relay-grid th { font: 11px/1 var(--sui-mono); text-transform: uppercase; letter-spacing: 0.04em; text-align: left; padding: 0 4px; white-space: nowrap; color: var(--sui-dim); }
+#relay-chip .relay-grid td { padding: 0; height: 1px; }   /* the 1px lets every button fill its row's height */
+#relay-chip .relay-grid td button.relay-cell { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; width: 100%; height: 100%; min-width: 88px; padding: 5px 6px; }
+#relay-chip .relay-grid td button:hover { filter: brightness(1.25); }
+#relay-chip .relay-bs { display: flex; justify-content: center; white-space: nowrap; }
+#relay-chip .relay-idx { font: 400 14px/1.15 var(--sui-mono); color: var(--sui-white); }
+/* What is selected in the app now: a dim dashed edge and the word "now". Never a white edge. */
+#relay-chip .relay-grid td button.relay-current { flex-direction: row; gap: 6px; border: 1px dashed var(--sui-dim); box-shadow: none; }   /* "now" sits beside the numbers, so its row is no taller */
+/* Relay's pick, also when it is the current cell (so this rule comes after): a thick gold edge with a dark line inside
+   it (so it stands off every blue), and nothing else. Its words have the same font as every cell's. */
+#relay-chip .relay-grid td button.relay-rec { border: 3px solid var(--sui-best); box-shadow: inset 0 0 0 1px var(--sui-black); }
+/* The same words above the table. */
+#relay-chip .relay-best { padding-bottom: 3px; font: 700 13px/1.35 "Segoe UI", system-ui, sans-serif; color: var(--sui-best); }
+#relay-chip .relay-best + .relay-grid { border-top: 0; padding-top: 2px; }
+
+/* When the table does not fit (a narrow window, larger text; content.js measures it): slimmer cells whose words
+   wrap, so all four models stay inside the chip. relay-break is for a word still wider than its column. */
+#relay-chip.relay-tight .relay-grid { padding-left: 5px; padding-right: 5px; }
+#relay-chip.relay-tight .relay-grid table { width: 100%; border-spacing: 2px; }
+#relay-chip.relay-tight .relay-grid th { padding: 0 1px; letter-spacing: 0; white-space: normal; }
+#relay-chip.relay-tight .relay-grid td button.relay-cell { flex-direction: column; gap: 2px; min-width: 0; padding: 4px 3px; white-space: normal; text-align: center; }
+#relay-chip.relay-tight .relay-bs { display: block; white-space: normal; }   /* a block, so the * stays beside its number */
+#relay-chip.relay-tight .relay-idx { font-size: 12px; }
+#relay-chip.relay-tight .relay-foot { flex-wrap: wrap; }
+#relay-chip.relay-tight .relay-grid tr + tr th { white-space: nowrap; }   /* an effort name is never broken */
+#relay-chip.relay-break .relay-grid tr:first-child th, #relay-chip.relay-break .relay-grid td button.relay-cell { overflow-wrap: anywhere; }
+
+/* The footer: the smallest, dim type. The Info part under it is closed until he clicks. */
+#relay-chip .relay-foot { flex-wrap: nowrap; padding-top: 5px; padding-bottom: 5px; font: 400 10.5px/1.35 var(--sui-mono); color: var(--sui-dim); background: rgba(2, 3, 6, 0.55); }
+#relay-chip button.relay-info-btn { margin-left: auto; flex: 0 0 auto; padding: 2px 7px; font: 400 10.5px/1.35 var(--sui-mono); color: var(--sui-dim); }
+/* width 0 with min-width 100%: its long lines wrap to the chip's width instead of making the chip wider. */
+#relay-chip .relay-info { flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 4px; box-sizing: border-box; width: 0; min-width: 100%; font: 400 11px/1.4 "Segoe UI", system-ui, sans-serif; color: var(--sui-dim); background: rgba(2, 3, 6, 0.55); }
+#relay-chip .relay-info > span { overflow-wrap: anywhere; }
+#relay-chip .relay-info > span.relay-infosplit { margin-top: 2px; padding-top: 6px; border-top: 1px solid var(--sui-hair); }
+#relay-chip .relay-infoact { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#relay-chip .relay-infoact button { padding: 1px 8px; font-size: 11px; }
+#relay-chip .relay-info .relay-picker button { padding: 1px 8px; font-size: 11px; }
+#relay-chip .relay-info .relay-picker button[aria-pressed="true"] { border: 2px solid var(--sui-best); box-shadow: inset 0 0 0 1px var(--sui-black); }
+
+/* Loading: words, and four blue blocks with one lit white in turn. It is never blank. */
+#relay-chip .relay-spin { display: inline-flex; align-items: center; gap: 8px; min-width: 0; font-weight: 400; color: var(--sui-white); }
+#relay-chip .relay-spin > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+#relay-chip .relay-spinner { display: inline-flex; flex: 0 0 auto; gap: 2px; }
+#relay-chip .relay-spinner i { display: block; width: 7px; height: 12px; background: var(--ramp-4); animation: relay-lit 1s linear infinite; }
+#relay-chip .relay-spinner i:nth-child(2) { animation-delay: 0.25s; }
+#relay-chip .relay-spinner i:nth-child(3) { animation-delay: 0.5s; }
+#relay-chip .relay-spinner i:nth-child(4) { animation-delay: 0.75s; }
+@keyframes relay-lit { 0%, 24.9% { background: var(--ramp-6); } 25%, 100% { background: var(--ramp-4); } }
+/* No reduced-motion switch-off: nothing moves (a colour changes), and with it off the wait looked frozen. */
+
+/* The dislike line: its own one-line element, centred under the message box by content.js (never dragged). */
+#relay-rate {
+  position: fixed;
+  z-index: 2147483000;
+  display: none;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 4px 2px 10px;
+  width: max-content;
+  max-width: 94vw;
+  box-sizing: border-box;
+  white-space: nowrap;
+  font: 300 13px/1.4 "Segoe UI Light", "Segoe UI", system-ui, sans-serif;
+  color: var(--sui-text);
+  background-color: var(--sui-panel);
+  border: 1px solid var(--sui-line);
+  border-radius: 5px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  visibility: hidden;
+}
+#relay-rate[data-show="1"] { display: flex; }
+#relay-rate .relay-rq { color: var(--sui-dim); }
+#relay-rate .relay-ri { display: none; line-height: 0; }
+#relay-rate.relay-short, #relay-rate.relay-compact { padding-left: 4px; }
+#relay-rate.relay-short .relay-rq:not(.relay-rk) { display: none; }
+#relay-rate.relay-short { gap: 2px; padding-right: 2px; font-size: 12px; }
+#relay-rate.relay-short button { padding: 1px 6px; }
+#relay-rate.relay-compact .relay-rq:not(.relay-rk),
+#relay-rate.relay-compact .relay-rt { display: none; }
+#relay-rate.relay-compact .relay-ri { display: inline-block; }
+#relay-rate button { padding: 2px 8px; }

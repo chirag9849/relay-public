@@ -1,0 +1,10 @@
+{
+  "auto_switch": true,
+  "auto_min_conf": 0.85,
+  "new_chat_max_chars": 200,
+  "warn_tokens": 60000,
+  "route_timeout_ms": 3500,
+  "retry_after_down_ms": 5000,
+  "settle_ms": 2000,
+  "action_buttons": ["Copy", "Retry", "Give positive feedback", "Give negative feedback", "Edit"]
+}

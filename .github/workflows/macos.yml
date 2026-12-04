@@ -1,0 +1,52 @@
+# Relay on a real macOS machine (GitHub-hosted runner): the unit tests, the Mac installer, check and uninstall.
+# Runs on every push to main and by hand (Actions > macos > Run workflow).
+name: macos
+on:
+  push:
+    branches: ["main"]
+  workflow_dispatch: {}
+jobs:
+  mac:
+    # Apple silicon and Intel side by side, so one result still arrives when one kind of machine is busy.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash -eo pipefail {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Machine
+        run: |
+          sw_vers; uname -m; python3 --version
+          ls /opt/homebrew/bin/python3.* /usr/local/bin/python3.* 2>/dev/null || true
+          spctl --status || true
+      - name: Unit tests, Python 3.12 (the oldest Relay supports)
+        working-directory: relay
+        run: |  # every failure in full, then the end of the run (the whole output is too long to keep)
+          set +e; python3 -m unittest discover -s tests -t . > "$RUNNER_TEMP/suite.log" 2>&1; code=$?
+          grep -E -A 15 '^(FAIL|ERROR): ' "$RUNNER_TEMP/suite.log" | head -n 400; tail -n 30 "$RUNNER_TEMP/suite.log"; exit $code
+      - name: Unit tests, Homebrew Python (what many Mac users have)
+        if: ${{ !cancelled() }}  # run every check even after an earlier one fails
+        working-directory: relay
+        run: |
+          PY=$(ls /opt/homebrew/bin/python3.1[3-9] /usr/local/bin/python3.1[3-9] 2>/dev/null | tail -n 1 || true)  # Apple silicon, then Intel
+          if [ -z "$PY" ]; then echo "no Homebrew Python 3.13 or later on this machine (GitHub's Intel image has none): skipped"; exit 0; fi
+          echo "using $PY"; "$PY" --version
+          set +e; "$PY" -m unittest discover -s tests -t . > "$RUNNER_TEMP/suite-brew.log" 2>&1; code=$?
+          grep -E -A 15 '^(FAIL|ERROR): ' "$RUNNER_TEMP/suite-brew.log" | head -n 400; tail -n 30 "$RUNNER_TEMP/suite-brew.log"; exit $code
+      - name: Installer unit test
+        if: ${{ !cancelled() }}  # run every check even after an earlier one fails
+        run: python3 -m unittest discover -s relay-pack/mac -p 'test_*.py' -t relay-pack/mac
+      - name: python.org Python and HTTPS certificates
+        if: ${{ !cancelled() }}  # run every check even after an earlier one fails
+        run: bash relay-pack/mac/test_mac_certs.sh
+      - name: Install, check, update and uninstall on this Mac
+        if: ${{ !cancelled() }}  # run every check even after an earlier one fails
+        run: bash relay-pack/mac/test_mac_install.sh

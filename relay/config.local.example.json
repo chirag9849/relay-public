@@ -1,0 +1,5 @@
+{
+  "_about": "Optional. Copy to config.local.json (git-ignored) and keep only the lines you need. Its values are laid over config.json. ollama_exe: full path to ollama.exe if Ollama is not in its usual place (macOS and Linux find it by themselves). cloud_settings_roots: folders whose git repos 'relay cloud-settings --all' updates.",
+  "local": {"ollama_exe": "C:\\path\\to\\ollama.exe"},
+  "cloud_settings_roots": ["C:\\path\\to\\your\\projects"]
+}

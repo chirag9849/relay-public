@@ -1,0 +1,551 @@
+<#
+Test stand-in for the Claude desktop app window (WPF, so it has real UI Automation patterns).
+Exposes the same UI Automation names the helper relies on:
+  RadioButton "Claude" and "Code" (SelectionItem), a decoy Text "Claude",
+  Edit "Write your prompt to Claude" (Value),
+  Button "Model: Opus 5.5 High" (ExpandCollapse) whose menu has RadioButtons "Opus 5.5 For complex ...",
+  MenuItem "More models" (ExpandCollapse, holds Sonnet and Haiku unless -Flat), MenuItem "Effort High" with the
+  RadioButtons Low, Medium, High, "Extra ..." and Max, and the decoy "Extra usage".
+Test controls (no keystrokes are ever sent): it polls <dir>\draft.txt and <dir>\tab.txt, and writes <dir>\standin.json
+with the model button name, tab, key and mouse counts, whether it is the active window and the composer rectangle.
+Reply simulation: <dir>\cmd.txt "<n> send|stream|done" (empties the box / adds reply text / adds Copy and Retry buttons).
+Chat capture stand-in (-Chat, tests of ChatCapture.ps1; the shape ChatCapture.ps1's header describes, seen live 30 Nov 2026):
+  a Document element whose Value is the page address (-Url, or "https://claude.ai/chat/<guid>"), and messages as Groups
+  named "Message N of M", each with a first Text of class "sr-only select-none" ("You said: ..."). <dir>\chat.txt holds
+  "<n> <verb> <text>" (n changes with every command): user <text> / claude <text> (a whole message), begin (an empty reply
+  and the Stop button), append <text> (one more paragraph in the last reply: it streams), block <name> (a button named
+  like a thinking or tool block inside the last reply), status <text> / statusopen <text> (the thinking line, folded or
+  unfolded, at the top of the last reply), file <name> (a file tile in the last message), stop on|off (the Stop button), url <address>, private on|off (a
+  button named "Incognito chat"). cmd.txt "done" still adds Copy and Retry below the messages. Nothing is ever typed.
+Bottom strip (-Strip "<left>,<right>[,<below>]", tests of the dislike line): under the box a row with a permissions button
+  <left> px wide at the left, and the model button (with Send, 40 px) taking <right> px at the right; <below>: a branch button
+  that wide, centred in a row under it. cmd.txt "tall" makes the box higher, "move" moves the window, "cut" ends the window
+  just under the strip. standin.json "controls" has every one's rectangle (left, top, right, bottom on the screen).
+Run with: powershell -STA -File standin.ps1 -Dir <dir> [-Missing Sonnet] [-Flat] [-KeepOpen] [-NoActivate] [-Invisible]
+          [-Messages N -MessageChars C] [-Strip L,R[,B] -BoxWidth W] [-Chat [-Url <address>]]
+#>
+param(
+    [Parameter(Mandatory = $true)][string]$Dir,
+    [string]$Missing = '',
+    [switch]$Flat,
+    [switch]$KeepOpen,
+    [switch]$NoActivate,
+    [switch]$Invisible,      # tests: borderless, fully see-through, no taskbar button (still a real window for UI Automation)
+    [int]$Messages = 0,
+    [int]$MessageChars = 200,
+    [string]$Attach = '',    # "name|size,name|size": attached-file thumbnails above the composer ("" name = no readable name)
+    [string]$Paste = '',     # "120 lines|first preview line": a pasted-block thumbnail
+    [switch]$ReadOnlyBox,    # the box refuses SetValue (tests the copy fallback of "Add to my message")
+    [switch]$NoTabs,         # the app layout seen 28 Nov: no Claude / Code radio buttons, the Code tab box is "Prompt"
+    [int]$Left = 120,        # window position (placement tests move the composer near a screen edge)
+    [int]$Top = 120,
+    [switch]$Chat,           # tests of Chat tab capture: a page address (Document) and message blocks with the app's class names
+    [string]$Strip = '',     # controls below the box (see the header)
+    [int]$BoxWidth = 600,
+    [switch]$Notice,         # with -Strip: the "Claude is AI and can make mistakes." link in the exact centre of the strip
+    [string]$Url = 'https://claude.ai/chat/0f3a9c1e-1111-4222-8333-444455556666'
+)
+$ErrorActionPreference = 'Stop'
+Add-Type -ReferencedAssemblies PresentationFramework, PresentationCore, WindowsBase, System.Xaml, UIAutomationProvider, UIAutomationTypes -TypeDefinition @'
+using System;
+using System.IO;
+using System.Text;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
+using System.Windows.Threading;
+using System.Runtime.InteropServices;
+
+public class ExpBtn : Button
+{
+    public FrameworkElement Target;
+    public string TypeName = "Button";
+    public bool IsOpen { get { return Target != null && Target.Visibility == Visibility.Visible; } }
+    public void SetOpen(bool v) { if (Target != null) Target.Visibility = v ? Visibility.Visible : Visibility.Collapsed; }
+    protected override AutomationPeer OnCreateAutomationPeer() { return new ExpBtnPeer(this); }
+}
+
+public class ExpBtnPeer : ButtonAutomationPeer, IExpandCollapseProvider
+{
+    private ExpBtn b;
+    public ExpBtnPeer(ExpBtn o) : base(o) { b = o; }
+    protected override AutomationControlType GetAutomationControlTypeCore()
+    {
+        return b.TypeName == "MenuItem" ? AutomationControlType.MenuItem : AutomationControlType.Button;
+    }
+    public override object GetPattern(PatternInterface pi)
+    {
+        if (pi == PatternInterface.ExpandCollapse) return this;
+        return base.GetPattern(pi);
+    }
+    public void Expand() { StandIn.actions++; b.SetOpen(true); }
+    public void Collapse() { StandIn.actions++; b.SetOpen(false); }
+    public ExpandCollapseState ExpandCollapseState
+    {
+        get { return b.IsOpen ? ExpandCollapseState.Expanded : ExpandCollapseState.Collapsed; }
+    }
+}
+
+public static class StandInWin
+{
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr pid);
+    [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a, uint b, bool attach);
+    [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i);
+    [DllImport("user32.dll")] public static extern int SetWindowLong(IntPtr h, int i, int v);
+    // Click-through (WS_EX_TRANSPARENT): a real mouse click on the see-through window goes to whatever is under it.
+    // No-activate (WS_EX_NOACTIVATE): Windows never hands it his keyboard, so his typing cannot go into an unseen window.
+    public static void ClickThrough(IntPtr h) { SetWindowLong(h, -20, GetWindowLong(h, -20) | 0x20 | 0x08000000); }
+    public static void Front(IntPtr h)
+    {
+        IntPtr fg = GetForegroundWindow();
+        uint fgThread = GetWindowThreadProcessId(fg, IntPtr.Zero);
+        uint me = GetCurrentThreadId();
+        if (fgThread != me) AttachThreadInput(me, fgThread, true);
+        SetForegroundWindow(h);
+        if (fgThread != me) AttachThreadInput(me, fgThread, false);
+    }
+}
+
+// One message of the page (-Chat): a panel whose UI Automation ClassName is the HTML class the real app gives it.
+public class ChatMsg : StackPanel
+{
+    public string ClassText = "";
+    public string NameText = "";
+    protected override AutomationPeer OnCreateAutomationPeer() { return new ChatMsgPeer(this); }
+}
+
+public class ChatMsgPeer : FrameworkElementAutomationPeer
+{
+    private ChatMsg m;
+    public ChatMsgPeer(ChatMsg o) : base(o) { m = o; }
+    protected override string GetClassNameCore() { return m.ClassText; }
+    protected override string GetNameCore() { return m.NameText; }
+    protected override AutomationControlType GetAutomationControlTypeCore() { return AutomationControlType.Group; }
+    protected override bool IsControlElementCore() { return true; }
+    protected override bool IsContentElementCore() { return true; }
+}
+
+// The screen-reader heading of a message (-Chat): a Text whose ClassName is the HTML class.
+public class SrText : TextBlock
+{
+    protected override AutomationPeer OnCreateAutomationPeer() { return new SrTextPeer(this); }
+}
+
+public class SrTextPeer : TextBlockAutomationPeer
+{
+    public SrTextPeer(SrText o) : base(o) { }
+    protected override string GetClassNameCore() { return "sr-only select-none"; }
+}
+
+// The page address (-Chat): a Document element with a read-only Value, as the app's page shows one.
+public class DocBox : Border
+{
+    public string Url = "";
+    protected override AutomationPeer OnCreateAutomationPeer() { return new DocBoxPeer(this); }
+}
+
+public class DocBoxPeer : FrameworkElementAutomationPeer, IValueProvider
+{
+    private DocBox d;
+    public DocBoxPeer(DocBox o) : base(o) { d = o; }
+    protected override string GetClassNameCore() { return "DocBox"; }
+    protected override AutomationControlType GetAutomationControlTypeCore() { return AutomationControlType.Document; }
+    protected override bool IsControlElementCore() { return true; }
+    protected override bool IsContentElementCore() { return true; }
+    public override object GetPattern(PatternInterface pi)
+    {
+        if (pi == PatternInterface.Value) return this;
+        return base.GetPattern(pi);
+    }
+    public string Value { get { return d.Url; } }
+    public bool IsReadOnly { get { return true; } }
+    public void SetValue(string v) { throw new InvalidOperationException("read only"); }
+}
+
+public class StandIn
+{
+    public static string dir;
+    public static int actions = 0;   // UI Automation action calls that reached this window (expand, collapse, pick)
+    static Window win;
+    public static int WinLeft = 120, WinTop = 120;
+    static TextBox box;
+    static ExpBtn modelBtn, moreBtn, effortBtn;
+    static StackPanel menu, morePanel, effortPanel, conv;
+    static string lastCmd = "";
+    static string model = "Opus 5.5", effort = "High";
+    static int keys = 0, clicks = 0, deact = 0;
+    static string tab = "chat";
+    static string lastDraft = "", lastTab = "", lastJson = "", lastChat = "";
+    public static bool Chat;
+    public static string ChatUrl = "";
+    public static string Strip = "";
+    public static int BoxWidth = 600;
+    public static bool Notice;
+    static StackPanel stripRow;
+    static System.Collections.Generic.List<Button> strip = new System.Collections.Generic.List<Button>();
+    static DocBox doc;
+    static Button stopBtn, incognitoBtn;
+    static StackPanel chatBar;
+    // A button that is only Collapsed is still read by UI Automation; a real page's hidden button is not. So take it out.
+    static void Shown(Button b, bool on)
+    {
+        if (b == null || chatBar == null) return;
+        if (on) { if (!chatBar.Children.Contains(b)) chatBar.Children.Add(b); }
+        else chatBar.Children.Remove(b);
+    }
+    static ChatMsg lastReply;
+
+    static System.Collections.Generic.List<ChatMsg> msgs = new System.Collections.Generic.List<ChatMsg>();
+
+    // One message of the page.
+    static ChatMsg Msg(string who, string text)
+    {
+        ChatMsg m = new ChatMsg();
+        m.ClassText = "rounded-lg";
+        SrText h = new SrText(); h.Text = who + ": " + text; m.Children.Add(h);
+        if (text != "") m.Children.Add(Tb(text));
+        conv.Children.Add(m);
+        msgs.Add(m);
+        for (int i = 0; i < msgs.Count; i++) msgs[i].NameText = "Message " + (i + 1) + " of " + msgs.Count;
+        return m;
+    }
+
+    static void StatusLine(string text, bool open)
+    {
+        ChatMsg s = new ChatMsg(); s.ClassText = "group/status-line flex";
+        StackPanel body = new StackPanel(); body.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        body.Children.Add(Tb("the thinking itself"));
+        ExpBtn b = new ExpBtn(); b.Content = ">"; SetName(b, ">"); b.Target = body;
+        s.Children.Add(Tb(text)); s.Children.Add(b);
+        lastReply.Children.Insert(1, s);
+        if (open) lastReply.Children.Insert(2, body);   // a folded part is not on the page (Collapsed alone would still be read)
+    }
+
+    // chat.txt: "<n> <verb> <text>" (see the header). Only changes what the window shows; nothing is typed or sent.
+    static void ChatCommand(string c)
+    {
+        string[] p = c.Split(new char[] { ' ' }, 3);
+        if (p.Length < 2) return;
+        string verb = p[1];
+        string arg = p.Length > 2 ? p[2] : "";
+        if (verb == "user") Msg("You said", arg);
+        else if (verb == "claude") lastReply = Msg("Claude responded", arg);
+        else if (verb == "begin")
+        {
+            lastReply = Msg("Claude responded", "");
+            Shown(stopBtn, true);
+        }
+        else if (verb == "append") { if (lastReply != null) lastReply.Children.Add(Tb(arg)); }
+        else if (verb == "block") { if (lastReply != null) lastReply.Children.Add(Btn(arg)); }
+        else if (verb == "status") { if (lastReply != null) StatusLine(arg, false); }
+        else if (verb == "statusopen") { if (lastReply != null) StatusLine(arg, true); }
+        else if (verb == "file") { ChatMsg f = new ChatMsg(); f.ClassText = "group/tile relative"; f.Children.Add(Tb(arg)); msgs[msgs.Count - 1].Children.Add(f); }
+        else if (verb == "stop") Shown(stopBtn, arg != "off");
+        else if (verb == "url") { if (doc != null) doc.Url = arg; }
+        else if (verb == "private") Shown(incognitoBtn, arg == "on");
+    }
+
+    static void SetName(DependencyObject d, string n) { AutomationProperties.SetName(d, n); }
+
+    static RadioButton Radio(string group, string name, string desc, Action<string> onPick)
+    {
+        RadioButton r = new RadioButton();
+        r.GroupName = group;
+        string full = desc == null ? name : name + " " + desc;
+        r.Content = full;
+        SetName(r, full);
+        r.Checked += delegate { actions++; onPick(name); };
+        return r;
+    }
+
+    static void Refresh()
+    {
+        string n = "Model: " + model + " " + effort;
+        SetName(modelBtn, n);
+        modelBtn.Content = n;
+        SetName(effortBtn, "Effort " + effort);
+        effortBtn.Content = "Effort " + effort;
+    }
+
+    static void AfterPick()
+    {
+        Refresh();
+        if (!KeepOpen) { menu.Visibility = Visibility.Collapsed; morePanel.Visibility = Visibility.Collapsed; effortPanel.Visibility = Visibility.Collapsed; }
+    }
+    public static bool KeepOpen;
+    public static bool NoTabs;
+
+    static Button Btn(string name)
+    {
+        Button b = new Button(); b.Content = name; SetName(b, name); return b;
+    }
+
+    static TextBlock Tb(string t)
+    {
+        TextBlock x = new TextBlock(); x.Text = t; x.TextWrapping = TextWrapping.NoWrap; return x;
+    }
+
+    public static void Run(string d, string missing, bool flat, bool keepOpen, bool noActivate, bool invisible, int messages, int msgChars,
+                           string attach, string paste, bool readOnlyBox)
+    {
+        dir = d; KeepOpen = keepOpen;
+        Application app = new Application();
+        win = new Window();
+        win.Title = "Claude (stand-in)";
+        if (invisible)
+        {
+            win.WindowStyle = WindowStyle.None; win.AllowsTransparency = true; win.Background = System.Windows.Media.Brushes.White;
+            win.Opacity = 0; win.ShowInTaskbar = false; win.ResizeMode = ResizeMode.NoResize;   // 0: 1% white showed as a faint box
+        }
+        win.Left = WinLeft; win.Top = WinTop; win.Width = 760; win.Height = 640;
+        win.ShowActivated = !noActivate;
+        win.PreviewKeyDown += delegate { keys++; };
+        win.PreviewTextInput += delegate { keys++; };
+        win.PreviewMouseDown += delegate { clicks++; };
+        win.Deactivated += delegate { deact++; };
+
+        StackPanel root = new StackPanel();
+        win.Content = root;
+
+        StackPanel tabs = new StackPanel(); tabs.Orientation = Orientation.Horizontal;
+        RadioButton tClaude = new RadioButton(); tClaude.Content = "Claude"; SetName(tClaude, "Claude"); tClaude.GroupName = "tabs"; tClaude.IsChecked = true;
+        RadioButton tCode = new RadioButton(); tCode.Content = "Code"; SetName(tCode, "Code"); tCode.GroupName = "tabs";
+        TextBlock decoy = new TextBlock(); decoy.Text = "Claude"; SetName(decoy, "Claude");
+        if (!NoTabs) { tabs.Children.Add(tClaude); tabs.Children.Add(tCode); }
+        tabs.Children.Add(decoy);
+        root.Children.Add(tabs);
+
+        if (Chat)
+        {
+            doc = new DocBox(); doc.Url = ChatUrl; doc.Width = 40; doc.Height = 4;
+            root.Children.Add(doc);
+            StackPanel bar = new StackPanel(); bar.Orientation = Orientation.Horizontal;
+            chatBar = bar;
+            stopBtn = Btn("Stop response");
+            incognitoBtn = Btn("Incognito chat");
+            root.Children.Add(bar);
+        }
+
+        ScrollViewer sv = new ScrollViewer(); sv.Height = Chat ? 380 : 200;
+        conv = new StackPanel(); sv.Content = conv;
+        TextBlock greet = new TextBlock(); greet.Text = "Good evening"; conv.Children.Add(greet);
+        for (int i = 0; i < messages; i++)
+        {
+            TextBlock t = new TextBlock();
+            t.Text = new string((char)('a' + (i % 26)), msgChars); t.TextWrapping = TextWrapping.NoWrap;
+            conv.Children.Add(t);
+        }
+        if (messages > 0)
+        {
+            Button copy = new Button(); copy.Content = "Copy"; SetName(copy, "Copy"); conv.Children.Add(copy);
+            Button retry = new Button(); retry.Content = "Retry"; SetName(retry, "Retry"); conv.Children.Add(retry);
+        }
+        root.Children.Add(sv);
+
+        // Thumbnails above the composer: attach = "name|size,name|size" (empty name: a thumbnail with no readable name),
+        // paste = "<count text>|<preview text>" (a pasted block). Names are the ones the helper's config expects, not verified live.
+        StackPanel thumbs = new StackPanel(); thumbs.Orientation = Orientation.Horizontal;
+        if (!string.IsNullOrEmpty(paste))
+        {
+            string[] pp = paste.Split('|');
+            StackPanel sp = new StackPanel(); sp.Width = 170;
+            sp.Children.Add(Tb("Pasted text"));
+            if (pp.Length > 1 && pp[1] != "") sp.Children.Add(Tb(pp[1]));
+            if (pp[0] != "") sp.Children.Add(Tb(pp[0]));
+            sp.Children.Add(Btn("Remove attachment"));
+            thumbs.Children.Add(sp);
+        }
+        if (!string.IsNullOrEmpty(attach))
+        {
+            foreach (string item in attach.Split(','))
+            {
+                string[] ap = item.Split('|');
+                StackPanel sp = new StackPanel(); sp.Width = 170;
+                if (ap[0] != "") sp.Children.Add(Tb(ap[0]));
+                if (ap.Length > 1 && ap[1] != "") sp.Children.Add(Tb(ap[1]));
+                sp.Children.Add(Btn("Remove attachment"));
+                thumbs.Children.Add(sp);
+            }
+        }
+        root.Children.Add(thumbs);
+
+        box = new TextBox(); box.Width = BoxWidth; box.Height = 60; box.AcceptsReturn = true; box.IsReadOnly = readOnlyBox;
+        SetName(box, NoTabs ? "Prompt" : "Write your prompt to Claude");
+        modelBtn = new ExpBtn(); modelBtn.Width = 200;
+        menu = new StackPanel(); menu.Visibility = Visibility.Collapsed;
+        modelBtn.Target = menu;
+        StackPanel row = new StackPanel(); row.Orientation = Orientation.Horizontal;
+        row.Children.Add(box);
+        if (Strip == "") row.Children.Add(modelBtn);
+        root.Children.Add(row);
+        if (Strip != "")
+        {
+            string[] w = Strip.Split(',');
+            stripRow = new StackPanel(); stripRow.Orientation = Orientation.Horizontal; stripRow.Margin = new Thickness(0, 4, 0, 0);
+            int left = int.Parse(w[0]), right = int.Parse(w[1]);
+            Button perm = Btn("Ask permissions"); perm.Width = left; perm.Height = 32;
+            Border free = new Border(); free.Width = BoxWidth - left - right;
+            if (Notice)      // in the exact centre of the box, as on claude.ai
+            {
+                TextBlock nt = new TextBlock(); nt.Inlines.Add(new System.Windows.Documents.Hyperlink(new System.Windows.Documents.Run("Claude is AI and can make mistakes.")));
+                nt.HorizontalAlignment = HorizontalAlignment.Center; nt.VerticalAlignment = VerticalAlignment.Center;
+                nt.RenderTransform = new System.Windows.Media.TranslateTransform((right - left) / 2.0, 0);
+                free.Child = nt;
+            }
+            Button send = Btn("Send"); send.Width = 40; send.Height = 32;
+            modelBtn.Width = right - 40; modelBtn.Height = 32;
+            stripRow.Children.Add(perm); stripRow.Children.Add(free); stripRow.Children.Add(modelBtn); stripRow.Children.Add(send);
+            root.Children.Add(stripRow);
+            strip.Add(perm); strip.Add(modelBtn); strip.Add(send);
+            if (w.Length > 2)
+            {
+                StackPanel under = new StackPanel(); under.Width = BoxWidth; under.HorizontalAlignment = HorizontalAlignment.Left;
+                Button branch = Btn("main"); branch.Width = int.Parse(w[2]); branch.Height = 24; branch.HorizontalAlignment = HorizontalAlignment.Center;
+                under.Children.Add(branch); root.Children.Add(under);
+                strip.Add(branch);
+            }
+        }
+
+        morePanel = new StackPanel(); morePanel.Visibility = Visibility.Collapsed;
+        effortPanel = new StackPanel(); effortPanel.Visibility = Visibility.Collapsed;
+        Action<string> pickModel = delegate(string n)
+        {
+            model = n == "Opus" ? "Opus 5.5" : n == "Sonnet" ? "Sonnet 5.5" : "Haiku 5.5";
+            effort = n == "Opus" ? "High" : "Medium";
+            AfterPick();
+        };
+        string[] list = new string[] { "Opus", "Sonnet", "Haiku" };
+        string[] desc = new string[] { "For complex work and everyday tasks", "For everyday tasks", "Fastest for quick answers" };
+        for (int i = 0; i < list.Length; i++)
+        {
+            if (missing != null && missing.Split(',').Length > 0 && Array.IndexOf(missing.Split(','), list[i]) >= 0) continue;
+            RadioButton r = Radio("models", list[i] == "Opus" ? "Opus 5.5" : list[i] + " 5.5", desc[i],
+                delegate(string nm) { pickModel(nm.Split(' ')[0]); });
+            if (list[i] == "Opus" || flat) menu.Children.Add(r); else morePanel.Children.Add(r);
+        }
+        if (!flat)
+        {
+            moreBtn = new ExpBtn(); moreBtn.Content = "More models"; SetName(moreBtn, "More models");
+            moreBtn.TypeName = "MenuItem"; moreBtn.Target = morePanel;
+            menu.Children.Add(moreBtn); menu.Children.Add(morePanel);
+        }
+        effortBtn = new ExpBtn(); effortBtn.TypeName = "MenuItem"; effortBtn.Target = effortPanel;
+        menu.Children.Add(effortBtn); menu.Children.Add(effortPanel);
+        // The real app's item is "Extra" (here with a description, as other items have). "Extra usage" is a decoy that
+        // comes first: a helper that picks it shows up in the model button. -Missing can name an effort too.
+        effortPanel.Children.Add(Radio("effort", "Extra usage", null, delegate(string e) { effort = e; AfterPick(); }));
+        string[] efs = new string[] { "Low", "Medium", "High", "Extra", "Max" };
+        for (int i = 0; i < efs.Length; i++)
+        {
+            if (missing != null && Array.IndexOf(missing.Split(','), efs[i]) >= 0) continue;
+            effortPanel.Children.Add(Radio("effort", efs[i], efs[i] == "Extra" ? "Thinks longer for hard tasks" : null,
+                delegate(string e) { effort = e; AfterPick(); }));
+        }
+        root.Children.Add(menu);
+        Refresh();
+
+        DispatcherTimer timer = new DispatcherTimer();
+        timer.Interval = TimeSpan.FromMilliseconds(80);
+        timer.Tick += delegate
+        {
+            try
+            {
+                string pd = Path.Combine(dir, "draft.txt");
+                if (File.Exists(pd))
+                {
+                    string t = File.ReadAllText(pd, Encoding.UTF8);
+                    if (t != lastDraft) { lastDraft = t; box.Text = t; }
+                }
+                string pt = Path.Combine(dir, "tab.txt");
+                if (File.Exists(pt))
+                {
+                    string t = File.ReadAllText(pt, Encoding.UTF8).Trim();
+                    if (t != lastTab) { lastTab = t; if (t == "code") tCode.IsChecked = true; else tClaude.IsChecked = true; }
+                }
+                // Reply simulation (no keystrokes ever sent): cmd.txt holds "<n> <verb>". send = the box is emptied as if the
+                // message was sent; stream = reply text appears; done = the message action buttons (Copy, Retry) appear.
+                string pc = Path.Combine(dir, "cmd.txt");
+                if (File.Exists(pc))
+                {
+                    string c = File.ReadAllText(pc, Encoding.UTF8).Trim();
+                    if (c != lastCmd)
+                    {
+                        lastCmd = c;
+                        string verb = c.Substring(c.LastIndexOf(' ') + 1);
+                        if (verb == "send") { box.Text = ""; }
+                        else if (verb == "tall") { box.Height = 160; }
+                        else if (verb == "move") { win.Left += 70; win.Top += 30; }
+                        else if (verb == "cut") { win.Height = stripRow.TranslatePoint(new Point(0, stripRow.ActualHeight), win).Y + 2; }
+                        else if (verb == "stream") { TextBlock r = new TextBlock(); r.Text = "streaming"; conv.Children.Add(r); }
+                        else if (verb == "done")
+                        {
+                            Button cp = new Button(); cp.Content = "Copy"; SetName(cp, "Copy"); conv.Children.Add(cp);
+                            Button rt = new Button(); rt.Content = "Retry"; SetName(rt, "Retry"); conv.Children.Add(rt);
+                        }
+                    }
+                }
+                string pch = Path.Combine(dir, "chat.txt");
+                if (File.Exists(pch))
+                {
+                    string cc = File.ReadAllText(pch, Encoding.UTF8).Trim();
+                    if (cc != lastChat) { lastChat = cc; ChatCommand(cc); }
+                }
+                tab = tCode.IsChecked == true ? "code" : "chat";
+                Point p = box.PointToScreen(new Point(0, 0));
+                string ctl = "";
+                foreach (Button sb in strip)
+                {
+                    Point a = sb.PointToScreen(new Point(0, 0)), z = sb.PointToScreen(new Point(sb.ActualWidth, sb.ActualHeight));
+                    ctl += (ctl == "" ? "" : ",") + "[" + (int)a.X + "," + (int)a.Y + "," + (int)z.X + "," + (int)z.Y + "]";
+                }
+                Point ba = box.PointToScreen(new Point(0, 0)), bz = box.PointToScreen(new Point(box.ActualWidth, box.ActualHeight));
+                Point wa = win.PointToScreen(new Point(0, 0)), wz = win.PointToScreen(new Point(win.ActualWidth, win.ActualHeight));
+                string json = "{\"model_button\":\"" + "Model: " + model + " " + effort + "\",\"tab\":\"" + tab + "\",\"keys\":" + keys +
+                    ",\"clicks\":" + clicks + ",\"deactivated\":" + deact + ",\"active\":" + (win.IsActive ? "true" : "false") + ",\"actions\":" + actions +
+                    ",\"opacity\":" + win.Opacity.ToString(System.Globalization.CultureInfo.InvariantCulture) +
+                    ",\"url\":" + Json(doc != null ? doc.Url : "") + ",\"conv\":" + conv.Children.Count +
+                    ",\"stop\":" + ((chatBar != null && chatBar.Children.Contains(stopBtn)) ? "true" : "false") +
+                    ",\"draft\":" + Json(box.Text) + ",\"menu_open\":" + (menu.Visibility == Visibility.Visible ? "true" : "false") +
+                    ",\"controls\":[" + ctl + "],\"window\":[" + (int)wa.X + "," + (int)wa.Y + "," + (int)wz.X + "," + (int)wz.Y + "]" +
+                    ",\"box\":[" + (int)ba.X + "," + (int)ba.Y + "," + (int)bz.X + "," + (int)bz.Y + "]" +
+                    ",\"composer\":[" + (int)p.X + "," + (int)p.Y + "," + (int)box.ActualWidth + "," + (int)box.ActualHeight + "]}";
+                if (json != lastJson)
+                {
+                    lastJson = json;
+                    string tmp = Path.Combine(dir, "standin.json.tmp");
+                    File.WriteAllText(tmp, json, new UTF8Encoding(false));
+                    string dst = Path.Combine(dir, "standin.json");
+                    if (File.Exists(dst)) File.Delete(dst);
+                    File.Move(tmp, dst);
+                }
+            }
+            catch (Exception) { }
+        };
+        timer.Start();
+        win.Loaded += delegate
+        {
+            if (invisible) StandInWin.ClickThrough(new System.Windows.Interop.WindowInteropHelper(win).Handle);
+            if (!noActivate)
+            {
+                win.Activate();
+                StandInWin.Front(new System.Windows.Interop.WindowInteropHelper(win).Handle);
+            }
+        };
+        app.Run(win);
+    }
+
+    static string Json(string s)
+    {
+        return "\"" + s.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "\\r").Replace("\n", "\\n") + "\"";
+    }
+}
+'@
+[StandIn]::WinLeft = $Left; [StandIn]::WinTop = $Top; [StandIn]::NoTabs = [bool]$NoTabs
+[StandIn]::Strip = $Strip; [StandIn]::BoxWidth = $BoxWidth; [StandIn]::Notice = [bool]$Notice
+[StandIn]::Chat = [bool]$Chat; [StandIn]::ChatUrl = $Url
+[StandIn]::Run($Dir, $Missing, [bool]$Flat, [bool]$KeepOpen, [bool]$NoActivate, [bool]$Invisible, $Messages, $MessageChars, $Attach, $Paste, [bool]$ReadOnlyBox)

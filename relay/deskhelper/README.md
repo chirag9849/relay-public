@@ -1,0 +1,221 @@
+# Relay desktop helper (chip for the Claude app's Chat tab and Code tab)
+
+Files
+- `DeskHelper.ps1`: the helper (PowerShell 5.1, .NET UI Automation, a WinForms chip window).
+- `config.json`: settings (auto switch on or off, 85% bar, new chat text limit, long chat limit, `settle_ms`, action button names).
+  Optional keys with built-in defaults: the attachment names (`attach_remove_rx`, `attach_file_rx`, `attach_strip_rx`, `pasted_rx`,
+  `pasted_count_rx`, `attach_above_px`), what the picker offers until its menu is read (`picker_models`, `picker_efforts`) and
+  `alive_file`.
+- `standin.ps1`, `driver.ps1`, `test_deskhelper.py`: tests against a stand-in window (never his real app). Tests start
+  everything hidden (`-WindowStyle Hidden`, CREATE_NO_WINDOW, stand-in without a taskbar button; the stand-in and the
+  test chip both at opacity 0, because at 1% they showed on the owner's screen as a faint box; the stand-in also has the
+  no-activate style, so Windows never hands it the owner's keyboard), never bring a window to
+  the front, run with `-NoAuto` unless a test is about auto switching, point the heartbeat and clipboard at a temp
+  folder, and kill every process in a cleanup, at module end and at exit.
+  `driver.ps1 -Action paint` reads each table cell as painted (edge colour, ink at the right end where `now` sits); the
+  state file carries `info_open`, `layout` (row kinds, top to bottom), `split_tip` and `table_style`.
+  The stand-in's effort menu says Low, Medium, High, Extra (with a description), Max, after a decoy `Extra usage` item;
+  `-Missing` takes model or effort names. `driver.ps1 -Action shot -Name <png>` saves a picture of the chip window.
+  `FitTests` lay out every kind of row with the longest realistic texts at 100, 125, 150 and 175 percent (`-TestScale`) and
+  check that the state file's `clipped` list is empty (every text inside its control, every control inside the chip, none
+  on another) and that the chip is on the screen. `-TestScale` imitates a scaling on one screen; moving between screens of
+  different scaling is not tested.
+  Run only from this folder with `python run_hidden.py test_deskhelper` (or `test_deskhelper.Class.test`). It runs
+  them on a Windows desktop that is never shown, so no test window can take your typing (28 Nov 2026: one received two
+  keypresses). Run any other way, the window tests refuse.
+- `..\Start-DeskHelper.vbs`: starts it hidden. No Startup shortcut exists; add one only after he says yes.
+
+What it does
+- Polls every 700 ms. UI Automation work only happens while the front window belongs to process `claude` and either tab is
+  showing: the radio "Claude" selected is the Chat tab (`surface` "desktop"), not selected is the Code tab (`surface` "code";
+  same Edit box "Write your prompt to Claude" and the same "Model: ..." button). Otherwise a tick is a few microseconds.
+- Reads the draft (Value pattern).
+
+Waiting for the finished prompt (rule 70)
+- While the draft changes the chip shows a small spinner ("Relay is waiting for you to stop typing") and calls nothing.
+  Only when the draft has stayed the same for `settle_ms` (config, default 2000; `-SettleMs` overrides) it calls
+  `POST /route` once. Typing again goes back to the spinner and drops the old picks. `POST /draft` is sent only for a settled draft.
+- Loading words (rule 97): just before that full call the words change to "Relay is working out the pick" (a first-paint table
+  stays under them). A silent retry after a failed call shows nothing.
+
+Moving the chip (rule 97)
+- Drag it by its background or any text (not a button); it stays on the screen, and the place is kept as an offset from the
+  message box in `deskhelper_place.json` next to the rated file (`-PlaceFile`). Double-click a text or the background to reset it.
+
+The dislike line (owner, 29 Nov 2026)
+- Its own one-line window (`Get-PillSpot` is the placement maths), never part of the chip, never dragged, never activating. It
+  shows and hides with the app exactly like the chip, and the thanks after a click shows in it too.
+- Always centred on the message box, never wider than it: first in the strip with the model name, otherwise in the nearest
+  free gap below the box inside the app's window. Where the question does not fit it shrinks to its two buttons, then to
+  a thumbs-down icon. Where nothing fits it is hidden; it never lies on a control, text or picture, nor on the chip. The one
+  exception is the "Claude is AI and can make mistakes" notice, which it may cover (`cover_ok_rx`; owner, 29 Nov 2026).
+- What is there is read through UI Automation when the box, model button or window moves, otherwise every 1.5 s. Text,
+  pictures, list items and message buttons that come before the box in the page are not counted (chat text scrolls underneath).
+- NOT VERIFIED LIVE: the real app's controls around the box (tested on the stand-in's `-Strip` only).
+
+Sizes (owner, 28 Nov 2026: no text out of bounds)
+- Every size comes from the measured text or grows with the Windows scaling. A long line wraps and its row gets taller;
+  nothing ends in a Windows ellipsis. Hover text is broken into lines of about 80 characters.
+- A helper that is already running keeps its old code: a change shows only after it is restarted.
+
+Layout, top to bottom (owner, 28 Nov 2026: far less text; nothing else is shown)
+1. Header: `Relay` and a small cross (its accessible name is `Close`). While loading, the loading words are the header.
+2. Only when they apply: the long chat warning, the switched notice with Undo or "could not switch", a short message.
+3. The table, the largest type on the chip, with the pick in words just above it in bold gold: `Best pick: <model>,
+   <effort>`. It ends `, even counting the switch` (or `, even counting the cache` when the pick is on his current model)
+   only when the server really compared those costs: the chat has history, the current model is known, the pick is at least
+   85 percent sure, and it is not simply the router's own sure pick (the same rule as the extension's `countedNote`).
+4. Code tab only, when the server sent `split`: the split line, then `Add to my message` and what it adds.
+5. Footer in the smallest dim type: `router_cost.short` (the Relay cost of this message and the total) and an `Info` button.
+6. Info, closed by default; it opens and closes on its button and is closed again for a new draft and after Close. In
+   order: what a cell means (100 = the `base` model and effort), what the gold box and `now` mean, that the costs assume
+   the chat is still cached (only when the pick line says "even counting"), `* from your ratings` (only when a cell has
+   it), `router_cost.text`, the long `split.text`, and outside the Code tab "Helpers run only in the Code tab." with Copy. A month figure or limit in an older server's router text is cut out.
+- The score (`score`) is not shown.
+
+The table and "now" (rules 71, 75, 83; server v4.1 and v4.2; owner 28 Nov 2026)
+- The chip reads `grid` (20 cells) from `/route` (`choices` only when there is no `grid`).
+- The full table is always on the chip: no quick picks and no toggle. Models are the columns (Haiku, Sonnet, Opus, Fable),
+  efforts the rows (low, medium, high, extra, max; the server's id for extra is `xhigh`), every cell with conf and index (`93% (dot) 13`, `*` when the
+  confidence comes from his own ratings). Nothing is capped. A click sets model and effort in the app's picker (same
+  model: only the effort is changed). Close hides the whole chip for this draft (a changed draft brings it back).
+- The pick cell has a 3 px gold edge, a small `BEST` tag, bold type and 12 pt against 10 pt in the other cells. It is the
+  only gold edge.
+- Heat map (the same shading as the extension): d = columns apart plus rows apart from the recommended cell, capped at 4;
+  level 1 - d/4. Backgrounds for d 0 to 4: `#1e6cff`, `rgb(24,84,200)`, `rgb(19,63,150)`, `rgb(15,43,100)`, `rgb(11,25,55)`.
+  No recommended cell: every cell is d 4. Text is white on the pick, off-white on the other shades.
+- Cells the app's picker does not offer are greyed and say `, not in this app`, never hidden. What the picker offers comes from
+  config (`picker_models`, `picker_efforts`) until his first click on a table cell; after that switch the helper opens the
+  model menu once, reads the model and effort names, and closes it again (fail soft: on any problem the config lists stay).
+  Showing the chip never opens the menu. So a model missing from `picker_models` (Fable by default) is greyed until then.
+- The cell he is on has the small word `now` inside it and a thin dashed edge; its accessible name ends in `(now)`. A pick
+  that is also current has the pick style and `now`.
+- Rule 83: the table stays after any switch (his click, the Undo, an automatic switch, in both tabs). The
+  `Switched from Opus.` notice with Undo sits above it. It stays when he is already on the best pick. It goes away only
+  when the draft changes (spinner, then a fresh table) or he presses Close.
+- Placement: above the composer at its top right corner (right edges in line), and always entirely on the composer's screen. When there is not enough room above, the chip
+  is clamped to the top of the screen and then overlaps the composer.
+- An older server without `grid` and `choices` still works: the old three buttons (`Haiku low (dot) 2` ...), hidden when his
+  model already fits.
+- Switching: ExpandCollapse on the "Model: ..." button, select the radio whose name starts with the model name (looking
+  inside "More models"), verify the button name changed, set the effort (best effort), collapse the menu. Failure shows
+  "Could not switch, pick it yourself" for 4 s and leaves the menu closed. For `xhigh` the app's menu item and button say
+  `Extra`: the helper matches that word, alone or with a description after it (the old `Extra high` and `X-High` too),
+  never `Extra usage` and the like. When only the effort changes, it checks the button name afterwards.
+- Brand-new chat (Chat tab only) and `conf >= 0.85`: it switches by itself (once; Undo stops it for that draft; `-NoAuto` or
+  `"auto_switch": false` turns it off). The Code tab never switches by itself.
+- Events (best effort) to `POST /event` with the keys the server keeps (`event`, `value`, `model`, `effort`, `surface`):
+  shown, switched, undone, failed, long_chat, dislike, rating (old events may still exist). No message text is sent in events.
+- Code tab sends: when the box empties it posts `/sent {surface: "code", text, pick, ago_ms}` to the local server only:
+  the message that was in the box, the pick that was on the chip (`"none"` when none had appeared) and how long ago the box
+  was last seen holding it. The server records it only against a message the Code hook logs within a few seconds, so a
+  draft that was cleared records nothing.
+- Never types, never sends, never takes focus (WS_EX_NOACTIVATE, MA_NOACTIVATE), never blocks Enter. The only text it ever
+  writes into the box is `split.how`, and only after his click on "Add to my message".
+
+Pasted blocks and attached files (rule 76)
+- At the moment of the `/route` call it reads thumbnails around the composer (up to `attach_above_px` above it, in its column)
+  from UI Automation and sends `pasted` (preview text, up to 20,000 characters), `pasted_chars`, `files` (`name`, `kind` empty,
+  `bytes`, up to 50) and `attachments` (thumbnail count). Names longer than 120 characters are shortened in the middle and keep
+  their extension.
+- What it looks for (all regexes in config, case-insensitive): one Button per thumbnail named like `Remove ...` (`attach_remove_rx`,
+  gives the count); a name containing a file name with an extension (`attach_file_rx`, a leading `Remove ` or `Open ` is
+  stripped by `attach_strip_rx`) with a size text such as `2.0 MB` close below it; a pasted block starting with `Pasted`
+  (`pasted_rx`) with its preview text below it and a `120 lines` or `3,400 characters` text (`pasted_count_rx`; lines are
+  counted as 60 characters each when no character count is shown).
+- Fail soft: a name that cannot be read only means that thumbnail counts through `attachments`, and the server then counts it as a
+  typical file. A bad regex or a UI Automation error sends zeros and the helper carries on.
+- NOT VERIFIED LIVE: the real element names and layout of the Claude app's thumbnails. The defaults above are a guess matching
+  the stand-in. They need one read-only dump of the live composer with a pasted block and a file in place (needs his yes), then
+  the config values are set to the real names.
+
+Split card (rule 77, v4.2)
+- When `/route` returns `split`, the Code tab shows `<title>. <gain>.` under the table (an older server without them:
+  `split.text`). Under it, the button "Add to my message" and one dim line, `split.adds` (without it: `Adds: ` and the start
+  of `split.how`, at most 90 characters, cut at a word and ending ` ...`); a long line wraps; all of `split.how` is the
+  tooltip of both. The button appends `split.how`
+  to the draft (two line breaks first), only on his click; if the box refuses the text the text is copied instead and the
+  chip says so. The button and its line disappear once the draft contains `how`; the split line stays. In the Chat tab the
+  split is only inside Info, with "Helpers run only in the Code tab." and a "Copy" button for `how`; nothing is typed.
+
+Heartbeat
+- Every 10 s (`-AliveMs`) it writes `..\data\deskhelper_alive.json` (`pid`, `ts`, `tab`; path from `-AliveFile` or config
+  `alive_file`). The Relay hook reads its age (under 30 s) to know the chip is running. Tests always pass a temp path.
+
+Code tab rating
+- While the Code tab is in front it reads `GET /rating_due` every 3 s. `/rating_due` answers after every Code tab reply, and
+  may include a numeric `task`. When `due` is true the dislike line shows "Didn't like this answer?" with an
+  "I didn't like it" button and x. A click posts `/event` with event "dislike", value "bad", the model, the effort, `surface`
+  "code", and `task` only when `/rating_due` gave a numeric task. It then shows "Thanks, Relay will use this" for about
+  2 seconds. Closing it or leaving it alone sends nothing.
+
+Cost, paused, draft and rating in the Chat tab (v4)
+- Missing effort, confidence or cost is left out. Rows wrap onto a new line instead of growing past 640 px (840 px with the table).
+- `/route` with `paused: true`: nothing shown, no `/draft`, no rating.
+- `POST /draft {text, surface, model, effort, chat_tokens}` once per distinct settled draft of 40+ characters, fire and forget.
+- Chat rating: when the draft box goes from text to empty (a message was sent) the helper remembers the model, then looks
+  every 1.5 s for new reply-done buttons (`reply_done_buttons`: Copy, Retry, Give positive feedback). Two looks in a row with
+  more of them than before means the reply finished; the dislike line then shows after every reply, with no
+  once-per-chat limit. It is not shown while `GET /api/pause` says paused. A click posts `/event` with event "dislike", value
+  "bad", the model, the effort, surface "desktop" and `ago_ms` (how long the row had been up, so the server can find that
+  turn), then shows "Thanks, Relay will use this" for about 2 seconds. Closing it
+  or leaving it alone sends nothing. Unverified live: a code block's Copy button could look like a finished reply.
+- A tick that fails (a UI Automation element went away) no longer hides the chip; three failed ticks in a row do. Before, one
+  bad tick rebuilt the chip and a click landing at that moment was lost (the cause of the flaky rating test).
+- Tests: the stand-in reads `cmd.txt` ("1 send", "2 stream", "3 done") to fake a sent message and a finished reply, `-Attach`,
+  `-Paste` for thumbnails and `-ReadOnlyBox` for a box that refuses text.
+
+How "new chat" (`first`) is detected
+Using one cached UI Automation search per query (at most every 3 s): `first` is true when, in the composer's
+column and above it, there is no message action button (Copy, Retry, Give positive/negative feedback, Edit) and the
+visible text is at most `new_chat_max_chars` (200) characters (the greeting). Unverified on the live app. If those
+buttons are not exposed by his app, `first` would be true too often; set `"auto_switch": false` in `config.json`
+(or pass `-NoAuto`) and the chip then only offers a click. Chat tab only.
+
+Long chat (D5, version 1)
+`chat_tokens` = characters of all Text elements in that column / 4. Past 60,000 the chip adds "This chat is long: a
+fresh chat would cost less per message" for 12 s, once per chat (chat key = window title plus the first text).
+A virtualised chat shows only part of its text, so this under-counts and warns late rather than wrongly.
+
+Run for a live test (only after he says yes)
+1. Make sure the Relay server is running (`relay\Start-Relay.bat`) and `POST /route` exists.
+2. Open the Claude app, Chat or Code tab, with the window in front.
+3. In a normal PowerShell window: `powershell -NoProfile -STA -ExecutionPolicy Bypass -File "<Relay folder>\relay\deskhelper\DeskHelper.ps1" -StateFile "$env:TEMP\deskhelper_state.json" -LogFile "$env:TEMP\deskhelper.log"`
+4. Type a draft; after about 2 s without typing the chip shows the picks above the box. Stop with Ctrl+C or `Stop-Process` on that PowerShell.
+   `$env:TEMP\deskhelper_state.json` shows what it sees (tab, first, tokens, chip text, spinner, grid_shown, attachments).
+Hidden start for daily use: double-click `relay\Start-DeskHelper.vbs` (stop it from Task Manager, powershell.exe).
+
+## v6: usage index, router cost, first paint, SUI look
+
+- No rupee prices per model. Labels show the server's `idx` (100 = an Opus reply at the effort he has set); the no-table
+  fallback also shows `idx_text` in its pick line. The request now carries `effort` (the picker's current effort).
+- The only rupees on the chip are what the router itself costs: `router_cost.short` in the footer and `router_cost.text`
+  under Info. `base` says what 100 means. See "Layout" above.
+- First paint: after `quick_ms` (600) of quiet the helper sends `fast: true` and shows the free offline pick; the full call at
+  `settle_ms` replaces it. The first paint stores no draft and sends no event and never auto switches. `-QuickMs 0` turns it off.
+- Look: the same SUI colours as the extension chip (black panel, blue heat map, dim small lines, a gold edge on the pick).
+
+## Chat tab turn capture (on for everyone since 30 Nov 2026, rule 196)
+
+`ChatCapture.ps1` posts each finished Chat tab turn to `POST /chat_turn` (`surface: "desktop"`) so Relay can check the
+reply like a Code tab turn (rule 126). `"capture_chat": false` in `deskhelper/config.json` turns it off; if the file is
+missing or fails to parse, the helper logs that and runs without it. It is in the friend pack.
+
+- Flow: the box empties (a send while watching) -> the helper waits for a new Copy/Retry button twice, no Stop button, and
+  the message and reply text unchanged for `capture_stable_ms` (3000) -> reads the last user message, its reply and up to
+  6000 characters before them through UI Automation (read only) -> one `Post-Async`. Prompt cut to 40,000 and reply to 80,000
+  characters (start third and end), so a body stays under the server's 512 KB.
+- Unsure means nothing is sent: address not exactly `https://claude.ai/chat/<id>` (a new chat must have been on
+  `https://claude.ai/new`), chat changed, a button named like "incognito" or "temporary chat" on screen, the message on the
+  page is not the one typed, a thinking or tool part unfolded, Relay paused (`/api/pause`), the server address not on this
+  PC, any error. Chat text is in memory only; `deskhelper.log` gets "sent" or the reason (never text). The server itself
+  drops private text and chats marked private.
+- What it reads (claude.ai seen in Brave on 30 Nov 2026; its UI Automation form read from a copy of that structure in Edge):
+  messages are Groups named "Message N of M", only the few near the screen exist; the first Text (class `sr-only`) starts
+  "You said" or "Claude responded"; the thinking line is a Group of class `group/status-line`; the action row a ToolBar;
+  a file a Group of class `group/tile`. All in `$capDefaults`, and config can change them. The desktop app itself was not
+  read in the Chat tab: `Probe-ChatCapture.ps1` (read only; counts, kinds and text lengths, no text) shows what it has.
+- Tests: `standin.ps1 -Chat [-Url ...]` shows that shape (`chat.txt`: `user`, `claude`, `begin`, `append`, `block`, `status`,
+  `statusopen`, `file`, `stop on|off`, `url`, `private on|off`; `cmd.txt` `done` adds Copy and Retry), `driver.ps1 -Action
+  chatparts` reads what a reader finds, and `ChatCaptureTests` in `test_deskhelper.py` cover it. The stand-in window stays
+  fully see-through, click-through and no-activate, with a test.

@@ -1,0 +1,36 @@
+{
+  "manifest_version": 3,
+  "name": "Relay model picker",
+  "version": "1.0.0",
+  "description": "Suggests the right Claude model while you type on claude.ai and switches the page's own picker. Never sends, never touches Enter.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1DFtlJpE1em1WbnCViO/o+HkAVKBscB02d0QMramE0bWruUX19iMV6HH+t8zryFZ32SrapcycxLkWPuOtFVXVG5U/pcOnbYRK1LGLmZMx0Y5KpxW8RJcAWRHJuy9SGsmwW1bUi7IiArgbOC7YKwT67pYz0lEGE6ODC8DOL8E9E3JsSX+COdddmUpAndcpiU2WiUp49F1pDNRqKMskrI7t/IlMdNSMlTJVwNzxg5Uh+QLIU7urx2+v9ZBV7u7e3cpvpWj8WSwt5iGVSmSWy1IKovHZbMq3bCfVksMqcbJNs+6IYkma7UqkrNhYBUMSwdRoxaTMdbK2MNW9Nffkq8D8wIDAQAB",
+  "minimum_chrome_version": "110",
+  "permissions": [
+    "storage",
+    "alarms",
+    "scripting"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:8765/*",
+    "https://claude.ai/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://claude.ai/*"
+      ],
+      "js": [
+        "engine.js",
+        "logic.js",
+        "content.js"
+      ],
+      "css": [
+        "chip.css"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

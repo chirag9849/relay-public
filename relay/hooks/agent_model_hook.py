@@ -1,0 +1,283 @@
+"""PreToolUse hook (matcher "Agent"): keeps helper agents off Opus unless he or the brief asks for it.
+
+1. Fork helpers and agent types whose definition pins a model (~/.claude/agents/<type>.md with a `model:` line, the
+   built-in Explore, web-fetch, claude-code-guide, statusline-setup) are left alone.
+2. If his own latest typed message names a model for helpers (opus, sonnet, haiku), nothing is changed.
+3. No model, or "inherit": the helper gets "sonnet".
+4. Explicit "opus": only changed to "sonnet" when level.read() says the brief is specified, level 1 or 2 and not
+   risky. A brief that starts with "OPUS NEEDED:" always keeps Opus. level.py missing or any error: left alone.
+5. The one-week Haiku-first test (haiku_helpers.py, config haiku_helpers.enabled, 4 Dec 2026): a helper that step 3
+   or 4 would give Sonnet goes to Haiku when its brief is clear and carries its own check; "RELAY CHECK <id>:" and
+   "SONNET REDO <id>:" helpers always run on Sonnet. No API call.
+
+The output has updatedInput (the complete input) and no permissionDecision, so his permission prompts are not
+skipped. Fails open: any error prints nothing and exits 0. Standard library only, well under 3 s.
+Config switch: config.json helpers.model_hook (default true), read on every run.
+Log: data/helper_model.jsonl (RELAY_DATA_DIR honoured), counts only: time, type, from, to, reason. No prompt text.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+import time
+from pathlib import Path
+
+if sys.platform == "darwin":   # python.org Python has no CA bundle: use the one the installer exported (no-op elsewhere)
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+        import macos_ssl
+        macos_ssl.ensure_ca()
+    except Exception:
+        pass
+
+
+RELAY_DIR = Path(__file__).resolve().parent.parent
+BUILTIN_PINNED = {"explore", "web-fetch", "claude-code-guide", "statusline-setup"}
+TAIL_BYTES = 600_000
+# The app puts its own note in front of some typed messages; what follows it was typed.
+APP_NOTES_RE = re.compile(r"\A(?:\s*<system-reminder>.*?</system-reminder>)+", re.S)
+MODEL_WORD = re.compile(r"\b(opus|sonnet|haiku)\b", re.I)
+NOT_TYPED = ("<system-reminder", "<command-", "<local-command", "<task-notification", "<user-prompt-submit-hook",
+             "[Relay router]", "Caveat:", "[SYSTEM NOTIFICATION", "Stop hook feedback", "[Request", "<ide_", "<cross-session",
+             "This session is being")
+OPUS_NEEDED = re.compile(r"^\s*OPUS NEEDED:", re.I)
+# Judging, grading, security, design work and test arms stay on the model asked for (checked on 67 real Opus briefs, 29 Nov).
+KEEP = re.compile(r"\b(?:opus|judg\w*|grad(?:e|es|ing|er)|labels?|labell?ing|scor(?:e|es|ing)|reviews?|reviewing|audit\w*|"
+                  r"benchmark\w*|design\w*|architect\w*|security|test set|blind)\b", re.I)
+NOTE = ("Relay changed this helper from Opus to Sonnet because its brief is specified and low risk. If it truly "
+        "needs Opus, start the brief's first line with \"OPUS NEEDED: <reason>\" and send it again.")
+
+
+def _config() -> dict:
+    try:
+        if str(RELAY_DIR) not in sys.path:
+            sys.path.insert(0, str(RELAY_DIR))
+        import config_file                       # config.json with config.local.json over it, as the server reads it
+        return config_file.load(RELAY_DIR, strict=False)
+    except Exception:
+        return {}
+
+
+def enabled(cfg: dict) -> bool:
+    h = cfg.get("helpers")
+    if isinstance(h, dict) and "model_hook" in h:
+        return bool(h["model_hook"])
+    return True
+
+
+def _agent_dirs(event: dict) -> list[Path]:
+    dirs = [Path(os.path.expanduser("~")) / ".claude" / "agents"]
+    cwd = event.get("cwd")
+    if cwd:
+        dirs.append(Path(str(cwd)) / ".claude" / "agents")
+    return dirs
+
+
+def pinned(subagent_type: str, event: dict) -> bool:
+    t = (subagent_type or "").strip()
+    low = t.lower()
+    if low == "fork" or low in BUILTIN_PINNED or ":" in low:   # a plugin agent: its definition is not read, so left alone
+        return True
+    if not t or not re.fullmatch(r"[\w.\-]+", t):
+        return False
+    for d in _agent_dirs(event):
+        f = d / (t + ".md")
+        try:
+            text = f.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        head = text.split("---")[1] if text.lstrip().startswith("---") and text.count("---") >= 2 else text[:2000]
+        if re.search(r"^\s*model\s*:\s*\S+", head, re.M):
+            return True
+    return False
+
+
+def _text_of(content) -> str | None:
+    """The typed text of a user message, or None when it is a tool result or has no text."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for b in content:
+            if isinstance(b, dict) and b.get("type") == "tool_result":
+                return None
+            if isinstance(b, dict) and b.get("type") == "text":
+                parts.append(str(b.get("text") or ""))
+        return "\n".join(parts) if parts else None
+    return None
+
+
+def last_typed_message(transcript_path, count: int = 10) -> str:
+    """His latest typed messages (the last 10, so "use opus for this" still holds some messages later): not a tool
+    result, an injected reminder or a command wrapper."""
+    found = []
+    try:
+        p = Path(str(transcript_path))
+        with p.open("rb") as f:
+            size = p.stat().st_size
+            f.seek(max(0, size - TAIL_BYTES))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except Exception:
+        return ""
+    for line in reversed(lines):
+        if '"user"' not in line:
+            continue
+        try:
+            rec = json.loads(line)
+        except Exception:
+            continue
+        if rec.get("type") != "user" or rec.get("isMeta") or rec.get("isSidechain") or rec.get("isCompactSummary"):
+            continue
+        text = _text_of((rec.get("message") or {}).get("content"))
+        if text is None:
+            continue
+        text = APP_NOTES_RE.sub("", text).strip()
+        if not text or text.startswith(NOT_TYPED):
+            continue
+        found.append(text)
+        if len(found) == count:
+            break
+    return chr(10).join(found)
+
+
+def owner_named_model(transcript_path) -> bool:
+    return bool(MODEL_WORD.search(last_typed_message(transcript_path)))
+
+
+def _level(prompt: str, cfg: dict):
+    try:
+        sys.path.insert(0, str(RELAY_DIR))
+        import level  # lazy: the hook works without it
+        return level.read(prompt, None, cfg)
+    except Exception:
+        return None
+
+
+def _haiku_mod():
+    if str(RELAY_DIR) not in sys.path:
+        sys.path.insert(0, str(RELAY_DIR))
+    import haiku_helpers
+    return haiku_helpers
+
+
+def _haiku_first(ti: dict, label: str, model_from: str, cfg: dict):
+    """The one-week Haiku-first test (haiku_helpers.py, config haiku_helpers.enabled): a helper that would go to
+    Sonnet and has a clear brief with its own check goes to Haiku, and the main chat is told to have Sonnet check it.
+    None when it is off, not eligible, or anything fails (then the helper goes to Sonnet as before)."""
+    if KEEP.search(str(ti.get("description") or "")) or KEEP.search(str(ti.get("prompt") or "")[:600]):
+        return None                         # judging, grading, review: never Haiku (rule 137)
+    try:
+        res = _haiku_mod().start_haiku(ti, label, model_from, cfg)
+    except Exception:
+        return None
+    if not res:
+        return None
+    new, text = res
+    out = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": new, "additionalContext": text},
+           "systemMessage": "Relay: this helper runs on Haiku (one-week test); a Sonnet helper checks it before use."}
+    return out, {"type": label, "from": model_from, "to": "haiku", "reason": "haiku_first_test"}
+
+
+def _haiku_tag(ti: dict, label: str, cfg: dict):
+    """A "RELAY CHECK <id>:" or "SONNET REDO <id>:" helper of that test always runs on Sonnet (rule 137: Haiku never
+    decides what is good or bad). None when the test is off or the brief has no tag."""
+    try:
+        hh = _haiku_mod()
+        if not hh.settings(cfg).get("enabled"):
+            return None
+        tag = hh.tag_of(str(ti.get("prompt") or ""))
+        if not tag:
+            return None
+        was = str(ti.get("model") or "inherit")
+        new = hh.force_sonnet(ti, label)
+        if tag[0] == "redo":
+            hh.maybe_stop(cfg)
+    except Exception:
+        return None
+    rec = {"type": label, "from": was, "to": "sonnet", "reason": "haiku_test_" + tag[0]}
+    if was.lower() == "sonnet":
+        return None, rec
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": new}}, rec
+
+
+def decide(event: dict, cfg: dict) -> tuple[dict | None, dict | None]:
+    """(hook output or None, log record or None)."""
+    if event.get("tool_name") != "Agent":
+        return None, None
+    ti = event.get("tool_input")
+    if not isinstance(ti, dict):
+        return None, None
+    stype = str(ti.get("subagent_type") or "")
+    if pinned(stype, event):
+        return None, None
+    tagged = _haiku_tag(ti, stype or "general-purpose", cfg)
+    if tagged is not None:
+        return tagged
+    model = str(ti.get("model") or "").strip()
+    low = model.lower()
+    if low and low != "inherit" and "opus" not in low:
+        return None, None  # sonnet, haiku or anything else he or Claude chose
+    if owner_named_model(event.get("transcript_path")):
+        return None, {"type": stype or "general-purpose", "from": model or "inherit", "to": model or "inherit",
+                      "reason": "owner_named_model"}
+    label = stype or "general-purpose"
+    if not low or low == "inherit":
+        haiku = _haiku_first(ti, label, model or "inherit", cfg)
+        if haiku:
+            return haiku
+        new = dict(ti)
+        new["model"] = "sonnet"
+        out = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": new}}
+        return out, {"type": label, "from": model or "inherit", "to": "sonnet", "reason": "no_model"}
+    prompt = str(ti.get("prompt") or "")
+    if OPUS_NEEDED.match(prompt):
+        return None, {"type": label, "from": model, "to": model, "reason": "opus_needed"}
+    if KEEP.search(str(ti.get("description") or "")) or KEEP.search(prompt[:600]):
+        return None, {"type": label, "from": model, "to": model, "reason": "kind_keeps_opus"}
+    lv = _level(prompt, cfg)
+    if not (isinstance(lv, dict) and lv.get("specified") is True and lv.get("risky") is False
+            and isinstance(lv.get("level"), int) and lv["level"] <= 2):
+        return None, {"type": label, "from": model, "to": model, "reason": "level_keeps_opus"}
+    haiku = _haiku_first(ti, label, model, cfg)
+    if haiku:
+        return haiku
+    new = dict(ti)
+    new["model"] = "sonnet"
+    out = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": new, "additionalContext": NOTE},
+           "systemMessage": NOTE}
+    return out, {"type": label, "from": model, "to": "sonnet", "reason": "specified_low_level"}
+
+
+def log(rec: dict) -> None:
+    try:
+        d = Path(os.environ.get("RELAY_DATA_DIR") or (RELAY_DIR / "data"))
+        d.mkdir(parents=True, exist_ok=True)
+        row = {"t": time.strftime("%Y-%m-%dT%H:%M:%S"), **rec}
+        with (d / "helper_model.jsonl").open("a", encoding="utf-8") as f:
+            f.write(json.dumps(row) + "\n")
+    except Exception:
+        pass
+
+
+def main() -> None:
+    try:
+        event = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace") or "{}")  # not the console's code page: the prompt goes back
+        cfg = _config()
+        if not enabled(cfg):
+            return
+        import pause
+        if pause.is_paused():
+            return
+        out, rec = decide(event, cfg)
+        if rec:
+            log(rec)
+        if out:
+            print(json.dumps(out))
+    except Exception:
+        pass
+
+
+if __name__ == "__main__":
+    main()

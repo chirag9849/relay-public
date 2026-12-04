@@ -1,0 +1,1233 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Relay</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232f6feb'/%3E%3Cpath d='M9 22V10h7a4 4 0 0 1 0 8h-7m7 0l5 4' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<style>
+:root {
+  --bg: #f6f6f8;
+  --surface: #ffffff;
+  --surface-2: #f0f1f4;
+  --text: #1c1c21;
+  --muted: #62636d;
+  --border: #dedfe5;
+  --accent: #2f6feb;
+  --accent-hover: #1f5bd0;
+  --accent-text: #ffffff;
+  --user-bg: #e6eefc;
+  --code-bg: #f0f1f4;
+  --good: #1d7f46;
+  --warn: #9a5c00;
+  --bad: #c0262d;
+  --error-bg: #fdeced;
+  --error-border: #f3b9bc;
+  --local: #1d7f46;
+  --cloud: #2f6feb;
+  --claude: #b4532a;
+  --focus: #2f6feb;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+  --radius: 12px;
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "Cascadia Code", "Cascadia Mono", Consolas, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #131316;
+    --surface: #1c1c20;
+    --surface-2: #25252b;
+    --text: #ececf0;
+    --muted: #a3a4ae;
+    --border: #33343b;
+    --accent: #5b8dff;
+    --accent-hover: #7aa3ff;
+    --accent-text: #0d1426;
+    --user-bg: #22304d;
+    --code-bg: #26262c;
+    --good: #4cc47e;
+    --warn: #e2a33f;
+    --bad: #ff7076;
+    --error-bg: #3a1d20;
+    --error-border: #6b2e33;
+    --local: #4cc47e;
+    --cloud: #6e9bff;
+    --claude: #e58a5f;
+    --focus: #7aa3ff;
+    --shadow: none;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 15px/1.55 var(--font);
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+}
+button, select, textarea, input { font: inherit; color: inherit; }
+a { color: var(--accent); }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+
+/* header */
+.top {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 10px 16px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.top h1 { margin: 0; font-size: 19px; letter-spacing: 0.2px; }
+.chips { display: flex; gap: 6px; flex-wrap: wrap; flex: 1; min-width: 0; }
+.chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 3px 10px; border-radius: 999px;
+  border: 1px solid var(--border); background: var(--surface-2);
+  font-size: 13px; cursor: pointer; white-space: nowrap;
+}
+.chip:hover { border-color: var(--muted); }
+.chip .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+.chip.good .dot { background: var(--good); }
+.chip.warn .dot { background: var(--warn); }
+.chip.bad .dot { background: var(--bad); }
+.chip.neutral .dot { background: var(--claude); }
+.chip-label { font-weight: 600; }
+.chip-value { color: var(--muted); }
+.btn {
+  border: 1px solid var(--border); background: var(--surface); border-radius: 8px;
+  padding: 6px 12px; cursor: pointer; line-height: 1.3;
+}
+.btn:hover:not(:disabled) { border-color: var(--muted); }
+.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
+.btn.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+.btn.small { padding: 3px 10px; font-size: 13px; }
+.btn.danger { color: var(--bad); }
+.status-note {
+  margin: 0; padding: 8px 16px; font-size: 14px;
+  background: var(--error-bg); border-bottom: 1px solid var(--error-border);
+}
+
+/* conversation */
+#log { flex: 1; overflow-y: auto; padding: 16px; scroll-behavior: auto; }
+.inner { max-width: 860px; margin: 0 auto; }
+.welcome { color: var(--muted); max-width: 620px; margin: 8vh auto 0; }
+.welcome h2 { color: var(--text); font-size: 20px; margin: 0 0 8px; }
+.welcome ul { padding-left: 20px; }
+.welcome code { font-family: var(--mono); background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
+.msg { margin: 0 0 18px; display: flex; flex-direction: column; }
+.msg.user { align-items: flex-end; }
+.msg.user .bubble {
+  background: var(--user-bg); border-radius: var(--radius) var(--radius) 4px var(--radius);
+  padding: 9px 13px; max-width: 85%; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.msg.assistant .bubble {
+  background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow);
+  border-radius: 4px var(--radius) var(--radius) var(--radius);
+  padding: 10px 14px; overflow-wrap: anywhere; min-width: 0;
+}
+.meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); margin-bottom: 4px; }
+.badge {
+  display: inline-block; padding: 1px 8px; border-radius: 999px; font-weight: 600; font-size: 12px;
+  border: 1px solid currentColor; color: var(--muted);
+}
+.badge.tier-local { color: var(--local); }
+.badge.tier-cloud { color: var(--cloud); }
+.badge.tier-claude { color: var(--claude); }
+.meta .model { font-family: var(--mono); font-size: 12px; color: var(--text); }
+.meta .reason::before { content: "\00B7"; margin-right: 6px; }
+.notes { list-style: none; margin: 0 0 4px; padding: 0; font-size: 12.5px; color: var(--warn); }
+.notes li.info { color: var(--muted); }
+.notes li::before { content: "\21AA"; margin-right: 6px; }
+.pending { color: var(--muted); margin: 0; }
+.pending::after { content: ""; display: inline-block; width: 1.2em; text-align: left; animation: dots 1.4s steps(4, end) infinite; }
+@keyframes dots { 0% { content: ""; } 25% { content: "."; } 50% { content: ".."; } 75% { content: "..."; } }
+.bubble.streaming .md > :last-child::after { content: "\258D"; color: var(--muted); margin-left: 2px; animation: blink 1s steps(2, start) infinite; }
+@keyframes blink { to { visibility: hidden; } }
+@media (prefers-reduced-motion: reduce) {
+  .pending::after, .bubble.streaming .md > :last-child::after { animation: none; }
+}
+.msg-error {
+  margin-top: 6px; padding: 8px 12px; border-radius: 8px; font-size: 14px;
+  background: var(--error-bg); border: 1px solid var(--error-border); overflow-wrap: anywhere;
+}
+.actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+
+/* markdown */
+.md > :first-child { margin-top: 0; }
+.md > :last-child { margin-bottom: 0; }
+.md p { margin: 0 0 10px; }
+.md h3, .md h4, .md h5 { margin: 14px 0 6px; line-height: 1.3; }
+.md h3 { font-size: 18px; }
+.md h4 { font-size: 16px; }
+.md h5 { font-size: 15px; }
+.md ul, .md ol { margin: 0 0 10px; padding-left: 22px; }
+.md li { margin: 2px 0; }
+.md hr { border: 0; border-top: 1px solid var(--border); margin: 12px 0; }
+.md code { font-family: var(--mono); font-size: 0.92em; background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
+.md a { overflow-wrap: anywhere; }
+.code { margin: 0 0 10px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--code-bg); }
+.code-head { display: flex; justify-content: space-between; align-items: center; padding: 3px 6px 3px 12px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--border); }
+.code pre { margin: 0; padding: 10px 12px; overflow-x: auto; }
+.code pre code { background: none; padding: 0; font-size: 13px; white-space: pre; }
+
+/* hand-off card */
+.handoff {
+  margin-top: 8px; padding: 12px 14px; border-radius: var(--radius);
+  border: 1px solid var(--claude); background: var(--surface);
+}
+.handoff h3 { margin: 0 0 4px; font-size: 16px; color: var(--claude); }
+.handoff p { margin: 0 0 8px; color: var(--muted); font-size: 14px; }
+.handoff pre {
+  margin: 0 0 10px; max-height: 280px; overflow: auto; padding: 10px 12px;
+  background: var(--code-bg); border-radius: 8px; border: 1px solid var(--border);
+  font: 13px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.handoff .row { display: flex; gap: 8px; flex-wrap: wrap; }
+a.btn { text-decoration: none; display: inline-block; color: var(--text); }
+a.btn.primary { color: var(--accent-text); }
+
+/* composer */
+.composer {
+  border-top: 1px solid var(--border); background: var(--surface);
+  padding: 10px 16px calc(10px + env(safe-area-inset-bottom, 0px));
+}
+.composer .inner { display: flex; flex-direction: column; gap: 8px; }
+#input {
+  width: 100%; resize: none; min-height: 46px; max-height: 40vh; overflow-y: hidden;
+  padding: 11px 13px; border-radius: var(--radius);
+  border: 1px solid var(--border); background: var(--bg);
+}
+#input:focus-visible { outline: 2px solid var(--focus); outline-offset: 0; }
+.controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 14px; }
+.controls label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.controls select { padding: 5px 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); }
+.controls input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--accent); margin: 0; }
+.controls .spacer { flex: 1; }
+.hint { color: var(--muted); font-size: 12.5px; }
+
+/* setup dialog */
+dialog {
+  border: 1px solid var(--border); border-radius: var(--radius); padding: 0;
+  background: var(--surface); color: var(--text); width: min(640px, calc(100vw - 32px)); max-height: 85vh;
+}
+dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
+.dlg-head { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--surface); }
+.dlg-head h2 { margin: 0; font-size: 17px; }
+.dlg-body { padding: 6px 16px 16px; }
+.dlg-body h3 { font-size: 15px; margin: 14px 0 6px; }
+.dlg-body p { margin: 4px 0 8px; }
+.provider { border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; margin: 0 0 8px; }
+.provider .state { font-size: 13px; color: var(--muted); }
+.provider .state.good { color: var(--good); }
+.provider .state.warn { color: var(--warn); }
+.cmd { display: block; font-family: var(--mono); font-size: 13px; background: var(--code-bg); padding: 6px 10px; border-radius: 6px; margin: 4px 0; overflow-x: auto; white-space: pre; }
+
+@media (max-width: 560px) {
+  body { font-size: 15px; }
+  .top { padding: 8px 12px; gap: 8px; }
+  .chips { order: 3; flex-basis: 100%; }
+  #newChat { margin-left: auto; }
+  #log { padding: 12px; }
+  .composer { padding-left: 12px; padding-right: 12px; }
+  .msg.user .bubble { max-width: 92%; }
+  .hint { display: none; }
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>Relay</h1>
+  <div class="chips" role="group" aria-label="Model status">
+    <button type="button" class="chip" id="chipLocal" aria-label="Local model status, open setup help">
+      <span class="dot" aria-hidden="true"></span><span class="chip-label">Local</span><span class="chip-value" id="chipLocalValue">checking</span>
+    </button>
+    <button type="button" class="chip" id="chipCloud" aria-label="Free cloud status, open setup help">
+      <span class="dot" aria-hidden="true"></span><span class="chip-label">Cloud</span><span class="chip-value" id="chipCloudValue">checking</span>
+    </button>
+    <button type="button" class="chip neutral" id="chipClaude" aria-label="Claude hand-off, open setup help" title="Relay never calls Claude by itself. Hard tasks get a ready-to-paste prompt for Claude.">
+      <span class="dot" aria-hidden="true"></span><span class="chip-label">Claude</span><span class="chip-value" id="chipClaudeValue">hand-off</span>
+    </button>
+  </div>
+  <button type="button" class="btn small" id="newChat" aria-label="Start a new chat">New chat</button>
+</header>
+<p class="status-note" id="statusNote" role="status" hidden></p>
+
+<main id="log" aria-label="Conversation">
+  <div class="inner" id="thread">
+    <section class="welcome" id="empty">
+      <h2>Ask anything</h2>
+      <p>Relay sends each question to the cheapest model that can handle it well:</p>
+      <ul>
+        <li><strong>Local</strong>: the model on this PC. Free, private, works offline.</li>
+        <li><strong>Cloud</strong>: free cloud tiers (Gemini, OpenRouter, Groq) when the task needs more.</li>
+        <li><strong>Claude</strong>: never called automatically. Relay prepares a prompt you can paste into Claude.</li>
+      </ul>
+      <p>Pick a tier below, or start a message with <code>/local</code>, <code>/cloud</code> or <code>/claude</code>. Turn on <strong>Private</strong> to keep everything on this PC.</p>
+    </section>
+  </div>
+</main>
+
+<form class="composer" id="composer" autocomplete="off">
+  <div class="inner">
+    <label for="input" class="sr-only">Message</label>
+    <textarea id="input" rows="1" placeholder="Message Relay (Enter sends, Shift+Enter adds a line)" spellcheck="true"></textarea>
+    <div class="controls">
+      <label for="tier">Route
+        <select id="tier" aria-label="Which tier answers">
+          <option value="auto">Auto</option>
+          <option value="local">Local</option>
+          <option value="cloud">Cloud</option>
+          <option value="claude">Claude</option>
+        </select>
+      </label>
+      <label title="Private: nothing leaves this PC. Forces the local model and never uses the cloud or a Claude hand-off.">
+        <input type="checkbox" id="private"> Private
+      </label>
+      <label title="Think: the local model reasons before it answers. Slower, but better for tricky questions. Only affects the local model.">
+        <input type="checkbox" id="think"> Think
+      </label>
+      <span class="spacer"></span>
+      <span class="hint" id="hint">Shift+Enter for a new line</span>
+      <button type="button" class="btn danger" id="stop" hidden aria-label="Stop the answer">Stop</button>
+      <button type="submit" class="btn primary" id="send" aria-label="Send message">Send</button>
+    </div>
+  </div>
+</form>
+
+<dialog id="setup" aria-labelledby="setupTitle">
+  <div class="dlg-head">
+    <h2 id="setupTitle">Relay setup</h2>
+    <div>
+      <button type="button" class="btn small" id="setupRefresh" aria-label="Check status again">Refresh</button>
+      <button type="button" class="btn small" id="setupClose" aria-label="Close setup help">Close</button>
+    </div>
+  </div>
+  <div class="dlg-body" id="setupBody"></div>
+</dialog>
+
+<script>
+"use strict";
+
+/* ---------------------------------------------------------------- safe Markdown
+   Everything is HTML-escaped first; only fixed tags are added afterwards. */
+const RelayMarkdown = (function () {
+  function escapeHtml(s) {
+    return String(s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function makeSlots() {
+    const slots = [];
+    return {
+      put(html) { return "\u0001" + (slots.push(html) - 1) + "\u0002"; },
+      resolve(s) {
+        for (let i = 0; i < 4 && s.indexOf("\u0001") >= 0; i++) {
+          s = s.replace(/\u0001(\d+)\u0002/g, function (m, n) { return slots[Number(n)] || ""; });
+        }
+        return s;
+      }
+    };
+  }
+
+  function emphasis(s) {
+    return s
+      .replace(/\*\*(?=\S)([^*]*?\S)\*\*/g, "<strong>$1</strong>")
+      .replace(/(^|[^*\w])\*(?=[^\s*])([^*\n]*?[^\s*])\*(?!\*)/g, "$1<em>$2</em>")
+      .replace(/(^|[^*\w])\*([^\s*])\*(?!\*)/g, "$1<em>$2</em>");
+  }
+
+  // s is already escaped
+  function inline(s) {
+    const slots = makeSlots();
+    s = s.replace(/`([^`\n]+)`/g, function (m, code) { return slots.put("<code>" + code + "</code>"); });
+    s = s.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s()]+)\)/g, function (m, label, url) {
+      return slots.put('<a href="' + url + '" target="_blank" rel="noopener noreferrer">' +
+        slots.resolve(emphasis(label)) + "</a>");
+    });
+    return slots.resolve(emphasis(s));
+  }
+
+  function codeBlock(lang, code) {
+    return '<div class="code"><div class="code-head"><span>' + (lang || "code") +
+      '</span><button type="button" class="btn small copy-code" aria-label="Copy code">Copy</button></div>' +
+      "<pre><code>" + code + "</code></pre></div>";
+  }
+
+  function renderMarkdown(src) {
+    const text = String(src == null ? "" : src)
+      .replace(/\r\n?/g, "\n")
+      .replace(/[\u0000-\u0002]/g, "");
+    const lines = escapeHtml(text).split("\n");
+    const out = [];
+    let para = [];
+    let list = null;
+
+    function flushPara() {
+      if (para.length) {
+        out.push("<p>" + para.map(inline).join("<br>") + "</p>");
+        para = [];
+      }
+    }
+    function flushList() {
+      if (!list) return;
+      const open = list.type === "ol" && list.start !== 1 ? '<ol start="' + list.start + '">' : "<" + list.type + ">";
+      out.push(open + list.items.map(function (it) { return "<li>" + inline(it) + "</li>"; }).join("") +
+        "</" + list.type + ">");
+      list = null;
+    }
+
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      const fence = line.match(/^\s*```\s*([\w#+.\-]*)/);
+      if (fence) {
+        flushPara(); flushList();
+        const code = [];
+        i++;
+        while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) { code.push(lines[i]); i++; }
+        i++;
+        out.push(codeBlock(fence[1].slice(0, 30), code.join("\n")));
+        continue;
+      }
+      const heading = line.match(/^(#{1,3})\s+(.*)$/);
+      if (heading) {
+        flushPara(); flushList();
+        const level = heading[1].length + 2;
+        out.push("<h" + level + ">" + inline(heading[2].replace(/\s+#+\s*$/, "")) + "</h" + level + ">");
+        i++;
+        continue;
+      }
+      if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) {
+        flushPara(); flushList();
+        out.push("<hr>");
+        i++;
+        continue;
+      }
+      const ul = line.match(/^\s*[-*+]\s+(.*)$/);
+      const ol = ul ? null : line.match(/^\s*(\d{1,9})[.)]\s+(.*)$/);
+      if (ul || ol) {
+        flushPara();
+        const type = ul ? "ul" : "ol";
+        if (!list || list.type !== type) {
+          flushList();
+          list = { type: type, items: [], start: ol ? parseInt(ol[1], 10) : 1 };
+        }
+        list.items.push(ul ? ul[1] : ol[2]);
+        i++;
+        continue;
+      }
+      if (/^\s*$/.test(line)) {
+        flushPara(); flushList();
+        i++;
+        continue;
+      }
+      if (list && /^\s{2,}\S/.test(line)) {
+        list.items[list.items.length - 1] += " " + line.trim();
+        i++;
+        continue;
+      }
+      flushList();
+      para.push(line);
+      i++;
+    }
+    flushPara(); flushList();
+    return out.join("");
+  }
+
+  return { escapeHtml: escapeHtml, renderMarkdown: renderMarkdown };
+})();
+
+if (typeof module === "object" && module && module.exports) {
+  module.exports = RelayMarkdown;
+}
+
+/* ---------------------------------------------------------------- the app */
+if (typeof document !== "undefined") (function app() {
+  const $ = function (id) { return document.getElementById(id); };
+  const STORE_KEY = "relay.chat.v1";
+  const SETTINGS_KEY = "relay.settings.v1";
+  const MAX_SEND = 30;
+  const MAX_KEEP = 300;
+  const MAX_BODY = 2 * 1024 * 1024 - 8192;
+  const TIERS = ["local", "cloud", "claude"];
+  const NEXT_TIER = { local: "cloud", cloud: "claude", claude: null };
+  const TIER_LABEL = { local: "Local", cloud: "Cloud", claude: "Claude" };
+  const PREFIX_RE = /^\s*\/(local|cloud|claude)\b[ \t]*/i;
+  const DEFAULT_CLAUDE_URL = "https://claude.ai/new";
+
+  const els = {
+    log: $("log"), thread: $("thread"), empty: $("empty"), input: $("input"), form: $("composer"),
+    send: $("send"), stop: $("stop"), tier: $("tier"), priv: $("private"), think: $("think"),
+    newChat: $("newChat"), setup: $("setup"), setupBody: $("setupBody"), setupClose: $("setupClose"),
+    setupRefresh: $("setupRefresh"), chipLocal: $("chipLocal"), chipCloud: $("chipCloud"),
+    chipClaude: $("chipClaude"), localValue: $("chipLocalValue"), cloudValue: $("chipCloudValue"),
+    claudeValue: $("chipClaudeValue"), statusNote: $("statusNote")
+  };
+
+  let messages = [];
+  let active = null;          // { controller, id } while an answer streams
+  const views = new Map();    // message id -> DOM parts
+  let lastStatus = null;
+  let statusError = null;
+  let statusBusy = false;
+  let saveTimer = null;
+  const dirty = new Set();
+  let frame = 0;
+
+  /* ---------- storage (never throws) */
+  function storeGet(key) {
+    try { return window.localStorage.getItem(key); } catch (e) { return null; }
+  }
+  function storeSet(key, value) {
+    try { window.localStorage.setItem(key, value); return true; } catch (e) { return false; }
+  }
+
+  function str(v) { return typeof v === "string" ? v : ""; }
+  function strList(v) { return Array.isArray(v) ? v.filter(function (x) { return typeof x === "string"; }) : []; }
+  function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
+
+  function normalize(m) {
+    if (!m || typeof m !== "object") return null;
+    if (m.role === "user") {
+      if (typeof m.content !== "string") return null;
+      return { id: str(m.id) || uid(), role: "user", content: m.content };
+    }
+    if (m.role !== "assistant") return null;
+    const a = {
+      id: str(m.id) || uid(), role: "assistant", replyTo: str(m.replyTo), content: str(m.content),
+      tier: TIERS.indexOf(m.tier) >= 0 ? m.tier : null, provider: str(m.provider), model: str(m.model),
+      reason: str(m.reason), info: strList(m.info), errors: strList(m.errors),
+      fallbacks: Array.isArray(m.fallbacks) ? m.fallbacks.filter(function (f) { return f && typeof f === "object"; })
+        .map(function (f) { return { from: str(f.from), error: str(f.error), to: str(f.to) }; }) : [],
+      handoff: m.handoff && typeof m.handoff === "object" ? { prompt: str(m.handoff.prompt), url: safeUrl(m.handoff.url) } : null,
+      status: ["done", "error", "stopped"].indexOf(m.status) >= 0 ? m.status : "stopped",
+      requestedTier: str(m.requestedTier) || "auto",
+      escalatedFrom: TIERS.indexOf(m.escalatedFrom) >= 0 ? m.escalatedFrom : null,
+      seconds: typeof m.seconds === "number" ? m.seconds : null
+    };
+    if (m.status === "streaming") a.info.push("Interrupted: the page was closed or reloaded while this answer was arriving.");
+    return a;
+  }
+
+  function load() {
+    const raw = storeGet(STORE_KEY);
+    if (!raw) return;
+    try {
+      const data = JSON.parse(raw);
+      if (data && Array.isArray(data.messages)) {
+        messages = data.messages.map(normalize).filter(Boolean);
+      }
+    } catch (e) { messages = []; }
+  }
+
+  function save() {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+    const keep = messages.slice(-MAX_KEEP);
+    if (!storeSet(STORE_KEY, JSON.stringify({ v: 1, messages: keep }))) {
+      storeSet(STORE_KEY, JSON.stringify({ v: 1, messages: keep.slice(-40) }));
+    }
+  }
+  function saveSoon() {
+    if (!saveTimer) saveTimer = setTimeout(save, 1000);
+  }
+
+  function loadSettings() {
+    try {
+      const s = JSON.parse(storeGet(SETTINGS_KEY) || "{}") || {};
+      if (["auto", "local", "cloud", "claude"].indexOf(s.tier) >= 0) els.tier.value = s.tier;
+      els.priv.checked = s.private === true;
+      els.think.checked = s.think === true;
+    } catch (e) { /* defaults */ }
+  }
+  function saveSettings() {
+    storeSet(SETTINGS_KEY, JSON.stringify({ tier: els.tier.value, private: els.priv.checked, think: els.think.checked }));
+  }
+
+  /* ---------- small DOM helpers (text only, never HTML) */
+  function el(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  }
+  function button(label, aria, cls) {
+    const b = el("button", "btn small" + (cls ? " " + cls : ""), label);
+    b.type = "button";
+    if (aria) b.setAttribute("aria-label", aria);
+    return b;
+  }
+  function safeUrl(u) {
+    try {
+      const x = new URL(String(u));
+      if (x.protocol === "https:" || x.protocol === "http:") return x.href;
+    } catch (e) { /* fall through */ }
+    return DEFAULT_CLAUDE_URL;
+  }
+  function httpLink(u) {
+    try {
+      const x = new URL(String(u));
+      return x.protocol === "https:" || x.protocol === "http:" ? x.href : null;
+    } catch (e) { return null; }
+  }
+
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (e) { /* try the fallback */ }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.top = "-1000px";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      return ok;
+    } catch (e) { return false; }
+  }
+  async function copyWithFeedback(btn, text) {
+    const label = btn.textContent;
+    const ok = await copyText(text);
+    btn.textContent = ok ? "Copied" : "Copy failed: select the text and press Ctrl+C";
+    setTimeout(function () { btn.textContent = label; }, ok ? 1500 : 4000);
+  }
+
+  /* ---------- rendering */
+  function nearBottom() {
+    const l = els.log;
+    return l.scrollHeight - l.scrollTop - l.clientHeight < 140;
+  }
+  function scrollToEnd() { els.log.scrollTop = els.log.scrollHeight; }
+
+  function render() {
+    els.thread.querySelectorAll("article.msg").forEach(function (n) { n.remove(); });
+    views.clear();
+    for (const m of messages) els.thread.appendChild(buildView(m));
+    els.empty.hidden = messages.length > 0;
+    scrollToEnd();
+  }
+
+  function buildView(m) {
+    const root = el("article", "msg " + m.role);
+    root.dataset.id = m.id;
+    if (m.role === "user") {
+      root.setAttribute("aria-label", "You");
+      root.appendChild(el("div", "bubble", m.content));
+      views.set(m.id, { root: root });
+      return root;
+    }
+    root.setAttribute("aria-label", "Relay answer");
+    const v = {
+      root: root, meta: el("div", "meta"), notes: el("ul", "notes"), bubble: el("div", "bubble"),
+      md: el("div", "md"), hand: el("div"), errs: el("div"), actions: el("div", "actions"),
+      handKey: null, errKey: ""
+    };
+    v.bubble.setAttribute("aria-live", "polite");
+    v.bubble.appendChild(v.md);
+    root.append(v.meta, v.notes, v.bubble, v.hand, v.errs, v.actions);
+    views.set(m.id, v);
+    updateView(m);
+    return root;
+  }
+
+  function summarize(err) {
+    const s = String(err || "");
+    if (/quota|HTTP 429|HTTP 402|rate.?limit/i.test(s)) return "out of free quota";
+    if (/key rejected|HTTP 401|HTTP 403/i.test(s)) return "key rejected";
+    if (/not found|not available|HTTP 404/i.test(s)) return "model not available";
+    if (/cannot reach|timed out|timeout/i.test(s)) return "could not be reached";
+    if (/empty answer/i.test(s)) return "gave an empty answer";
+    return "failed (" + s.slice(0, 80) + ")";
+  }
+
+  function pendingText(m) {
+    if (!m.tier) return "Choosing the best model";
+    if (m.tier === "local") {
+      return "Waiting for the local model" + (m.model ? " (" + m.model + ")" : "") +
+        ". After a break it can take a minute to load";
+    }
+    if (m.tier === "cloud") return "Waiting for " + (m.provider ? m.provider + "/" + m.model : "a free cloud model");
+    return "Preparing the hand-off";
+  }
+
+  function updateView(m) {
+    const v = views.get(m.id);
+    if (!v || m.role !== "assistant") return;
+    const streaming = m.status === "streaming";
+
+    v.meta.replaceChildren();
+    v.meta.appendChild(el("span", "badge" + (m.tier ? " tier-" + m.tier : ""), m.tier ? TIER_LABEL[m.tier] : (streaming ? "Routing" : "Not answered")));
+    if (m.provider || m.model) v.meta.appendChild(el("span", "model", [m.provider, m.model].filter(Boolean).join("/")));
+    if (m.reason) v.meta.appendChild(el("span", "reason", m.reason));
+    if (m.escalatedFrom) v.meta.appendChild(el("span", "reason", "escalated from " + TIER_LABEL[m.escalatedFrom]));
+    if (!streaming && typeof m.seconds === "number") v.meta.appendChild(el("span", "reason", m.seconds.toFixed(1) + " s"));
+
+    v.notes.replaceChildren();
+    const current = m.provider && m.model ? m.provider + "/" + m.model : "";
+    m.fallbacks.forEach(function (f, i) {
+      let text = (f.from || "a model") + " " + summarize(f.error);
+      if (f.to) text += ", " + (i === m.fallbacks.length - 1 && f.to === current ? "used " : "tried ") + f.to;
+      const li = el("li", "", text);
+      if (f.error) li.title = f.error;
+      v.notes.appendChild(li);
+    });
+    m.info.forEach(function (t) { v.notes.appendChild(el("li", "info", t)); });
+    v.notes.hidden = !v.notes.childElementCount;
+
+    v.bubble.setAttribute("aria-busy", streaming ? "true" : "false");
+    v.bubble.classList.toggle("streaming", streaming && !!m.content);
+    if (m.content) {
+      v.md.innerHTML = RelayMarkdown.renderMarkdown(m.content);
+      v.bubble.hidden = false;
+    } else if (streaming) {
+      v.md.replaceChildren(el("p", "pending", pendingText(m)));
+      v.bubble.hidden = false;
+    } else {
+      v.md.replaceChildren();
+      v.bubble.hidden = true;
+    }
+
+    const hk = m.handoff ? m.handoff.prompt + "\u0000" + m.handoff.url : null;
+    if (hk !== v.handKey) {
+      v.hand.replaceChildren();
+      if (m.handoff) v.hand.appendChild(buildHandoff(m.handoff));
+      v.handKey = hk;
+    }
+
+    const ek = m.errors.join("\u0000");
+    if (ek !== v.errKey) {
+      v.errs.replaceChildren();
+      m.errors.forEach(function (e) {
+        const d = el("div", "msg-error", e);
+        d.setAttribute("role", "alert");
+        v.errs.appendChild(d);
+      });
+      v.errKey = ek;
+    }
+    renderActions(m, v);
+  }
+
+  function buildHandoff(h) {
+    const card = el("section", "handoff");
+    card.setAttribute("aria-label", "Hand-off to Claude");
+    card.appendChild(el("h3", "", "This needs Claude"));
+    card.appendChild(el("p", "", "Relay never calls Claude by itself. Copy this prompt, open Claude and paste it there."));
+    const pre = el("pre", "", h.prompt || "(the prompt is empty)");
+    pre.tabIndex = 0;
+    pre.setAttribute("aria-label", "Prompt for Claude");
+    card.appendChild(pre);
+    const row = el("div", "row");
+    const copy = el("button", "btn primary", "Copy for Claude");
+    copy.type = "button";
+    copy.addEventListener("click", function () { copyWithFeedback(copy, h.prompt); });
+    const open = el("a", "btn", "Open Claude");
+    open.href = safeUrl(h.url);
+    open.target = "_blank";
+    open.rel = "noopener noreferrer";
+    row.append(copy, open);
+    card.appendChild(row);
+    return card;
+  }
+
+  function renderActions(m, v) {
+    v.actions.replaceChildren();
+    if (m.status === "streaming") { v.actions.hidden = true; return; }
+    if (m.content) {
+      const c = button("Copy", "Copy this answer");
+      c.addEventListener("click", function () { copyWithFeedback(c, m.content); });
+      v.actions.appendChild(c);
+    }
+    const next = m.tier ? NEXT_TIER[m.tier] : null;
+    if ((m.tier === "local" || m.tier === "cloud") && next) {
+      const b = button("Escalate to " + TIER_LABEL[next], "Ask " + TIER_LABEL[next] + " the same question");
+      if (active) {
+        b.disabled = true;
+        b.title = "Wait for the current answer to finish";
+      } else if (els.priv.checked) {
+        b.disabled = true;
+        b.title = "Turn off Private to escalate: Private keeps everything on this PC";
+      } else {
+        b.title = "Send this conversation, up to this question, to " + TIER_LABEL[next];
+      }
+      b.addEventListener("click", function () { escalate(m.id); });
+      v.actions.appendChild(b);
+    } else if (!m.tier && m.replyTo) {
+      const r = button("Retry", "Send this question again");
+      r.disabled = !!active;
+      r.addEventListener("click", function () { startAnswer(m.replyTo, m.requestedTier || "auto", {}); });
+      v.actions.appendChild(r);
+    }
+    v.actions.hidden = !v.actions.childElementCount;
+  }
+
+  function refreshAllActions() {
+    for (const m of messages) {
+      const v = views.get(m.id);
+      if (m.role === "assistant" && v) renderActions(m, v);
+    }
+  }
+
+  function scheduleUpdate(m) {
+    dirty.add(m);
+    if (frame) return;
+    frame = requestAnimationFrame(function () {
+      frame = 0;
+      const stick = nearBottom();
+      dirty.forEach(updateView);
+      dirty.clear();
+      if (stick) scrollToEnd();
+    });
+  }
+
+  /* ---------- conversation */
+  function stripPrefix(text) { return text.replace(PREFIX_RE, ""); }
+
+  function latestReply(userId) {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (m.role === "assistant" && m.replyTo === userId && m.status !== "streaming" && m.content.trim()) return m;
+    }
+    return null;
+  }
+
+  // Each question with its newest answer, up to and including the given question.
+  function buildHistory(uptoUserId) {
+    const out = [];
+    for (const m of messages) {
+      if (m.role !== "user") continue;
+      out.push({ role: "user", content: stripPrefix(m.content) });
+      if (m.id === uptoUserId) break;
+      const r = latestReply(m.id);
+      if (r) out.push({ role: "assistant", content: r.content });
+    }
+    let sent = out.slice(-MAX_SEND);
+    while (sent.length && sent[0].role !== "user") sent = sent.slice(1);
+    return { messages: sent, trimmed: sent.length < out.length };
+  }
+
+  function setBusy(busy) {
+    els.stop.hidden = !busy;
+    els.send.disabled = busy;
+    els.send.setAttribute("aria-disabled", busy ? "true" : "false");
+    refreshAllActions();
+  }
+
+  function handleEvent(a, ev) {
+    if (!ev || typeof ev !== "object") return;
+    switch (ev.type) {
+      case "route":
+        if (TIERS.indexOf(ev.tier) >= 0) a.tier = ev.tier;
+        a.reason = str(ev.reason);
+        break;
+      case "model":
+        if (TIERS.indexOf(ev.tier) >= 0) a.tier = ev.tier;
+        a.provider = str(ev.provider);
+        a.model = str(ev.model);
+        if (a.fallbacks.length && !a.fallbacks[a.fallbacks.length - 1].to) {
+          a.fallbacks[a.fallbacks.length - 1].to = a.provider + "/" + a.model;
+        }
+        break;
+      case "text":
+        a.content += str(ev.text);
+        break;
+      case "fallback":
+        a.fallbacks.push({ from: str(ev.from), error: str(ev.error), to: "" });
+        break;
+      case "handoff":
+        a.handoff = { prompt: str(ev.prompt), url: safeUrl(ev.url) };
+        break;
+      case "error":
+        a.errors.push(str(ev.message) || "Relay reported an unknown error.");
+        break;
+      case "status":
+        a.reason = (a.reason ? a.reason + ". " : "") + str(ev.message);
+        break;
+      case "done":
+        if (TIERS.indexOf(ev.tier) >= 0) a.tier = ev.tier;
+        break;
+      default:
+        break;
+    }
+  }
+
+  async function streamChat(json, signal, onEvent) {
+    const res = await fetch("/api/chat", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: json, signal: signal, cache: "no-store"
+    });
+    if (!res.ok) {
+      let msg = "HTTP " + res.status;
+      try {
+        const j = await res.json();
+        if (j && typeof j.error === "string") msg = j.error;
+      } catch (e) { /* keep the status text */ }
+      const err = new Error(msg);
+      err.httpStatus = res.status;
+      throw err;
+    }
+    function handleBlock(block) {
+      const data = block.split("\n")
+        .filter(function (l) { return l.indexOf("data:") === 0; })
+        .map(function (l) { return l.slice(5).replace(/^ /, ""); })
+        .join("\n");
+      if (!data) return;
+      let ev;
+      try { ev = JSON.parse(data); } catch (e) { return; }
+      onEvent(ev);
+    }
+    if (!res.body || !res.body.getReader) {
+      (await res.text()).split(/\n\n/).forEach(handleBlock);
+      return;
+    }
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      buf += dec.decode(chunk.value, { stream: true }).replace(/\r\n?/g, "\n");
+      let k;
+      while ((k = buf.indexOf("\n\n")) >= 0) {
+        handleBlock(buf.slice(0, k));
+        buf = buf.slice(k + 2);
+      }
+    }
+    buf += dec.decode();
+    if (buf.trim()) handleBlock(buf);
+  }
+
+  async function startAnswer(userId, tier, opts) {
+    if (active) return;
+    const hist = buildHistory(userId);
+    const a = {
+      id: uid(), role: "assistant", replyTo: userId, content: "", tier: null, provider: "", model: "",
+      reason: "", info: [], errors: [], fallbacks: [], handoff: null, status: "streaming",
+      requestedTier: tier, escalatedFrom: (opts && opts.escalatedFrom) || null, seconds: null
+    };
+    const started = Date.now();
+    messages.push(a);
+    els.thread.appendChild(buildView(a));
+    els.empty.hidden = true;
+    scrollToEnd();
+    if (hist.trimmed) a.info.push("Long chat: only the last " + MAX_SEND + " messages were sent.");
+
+    const body = JSON.stringify({ messages: hist.messages, tier: tier, private: els.priv.checked,
+      think: els.think.checked ? true : null });
+    const size = new Blob([body]).size;
+    if (size > MAX_BODY) {
+      a.errors.push("This conversation is too large to send (over 2 MB). Start a new chat or shorten the message.");
+      finish(a, started, false);
+      return;
+    }
+
+    const controller = new AbortController();
+    active = { controller: controller, id: a.id };
+    setBusy(true);
+    let sawDone = false;
+    try {
+      await streamChat(body, controller.signal, function (ev) {
+        handleEvent(a, ev);
+        if (ev && ev.type === "done") sawDone = true;
+        scheduleUpdate(a);
+        saveSoon();
+      });
+      if (!sawDone && !controller.signal.aborted) {
+        a.errors.push("The answer stopped early because the connection to Relay was lost.");
+      }
+    } catch (e) {
+      if (controller.signal.aborted) {
+        /* stopped by the user */
+      } else if (e && e.httpStatus) {
+        a.errors.push("Relay refused the request (" + e.httpStatus + "): " + e.message);
+      } else {
+        a.errors.push("Could not reach Relay. Is the server still running? Start it again with Start-Relay. (" +
+          ((e && e.message) || String(e)) + ")");
+      }
+    }
+    finish(a, started, controller.signal.aborted);
+  }
+
+  function finish(a, started, stopped) {
+    a.seconds = (Date.now() - started) / 1000;
+    if (stopped) {
+      a.status = "stopped";
+      a.info.push(a.content ? "Stopped by you." : "Stopped by you before any text arrived.");
+    } else {
+      if (!a.content && !a.handoff && !a.errors.length) {
+        a.errors.push("No answer came back. Try again, or escalate to the next tier.");
+      }
+      a.status = a.errors.length && !a.content && !a.handoff ? "error" : "done";
+    }
+    if (active && active.id === a.id) active = null;
+    const focusWasLost = document.activeElement === els.stop || document.activeElement === document.body;
+    setBusy(!!active);
+    const stick = nearBottom();
+    updateView(a);
+    if (stick) scrollToEnd();
+    save();
+    refreshStatus();
+    if (focusWasLost) els.input.focus();
+  }
+
+  function escalate(id) {
+    const m = messages.find(function (x) { return x.id === id; });
+    if (!m || active || els.priv.checked) return;
+    const next = NEXT_TIER[m.tier];
+    if (!next || !messages.some(function (x) { return x.id === m.replyTo; })) return;
+    startAnswer(m.replyTo, next, { escalatedFrom: m.tier });
+  }
+
+  function onSubmit(e) {
+    if (e) e.preventDefault();
+    if (active) return;
+    const text = els.input.value;
+    if (!stripPrefix(text).trim()) return;
+    const hit = text.match(PREFIX_RE);
+    const tier = hit ? hit[1].toLowerCase() : els.tier.value;
+    const u = { id: uid(), role: "user", content: text };
+    messages.push(u);
+    els.thread.appendChild(buildView(u));
+    els.input.value = "";
+    autosize();
+    save();
+    startAnswer(u.id, tier, {});
+  }
+
+  function newChat() {
+    if (messages.length && !window.confirm("Start a new chat? The current conversation will be cleared.")) return;
+    if (active) active.controller.abort();
+    active = null;
+    messages = [];
+    save();
+    render();
+    setBusy(false);
+    els.input.focus();
+  }
+
+  function autosize() {
+    const max = Math.round(window.innerHeight * 0.4);
+    els.input.style.height = "auto";
+    els.input.style.height = Math.min(els.input.scrollHeight + 2, max) + "px";
+    els.input.style.overflowY = els.input.scrollHeight + 2 > max ? "auto" : "hidden";
+  }
+
+  /* ---------- status chips and setup help */
+  function setChip(chip, valueEl, level, text, title) {
+    chip.classList.remove("good", "warn", "bad", "neutral");
+    if (level) chip.classList.add(level);
+    valueEl.textContent = text;
+    chip.title = title || "";
+  }
+
+  function renderChips() {
+    const s = lastStatus;
+    if (statusError || !s) {
+      const t = statusError ? "Relay server not reachable" : "checking";
+      setChip(els.chipLocal, els.localValue, statusError ? "bad" : "", statusError ? "unknown" : "checking", t);
+      setChip(els.chipCloud, els.cloudValue, statusError ? "bad" : "", statusError ? "unknown" : "checking", t);
+      els.statusNote.hidden = !statusError;
+      els.statusNote.textContent = statusError ? "Cannot reach the Relay server. Is it still running? Start it again with Start-Relay." : "";
+      return;
+    }
+    const local = s.local || {};
+    const model = str(local.model) || "the local model";
+    let localOk = false;
+    if (!local.running) {
+      setChip(els.chipLocal, els.localValue, "bad", "not running", "Ollama is not running. Start it with Start-Relay, or open Ollama from the Start menu.");
+    } else if (!local.model_installed) {
+      setChip(els.chipLocal, els.localValue, "warn", "model not downloaded", model + " is not downloaded yet. Open setup help for the command.");
+    } else {
+      localOk = true;
+      setChip(els.chipLocal, els.localValue, "good", "ready", model + " on this PC");
+    }
+    const providers = Array.isArray(s.cloud) ? s.cloud : [];
+    const keyed = providers.filter(function (p) { return p && p.has_key && p.enabled !== false; });
+    const ready = Number(s.cloud_ready) || 0;
+    if (ready > 0) {
+      setChip(els.chipCloud, els.cloudValue, "good", ready + (ready === 1 ? " option" : " options") + " ready",
+        "Free cloud models with quota left today: " + ready);
+    } else if (!keyed.length) {
+      setChip(els.chipCloud, els.cloudValue, "warn", "add a free key", "No free cloud key is set. Click for setup help.");
+    } else {
+      setChip(els.chipCloud, els.cloudValue, "warn", "out of free quota today", "Every free cloud option is used up or blocked for now.");
+    }
+    if (!localOk && ready === 0) {
+      els.statusNote.hidden = false;
+      els.statusNote.textContent = "No model is ready to answer: " +
+        (local.running ? model + " is not downloaded" : "Ollama is not running") +
+        " and no free cloud option is ready. Click a status chip above for help.";
+    } else {
+      els.statusNote.hidden = true;
+      els.statusNote.textContent = "";
+    }
+  }
+
+  async function refreshStatus() {
+    if (statusBusy) return;
+    statusBusy = true;
+    try {
+      const opts = { cache: "no-store" };
+      if (window.AbortSignal && AbortSignal.timeout) opts.signal = AbortSignal.timeout(20000);
+      const res = await fetch("/api/status", opts);
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      lastStatus = await res.json();
+      statusError = null;
+    } catch (e) {
+      statusError = (e && e.message) || String(e);
+    } finally {
+      statusBusy = false;
+    }
+    renderChips();
+    if (els.setup.open) renderSetup();
+  }
+
+  function cmd(text) { return el("code", "cmd", text); }
+
+  function renderSetup() {
+    const b = els.setupBody;
+    b.replaceChildren();
+    const s = lastStatus;
+    if (!s) {
+      b.appendChild(el("p", "", statusError ? "Cannot reach the Relay server (" + statusError + "). Start it again with Start-Relay." : "Checking status..."));
+      return;
+    }
+    const local = s.local || {};
+    const model = str(local.model) || "qwen3.8:27b";
+    b.appendChild(el("h3", "", "Local model"));
+    if (!local.running) {
+      b.appendChild(el("p", "", "Ollama is not running. Double-click Start-Relay.bat, or open Ollama from the Start menu, then click Refresh."));
+    } else if (!local.model_installed) {
+      b.appendChild(el("p", "", model + " is not downloaded yet. Open PowerShell and run:"));
+      b.appendChild(cmd("ollama pull " + model));
+    } else {
+      b.appendChild(el("p", "", model + " is ready on this PC."));
+    }
+
+    b.appendChild(el("h3", "", "Free cloud keys"));
+    b.appendChild(el("p", "", "Each key is free. Relay reads keys from your Windows user environment, never from a file. After you set one, click Refresh."));
+    const providers = Array.isArray(s.cloud) ? s.cloud : [];
+    providers.forEach(function (p) {
+      if (!p || typeof p !== "object") return;
+      const box = el("div", "provider");
+      box.appendChild(el("strong", "", str(p.label) || str(p.name)));
+      let state, level = "";
+      if (p.enabled === false) state = "turned off in config.json";
+      else if (!p.has_key) { state = "no key yet"; level = "warn"; }
+      else if (p.blocked) { state = "key set, paused: " + p.blocked; level = "warn"; }
+      else {
+        state = "key set";
+        level = "good";
+        if (p.daily_limit) state += ", used " + (p.used_today || 0) + " of " + p.daily_limit + " today";
+        else if (p.used_today) state += ", used " + p.used_today + " today";
+      }
+      box.appendChild(el("div", "state " + level, state));
+      if (!p.has_key && p.enabled !== false) {
+        const steps = el("p", "");
+        const link = httpLink(p.signup);
+        steps.appendChild(document.createTextNode("1. Get a free key"));
+        if (link) {
+          steps.appendChild(document.createTextNode(" at "));
+          const a = el("a", "", link);
+          a.href = link; a.target = "_blank"; a.rel = "noopener noreferrer";
+          steps.appendChild(a);
+        }
+        steps.appendChild(document.createTextNode(". 2. In PowerShell run this, with your key in place of the words:"));
+        box.appendChild(steps);
+        box.appendChild(cmd("setx " + (str(p.key_env) || "KEY_NAME") + " \"paste-your-key-here\""));
+      }
+      b.appendChild(box);
+    });
+    if (!providers.length) b.appendChild(el("p", "", "No cloud providers are listed in config.json."));
+
+    b.appendChild(el("h3", "", "Claude"));
+    b.appendChild(el("p", "", "Relay never calls Claude by itself, so it costs nothing. When a task needs Claude, the answer becomes a ready-to-paste prompt with an Open Claude button."));
+
+    const today = Array.isArray(s.today) ? s.today : [];
+    if (today.length) {
+      b.appendChild(el("h3", "", "Today"));
+      const ul = el("ul", "");
+      today.forEach(function (r) {
+        if (!r || typeof r !== "object") return;
+        ul.appendChild(el("li", "", str(r.tier) + ": " + str(r.provider) + "/" + str(r.model) + ", " +
+          (r.ok || 0) + " ok of " + (r.calls || 0) + " calls"));
+      });
+      b.appendChild(ul);
+    }
+  }
+
+  function openSetup() {
+    renderSetup();
+    const d = els.setup;
+    if (typeof d.showModal === "function") {
+      if (!d.open) d.showModal();
+    } else {
+      d.setAttribute("open", "");
+    }
+    refreshStatus();
+  }
+  function closeSetup() {
+    const d = els.setup;
+    if (typeof d.close === "function") d.close(); else d.removeAttribute("open");
+  }
+
+  /* ---------- wiring */
+  els.form.addEventListener("submit", onSubmit);
+  els.input.addEventListener("keydown", function (e) {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+      e.preventDefault();
+      onSubmit(null);
+    }
+  });
+  els.input.addEventListener("input", autosize);
+  els.stop.addEventListener("click", function () { if (active) active.controller.abort(); });
+  els.newChat.addEventListener("click", newChat);
+  els.tier.addEventListener("change", saveSettings);
+  els.think.addEventListener("change", saveSettings);
+  els.priv.addEventListener("change", function () { saveSettings(); refreshAllActions(); });
+  [els.chipLocal, els.chipCloud, els.chipClaude].forEach(function (c) { c.addEventListener("click", openSetup); });
+  els.setupClose.addEventListener("click", closeSetup);
+  els.setupRefresh.addEventListener("click", refreshStatus);
+  els.thread.addEventListener("click", function (e) {
+    const t = e.target;
+    if (!(t instanceof Element)) return;
+    const btn = t.closest(".copy-code");
+    if (!btn) return;
+    const box = btn.closest(".code");
+    const code = box && box.querySelector("code");
+    if (code) copyWithFeedback(btn, code.textContent);
+  });
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState === "visible") refreshStatus();
+  });
+
+  load();
+  loadSettings();
+  render();
+  autosize();
+  refreshStatus();
+  setInterval(refreshStatus, 30000);
+  els.input.focus();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,31 @@
+"""Test package setup: every test run gets its own empty data folder, so no test can read or
+write the owner's real learning, memory or hook state (relay/data)."""
+import atexit
+import os
+import shutil
+import tempfile
+
+_DATA = tempfile.mkdtemp(prefix="relay-test-data-")
+os.environ["RELAY_DATA_DIR"] = _DATA
+os.environ["RELAY_APP_SESSIONS"] = os.path.join(_DATA, "no-app-sessions")   # never the desktop app's real chat list
+# No test may hold a real key: a failed assertion prints the value it got (29 Nov: a Gemini key was printed).
+for _name in [n for n in os.environ if n.upper().endswith("_API_KEY")]:
+    del os.environ[_name]
+os.environ["RELAY_NO_KEYCHAIN"] = "1"           # no test reads a real macOS Keychain
+os.environ["RELAY_NO_USER_ENV"] = "1"           # no test reads a real key from the Windows user environment
+os.environ["RELAY_NO_POPUP"] = "1"              # ext_version.popup never shows a real message box
+os.environ.setdefault("RELAY_NO_LEARNING", "1")
+os.environ.setdefault("RELAY_NO_SHARED", "1")        # learning_switch.refresh never reaches the real service
+os.environ.setdefault("RELAY_NO_SAVINGS_RUN", "1")   # sync_savings never replays the real transcripts
+atexit.register(shutil.rmtree, _DATA, True)
+
+
+# ---- tests that need the owner's git-ignored relay/eval folder (his weights and real-prompt shots): they skip, never error
+import unittest as _unittest
+from pathlib import Path as _Path
+
+_RELAY = _Path(__file__).resolve().parent.parent
+EVAL_REASON = "needs relay/eval (owner's data, not in the repo)"
+HAS_EVAL = ((_RELAY / "eval" / "router_v5_weights.json").exists() or (_RELAY / "router_v5_weights.json").exists())
+needs_eval = _unittest.skipUnless(HAS_EVAL, EVAL_REASON)
+needs_eval_files = _unittest.skipUnless((_RELAY / "eval" / "build_smart_prompt.py").exists(), EVAL_REASON)

@@ -1,0 +1,415 @@
+<#
+  The Relay window: is Relay working, is there an update, is the setup complete. Opened by the Relay icon on the Desktop
+  (Start-RelayApp.vbs). It decides nothing itself: the update is updater.py, the pause is pause.py, the list is
+  Check-Relay.ps1. Every check runs in a hidden process, so the window never freezes. Opening it never tests the
+  Anthropic key; "Check again" does. Without activation_policy.json there is no version card. The key row's Change
+  button opens Check-Relay.ps1 -Only key: the new key is tested, then saved, and Relay uses it at once.
+  -Shot <png> is for tests: no window; it waits for the checks, presses -Press (button names), writes the picture and
+  <png>.json, and ends.
+#>
+param(
+    [string]$Root = '',
+    [string]$Shot = '',
+    [string]$Press = ''
+)
+
+$ErrorActionPreference = 'Stop'
+if (-not $Root) { $Root = Split-Path $PSScriptRoot -Parent }
+$Root = [IO.Path]::GetFullPath($Root).TrimEnd('\')
+$Data = Join-Path $Root 'data'
+$HasUpdates = Test-Path -LiteralPath (Join-Path $Root 'activation_policy.json')
+$Checker = Join-Path $Root 'Check-Relay.ps1'
+if (-not (Test-Path -LiteralPath $Checker)) { $Checker = Join-Path (Split-Path $Root -Parent) 'relay-pack\src\Check-Relay.ps1' }
+
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+Add-Type -Namespace RelayApp -Name Win -MemberDefinition @'
+[DllImport("shell32.dll", CharSet = CharSet.Unicode)] public static extern int SetCurrentProcessExplicitAppUserModelID(string id);
+[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int n);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
+[DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int v, int size);
+'@
+
+# one window: a second click on the icon brings the first to the front
+if (-not $Shot) {
+    $first = $false
+    $script:mutex = New-Object System.Threading.Mutex($true, 'Local\RelayAppWindow', [ref]$first)
+    if (-not $first) {
+        $h = [RelayApp.Win]::FindWindow([NullString]::Value, 'Relay')
+        if ($h -ne [IntPtr]::Zero) { [void][RelayApp.Win]::ShowWindow($h, 9); [void][RelayApp.Win]::SetForegroundWindow($h) }
+        exit 0
+    }
+    [void][RelayApp.Win]::SetCurrentProcessExplicitAppUserModelID('Relay.App')
+}
+
+[xml]$xaml = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Relay" Width="440" Height="690" MinWidth="380" MinHeight="420" WindowStartupLocation="CenterScreen"
+        Background="#06080e" FontFamily="Segoe UI" FontSize="14" Foreground="#f4f6fc" UseLayoutRounding="True">
+  <Window.Resources>
+    <Style TargetType="Button">
+      <Setter Property="Background" Value="#101726"/><Setter Property="Foreground" Value="#f4f6fc"/>
+      <Setter Property="BorderBrush" Value="#3a4868"/><Setter Property="Padding" Value="14,6"/>
+      <Setter Property="Cursor" Value="Hand"/><Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+        <Border x:Name="b" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"
+                CornerRadius="8" Padding="{TemplateBinding Padding}"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Opacity" Value="0.85"/></Trigger>
+          <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#f4f6fc"/></Trigger>
+          <Trigger Property="IsEnabled" Value="False"><Setter TargetName="b" Property="Opacity" Value="0.45"/></Trigger>
+        </ControlTemplate.Triggers>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style x:Key="Blue" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Background" Value="#1e6cff"/><Setter Property="BorderBrush" Value="#1e6cff"/>
+    </Style>
+    <Style x:Key="Card" TargetType="Border">
+      <Setter Property="Background" Value="#101726"/><Setter Property="BorderBrush" Value="#283450"/><Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="CornerRadius" Value="12"/><Setter Property="Padding" Value="16,14"/><Setter Property="Margin" Value="0,0,0,12"/>
+    </Style>
+  </Window.Resources>
+  <ScrollViewer VerticalScrollBarVisibility="Auto" Background="#06080e">
+    <StackPanel x:Name="Body" Margin="20">
+      <Border Style="{StaticResource Card}">
+        <DockPanel>
+          <Button x:Name="Power" DockPanel.Dock="Right" Content="Pause" Margin="12,0,0,0" Visibility="Collapsed"/>
+          <Ellipse x:Name="Dot" Width="12" Height="12" Fill="#96a0b6" Margin="0,0,12,0" VerticalAlignment="Center"/>
+          <StackPanel VerticalAlignment="Center">
+            <TextBlock x:Name="Status" Text="Checking Relay..." FontSize="17" FontWeight="SemiBold" TextWrapping="Wrap"/>
+            <TextBlock x:Name="StatusNote" Foreground="#96a0b6" FontSize="13" TextWrapping="Wrap" Visibility="Collapsed"/>
+          </StackPanel>
+        </DockPanel>
+      </Border>
+      <Border x:Name="VersionCard" Style="{StaticResource Card}">
+        <StackPanel>
+          <DockPanel>
+            <Button x:Name="Update" DockPanel.Dock="Right" Content="Update" Style="{StaticResource Blue}" Margin="12,0,0,0" Visibility="Collapsed"/>
+            <StackPanel VerticalAlignment="Center">
+              <TextBlock x:Name="Version" Text="Looking for updates..." FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap"/>
+              <TextBlock x:Name="VersionNote" Foreground="#96a0b6" FontSize="13" TextWrapping="Wrap" Visibility="Collapsed"/>
+            </StackPanel>
+          </DockPanel>
+          <TextBox x:Name="Lines" Visibility="Collapsed" Margin="0,12,0,0" MaxHeight="190" IsReadOnly="True" TextWrapping="Wrap" Background="#06080e"
+                   Foreground="#c8d0e4" BorderBrush="#283450" Padding="8" FontFamily="Consolas" FontSize="12" VerticalScrollBarVisibility="Auto"/>
+        </StackPanel>
+      </Border>
+      <DockPanel Margin="2,6,0,8">
+        <Button x:Name="Again" DockPanel.Dock="Right" Content="Check again" IsEnabled="False"/>
+        <TextBlock Text="Setup" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center"/>
+      </DockPanel>
+      <TextBlock x:Name="SetupNote" Foreground="#96a0b6" FontSize="13" TextWrapping="Wrap" Margin="2,0,0,8"/>
+      <StackPanel x:Name="Rows"/>
+    </StackPanel>
+  </ScrollViewer>
+</Window>
+'@
+$win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
+$ui = @{}
+foreach ($n in 'Body', 'Dot', 'Status', 'StatusNote', 'Power', 'VersionCard', 'Version', 'VersionNote', 'Update', 'Lines', 'Again', 'SetupNote', 'Rows') { $ui[$n] = $win.FindName($n) }
+$ico = Join-Path $PSScriptRoot 'relay.ico'
+if (Test-Path -LiteralPath $ico) {
+    try { $win.Icon = [Windows.Media.Imaging.BitmapFrame]::Create([Uri]$ico, 'None', 'OnLoad') } catch { }   # OnLoad: an update can replace the file
+}
+$win.Add_SourceInitialized({
+    $dark = 1
+    try { [void][RelayApp.Win]::DwmSetWindowAttribute((New-Object Windows.Interop.WindowInteropHelper $win).Handle, 20, [ref]$dark, 4) } catch { }
+})
+if (-not $HasUpdates) { $ui.VersionCard.Visibility = 'Collapsed' }
+
+$brush = New-Object Windows.Media.BrushConverter
+function Get-Brush([string]$hex) { return $brush.ConvertFromString($hex) }
+$Green = '#3ad07a'; $Warn = '#ff7050'; $Dim = '#96a0b6'
+
+# ---- hidden processes: each writes to a file, the timer reads it
+$Temp = Join-Path ([IO.Path]::GetTempPath()) ('relay-app-' + [guid]::NewGuid().ToString('N'))
+[void](New-Item -ItemType Directory -Path $Temp)
+$script:jobs = @{}
+function Get-Python {
+    $f = Join-Path $Root 'pythonw.path'
+    if (Test-Path -LiteralPath $f) { return (([string](Get-Content -LiteralPath $f -TotalCount 1)).Trim() -replace 'pythonw\.exe$', 'python.exe') }
+    return (Get-Command python -CommandType Application | Select-Object -First 1).Source
+}
+function ConvertTo-Args([string[]]$List) { return (($List | ForEach-Object { if ($_ -match '[\s]') { '"' + $_ + '"' } else { $_ } }) -join ' ') }
+function Start-Job2([string]$Name, [string]$Exe, [string[]]$List, [scriptblock]$Done) {
+    $out = Join-Path $Temp "$Name.out"; $in = Join-Path $Temp "$Name.in"
+    [IO.File]::WriteAllText($in, '')
+    $p = Start-Process -FilePath $Exe -ArgumentList (ConvertTo-Args $List) -WindowStyle Hidden -PassThru -WorkingDirectory $env:WINDIR -RedirectStandardInput $in -RedirectStandardOutput $out -RedirectStandardError (Join-Path $Temp "$Name.err")
+    [void]$p.Handle   # without this the exit code is empty
+    $script:jobs[$Name] = @{ P = $p; Out = $out; Done = $Done }
+}
+function Start-PowerShellFile([string]$Name, [string[]]$List, [scriptblock]$Done) {
+    Start-Job2 $Name 'powershell.exe' (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File') + $List) $Done
+}
+function Read-Shared([string]$Path) {
+    try {
+        $fs = New-Object IO.FileStream($Path, 'Open', 'Read', 'ReadWrite, Delete')
+        try { return (New-Object IO.StreamReader($fs, [Text.Encoding]::Default)).ReadToEnd() } finally { $fs.Dispose() }
+    } catch { return '' }
+}
+
+# ---- what is known so far
+$script:checks = $null      # the list from Check-Relay.ps1
+$script:state = ''          # activation: ok, off, not_activated, cancelled, lapsed
+$script:newer = ''
+$script:updating = $false
+
+function Test-Paused {
+    try {
+        $j = Get-Content -Raw -LiteralPath (Join-Path $Data 'pause.json') | ConvertFrom-Json
+        if ($j.paused -ne $true) { return $false }
+        return ($null -eq $j.until) -or ([double]$j.until -gt [DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
+    } catch { return $false }
+}
+function Get-Row([string]$Id) { return @($script:checks | Where-Object { $_.id -eq $Id })[0] }
+function Show-Text($Block, [string]$Text) { $Block.Text = $Text; $Block.Visibility = $(if ($Text) { 'Visible' } else { 'Collapsed' }) }
+function Set-Power([string]$Text) { $ui.Power.Content = $Text; $ui.Power.Visibility = $(if ($Text) { 'Visible' } else { 'Collapsed' }) }
+
+function Show-Status {
+    $script:action = ''
+    $server = Get-Row 'server'
+    $todo = @($script:checks | Where-Object { $_ -and $_.status -eq 'NOT YET' -and $_.id -in 'python', 'files', 'key', 'hooks' })
+    $set = {
+        param($Text, $Note, $Color, $Button, $Action)
+        $ui.Status.Text = $Text; Show-Text $ui.StatusNote $Note; $ui.Dot.Fill = Get-Brush $Color; Set-Power $Button; $script:action = $Action
+    }
+    if ($script:updating) { & $set 'Relay is updating' 'Leave this window open.' $Dim '' '' }
+    elseif (Test-Paused) { & $set 'Relay is paused' 'It does nothing until you start it.' $Dim 'Start' 'toggle' }
+    elseif ($script:state -eq 'not_activated') { & $set 'Not activated on this PC' 'Type the 6-digit PIN you were given.' $Warn 'Activate' 'activate' }
+    elseif ($script:state -eq 'cancelled') { & $set 'Your access was switched off' 'Ask the person who invited you for a new PIN.' $Warn 'Activate' 'activate' }
+    elseif ($script:state -eq 'lapsed') { & $set 'Relay is off' 'It could not confirm your access for 3 days. Connect to the internet and press Check again.' $Warn '' '' }
+    elseif (-not $script:checks) { & $set 'Checking Relay...' '' $Dim '' '' }
+    elseif ($server.status -ne 'OK') { & $set 'Relay is not running' '' $Warn 'Start' 'start' }
+    elseif ($todo.Count) { & $set 'Relay needs attention' 'See the list below.' $Warn 'Pause' 'toggle' }
+    else { & $set 'Relay is working' $(if ($HasUpdates -and $script:state -eq 'ok') { 'Activated on this PC' } else { '' }) $Green 'Pause' 'toggle' }
+    if ($ui.Power.Content -eq 'Pause') { $ui.Power.ToolTip = 'Relay does nothing until you press Start' } else { $ui.Power.ToolTip = $null }
+}
+
+function Add-Row($Id, [string]$Label, [string]$Word, [string]$Color, [string]$Note, [string]$Button) {
+    $b = New-Object Windows.Controls.Border
+    $b.BorderBrush = Get-Brush '#1c2640'; $b.BorderThickness = '0,1,0,0'; $b.Padding = '2,9'
+    $d = New-Object Windows.Controls.DockPanel
+    if ($Button) {
+        $btn = New-Object Windows.Controls.Button
+        $btn.Content = $Button; $btn.Tag = $Id; $btn.Padding = '12,3'; $btn.Margin = '10,0,0,0'
+        [Windows.Automation.AutomationProperties]::SetName($btn, "$Button $Label")
+        $btn.Add_Click({ param($s) Invoke-Fix ([string]$s.Tag) })
+        [Windows.Controls.DockPanel]::SetDock($btn, 'Right'); [void]$d.Children.Add($btn)
+    }
+    if ($Word -and (-not $Button -or $Button -eq 'Change')) {   # the key row shows its word and a Change button side by side
+        $w = New-Object Windows.Controls.TextBlock
+        $w.Text = $Word; $w.Foreground = Get-Brush $Color; $w.Margin = '10,0,0,0'; $w.VerticalAlignment = 'Top'
+        [Windows.Controls.DockPanel]::SetDock($w, 'Right'); [void]$d.Children.Add($w)
+    }
+    $s = New-Object Windows.Controls.StackPanel
+    $t = New-Object Windows.Controls.TextBlock
+    $t.Text = $Label; $t.TextWrapping = 'Wrap'; [void]$s.Children.Add($t)
+    if ($Note) {
+        $x = New-Object Windows.Controls.TextBlock
+        $x.Text = $Note; $x.Foreground = Get-Brush $Dim; $x.FontSize = 12.5; $x.TextWrapping = 'Wrap'; [void]$s.Children.Add($x)
+    }
+    [void]$d.Children.Add($s); $b.Child = $d; [void]$ui.Rows.Children.Add($b)
+}
+
+$names = @{ python = 'Python'; tools = 'Tools'; files = 'Relay''s files'; key = 'Anthropic key'; activation = 'Activation'; server = 'Relay server'
+    hooks = 'Claude Code'; plugins = 'Plugins'; extension = 'Browser extension'; profile = 'Profile text in Claude' }
+$good = @{ key = 'Tested'; activation = 'Activated'; server = 'Running'; hooks = 'Connected'; extension = 'Added'; profile = 'Saved'; tools = 'Installed'; plugins = 'Installed'; python = 'Installed'; files = 'Complete' }
+function Test-DeskHelper {
+    try { $m = [Threading.Mutex]::OpenExisting('Local\RelayDeskHelper'); $m.Dispose(); return $true } catch { return $false }
+}
+function Show-Rows {
+    $ui.Rows.Children.Clear()
+    if (-not $script:checks) { return }
+    foreach ($c in $script:checks) {
+        if (-not $HasUpdates -and $c.id -in 'activation', 'profile') { continue }
+        $label = $names[[string]$c.id]; if (-not $label) { $label = [string]$c.label }
+        if ($c.status -eq 'OK') { Add-Row $c.id $label $good[[string]$c.id] $Green '' $(if ($c.id -eq 'key') { 'Change' } else { '' }); continue }
+        $note = ([string]$c.note); if ($note) { $note = $note.Substring(0, 1).ToUpper() + $note.Substring(1) }
+        $button = ''
+        if ($c.status -eq 'NOT YET') {
+            if ($c.id -in 'key', 'extension', 'profile' -or ($c.id -eq 'activation' -and $script:state -ne 'lapsed')) { $button = 'Fix' }
+            elseif ($c.id -eq 'server') { $button = 'Start' }
+            elseif ($c.fix) { $note = $note.TrimEnd('.') + '. ' + $c.fix }
+        }
+        if ($c.id -eq 'key' -and $c.status -eq 'NOT TESTED') { $note = 'Saved. Press Check again to test it.'; $button = 'Change' }
+        Add-Row $c.id $label $(if ($c.status -eq 'NOT TESTED') { 'Not tested' } else { 'Not yet' }) $(if ($c.status -eq 'NOT TESTED') { $Dim } else { $Warn }) $note $button
+    }
+    if (Test-DeskHelper) { Add-Row 'desk' 'Desktop app' 'Running' $Green '' '' }
+    else { Add-Row 'desk' 'Desktop app' '' $Warn 'The part that shows picks in the Claude app is not running.' 'Start' }
+}
+function Show-All { Show-Status; Show-Rows }
+
+# ---- what the buttons do
+function Start-Checks([bool]$TestKey) {
+    if ($script:jobs.ContainsKey('checks')) { return }
+    $ui.Again.IsEnabled = $false
+    $ui.SetupNote.Text = $(if ($TestKey) { 'Checking, with one tiny call to Anthropic to test the key...' } else { 'Checking...' })
+    $file = Join-Path $Temp 'checks.json'
+    Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+    $list = @($Checker, '-Target', $Root, '-Json', $file); if ($TestKey) { $list += '-TestKey' }
+    Start-PowerShellFile 'checks' $list {
+        try {
+            $script:checks = @((Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $Temp 'checks.json') | ConvertFrom-Json).checks)
+            $left = @($script:checks | Where-Object { $_.status -eq 'NOT YET' -and ($HasUpdates -or $_.id -notin 'activation', 'profile') }).Count
+            $ui.SetupNote.Text = $(if ($left) { "$left to finish." } else { 'Everything is installed.' })
+        } catch { $ui.SetupNote.Text = 'The checks did not finish. Press Check again.' }
+        $ui.Again.IsEnabled = $true
+        Show-All
+        # Windows runs the Startup shortcuts last, often minutes after sign-in: a window opened before then starts
+        # the server itself (a second copy refuses its port), then looks again every 10 s for 2 minutes.
+        if ($script:action -eq 'start') {
+            if (-not $script:autoStarted) { $script:autoStarted = $true; Start-Parts }
+            elseif (-not $Shot -and $script:polls -lt 12) { $script:polls++; $script:later = [DateTime]::Now.AddSeconds(10) }
+        }
+    }
+}
+function Start-Version {
+    if (-not $HasUpdates -or $script:jobs.ContainsKey('version')) { return }
+    Start-Job2 'version' (Get-Python) @('-I', (Join-Path $Root 'updater.py'), '--status', '--data', $Data) {
+        param($Text)
+        try {
+            $v = $Text.Trim() | ConvertFrom-Json
+            $script:state = [string]$v.state; $script:newer = [string]$v.newer
+            $have = $(if ($v.version) { [string]$v.version } else { '' })
+            if ($v.newer) { $ui.Version.Text = "Version $($v.newer) is ready"; Show-Text $ui.VersionNote $(if ($have) { "You have $have" }) }
+            else {
+                $ui.Version.Text = $(if ($have) { "Version $have" } else { 'Relay' })
+                Show-Text $ui.VersionNote $(if ($v.asked) { 'You have the newest version.' } else { 'Could not ask for updates just now.' })
+            }
+        } catch { $ui.Version.Text = 'Could not look for updates'; Show-Text $ui.VersionNote 'Press Check again.' }
+        $ui.Update.Visibility = $(if ($script:newer -and $script:state -eq 'ok') { 'Visible' } else { 'Collapsed' })
+        Show-All
+    }
+}
+function Start-Parts {
+    foreach ($f in 'Start-RelayServer.vbs', 'Start-DeskHelper.vbs') {
+        $p = Join-Path $Root $f
+        if (Test-Path -LiteralPath $p) { Start-Process -FilePath (Join-Path $env:WINDIR 'System32\wscript.exe') -ArgumentList ('"' + $p + '"') -WorkingDirectory $Root }
+    }
+    $ui.SetupNote.Text = 'Starting...'
+    $script:later = [DateTime]::Now.AddSeconds(6)
+}
+function Open-Console([string]$Exe, [string[]]$List) {
+    # a normal console the person types in; the list is read again when it closes
+    $p = Start-Process -FilePath $Exe -ArgumentList (ConvertTo-Args $List) -PassThru -WorkingDirectory $env:WINDIR
+    [void]$p.Handle
+    $script:jobs['console'] = @{ P = $p; Out = ''; Done = { Start-Checks $false; Start-Version } }
+}
+function Invoke-Fix([string]$Id) {
+    if ($Id -in 'server', 'desk') { Start-Parts; return }
+    if ($script:jobs.ContainsKey('console')) { $ui.SetupNote.Text = 'Finish the step in the other window first.'; return }
+    Open-Console 'powershell.exe' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $Checker, '-Target', $Root, '-Only', $Id)
+}
+function Invoke-Power {
+    switch ($script:action) {
+        'toggle' {
+            $ui.Power.IsEnabled = $false
+            Start-Job2 'pause' (Get-Python) @('-I', '-c', 'import sys;sys.path.insert(0,sys.argv[1]);import pause;pause.toggle(sys.argv[2])', $Root, $Data) {
+                $ui.Power.IsEnabled = $true; Show-Status
+                if (-not (Test-Paused)) { Start-Checks $false }
+            }
+        }
+        'start' { Start-Parts }
+        'activate' { Invoke-Fix 'activation' }
+    }
+}
+function Invoke-Update {
+    $script:updating = $true
+    $ui.Update.IsEnabled = $false; $ui.Again.IsEnabled = $false
+    $ui.Lines.Text = ''; $ui.Lines.Visibility = 'Visible'
+    $ui.VersionNote.Foreground = Get-Brush $Dim; $ui.VersionNote.FontWeight = 'Normal'
+    $ui.Version.Text = "Updating to version $script:newer..."; Show-Text $ui.VersionNote 'This takes one to three minutes.'
+    Show-Status
+    Start-Job2 'update' (Get-Python) @('-I', '-u', (Join-Path $Root 'updater.py'), '--data', $Data) {
+        param($Text, $Code)
+        $script:updating = $false
+        $ui.Lines.Text = (@($Text -split "`r?`n" | Where-Object { $_ -notmatch '^\s*EXTENSION:' }) -join "`r`n"); $ui.Lines.ScrollToEnd()
+        $ui.Update.IsEnabled = $true
+        if ($Code -eq 0) {
+            $ui.Update.Visibility = 'Collapsed'
+            $ui.Version.Text = "Updated to version $script:newer"; $script:newer = ''
+            # the installer's last line says whether the browser runs the new extension (ext_version.py, 4 Dec 2026);
+            # it has already shown a message box with the steps when a reload is needed
+            $ext = $(if ($Text -match 'EXTENSION:\s*([a-z_]+)') { $Matches[1] } else { '' })
+            switch ($ext) {
+                'needs_reload' {
+                    $ui.VersionNote.Foreground = Get-Brush '#ff4d4d'; $ui.VersionNote.FontWeight = 'Bold'
+                    Show-Text $ui.VersionNote ('ACTION NEEDED: your browser still runs the old Relay extension. Open brave://extensions ' +
+                        '(or chrome://extensions), press the reload arrow on Relay model picker, then reload any claude.ai tab.')
+                }
+                'reloaded' { Show-Text $ui.VersionNote 'The browser extension reloaded itself to the new version.' }
+                'browser_closed' { Show-Text $ui.VersionNote 'The browser extension starts with the new version when you open your browser.' }
+                'not_used' { Show-Text $ui.VersionNote '' }
+                default { Show-Text $ui.VersionNote 'If you use the browser extension, reload it once on your browser''s extensions page.' }
+            }
+        } else { $ui.Version.Text = 'The update did not finish'; Show-Text $ui.VersionNote 'The lines below say why. Press Update to try again.' }
+        Start-Checks $false
+    }
+}
+$ui.Again.Add_Click({ Start-Checks $true; Start-Version })
+$ui.Power.Add_Click({ Invoke-Power })
+$ui.Update.Add_Click({ Invoke-Update })
+$win.Add_Closing({ param($s, $e) if ($script:updating) { $e.Cancel = $true; $ui.VersionNote.Text = 'Please wait until the update has finished.' } })
+
+$script:later = $null
+$script:autoStarted = $false; $script:polls = 0
+$script:shownPause = Test-Paused
+function Invoke-Tick {
+    foreach ($name in @($script:jobs.Keys)) {
+        $j = $script:jobs[$name]
+        if ($name -eq 'update') {
+            $t = Read-Shared $j.Out
+            if ($t -and $t.Length -ne $ui.Lines.Text.Length) { $ui.Lines.Text = $t; $ui.Lines.ScrollToEnd() }
+        }
+        if (-not $j.P.HasExited) { continue }
+        $script:jobs.Remove($name)
+        $text = $(if ($j.Out) { Read-Shared $j.Out } else { '' })
+        & $j.Done $text $j.P.ExitCode
+    }
+    if ($script:later -and [DateTime]::Now -gt $script:later) { $script:later = $null; Start-Checks $false }
+    $now = Test-Paused
+    if ($now -ne $script:shownPause) { $script:shownPause = $now; Show-Status }   # paused or started from a chip
+}
+$timer = New-Object Windows.Threading.DispatcherTimer
+$timer.Interval = [TimeSpan]::FromMilliseconds(300)
+$timer.Add_Tick({ try { Invoke-Tick } catch { $ui.SetupNote.Text = 'Something went wrong here: ' + $_.Exception.Message } })
+
+Show-Status
+Start-Version
+Start-Checks $false
+if (-not $Shot) {
+    $timer.Start()
+    [void]$win.ShowDialog()
+    $timer.Stop()
+    Remove-Item -LiteralPath $Temp -Recurse -Force -ErrorAction SilentlyContinue
+    exit 0
+}
+
+# ---- tests: no window on the screen
+function Wait-Jobs { $end = [DateTime]::Now.AddSeconds(60); while (($script:jobs.Count -or $script:later) -and [DateTime]::Now -lt $end) { Invoke-Tick; Start-Sleep -Milliseconds 100 } }
+Wait-Jobs
+foreach ($b in @($Press -split ',' | Where-Object { $_ })) {
+    if ($b -like 'Fix:*') { Invoke-Fix $b.Substring(4) } else { $ui[$b].RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Primitives.ButtonBase]::ClickEvent))) }
+    Wait-Jobs
+}
+$body = $ui.Body
+$size = New-Object Windows.Size 424, ([double]::PositiveInfinity)
+$win.Content.Content = $null
+$page = New-Object Windows.Controls.Border
+$page.Resources = $win.Resources; $page.Background = Get-Brush '#06080e'; $page.Child = $body
+[Windows.Documents.TextElement]::SetForeground($page, (Get-Brush '#f4f6fc')); [Windows.Documents.TextElement]::SetFontFamily($page, 'Segoe UI'); [Windows.Documents.TextElement]::SetFontSize($page, 14)
+$page.Measure($size); $page.Arrange((New-Object Windows.Rect $page.DesiredSize)); $page.UpdateLayout()
+$bmp = New-Object Windows.Media.Imaging.RenderTargetBitmap ([int]$page.ActualWidth * 2), ([int]$page.ActualHeight * 2), 192, 192, ([Windows.Media.PixelFormats]::Pbgra32)
+$bmp.Render($page)
+$enc = New-Object Windows.Media.Imaging.PngBitmapEncoder
+$enc.Frames.Add([Windows.Media.Imaging.BitmapFrame]::Create($bmp))
+$fs = [IO.File]::Create($Shot); $enc.Save($fs); $fs.Dispose()
+function Get-Texts($Node) {
+    if ($Node -is [Windows.Controls.TextBlock]) { return $Node.Text }
+    if ($Node -is [Windows.Controls.Button]) { return '[' + $Node.Content + ']' }
+    foreach ($c in [Windows.LogicalTreeHelper]::GetChildren($Node)) { if ($c -is [Windows.UIElement] -and $c.Visibility -eq 'Visible') { Get-Texts $c } }
+}
+$out = @{ texts = @(Get-Texts $body); lines = $ui.Lines.Text; power = [string]$ui.Power.Content; action = $script:action }
+[IO.File]::WriteAllText($Shot + '.json', ($out | ConvertTo-Json), (New-Object Text.UTF8Encoding($false)))
+Remove-Item -LiteralPath $Temp -Recurse -Force -ErrorAction SilentlyContinue
+exit 0

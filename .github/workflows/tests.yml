@@ -1,0 +1,42 @@
+# Runs only in the public copy (relay-public): the private repository spends no Actions minutes.
+name: tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    if: endsWith(github.repository, '-public')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Relay tests (Windows-only and private-data tests skip themselves)
+        working-directory: relay
+        run: python -m unittest discover -s tests -t .
+      - name: Shared-learning Worker tests
+        run: node relay/cloud/test_worker.mjs
+
+  windows:
+    if: endsWith(github.repository, '-public')
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Relay tests
+        working-directory: relay
+        run: python -m unittest discover -s tests -t .

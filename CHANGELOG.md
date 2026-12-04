@@ -1,0 +1,67 @@
+# Changelog
+
+Versions (v0.x.y) are this repository's releases; "Relay 4.x" and "Relay 5.0" are the app's own version numbers. Entries
+that mention Update Relay, activation or Relay Kit are about copies installed from an invite; the public installers
+run without a PIN.
+
+## v0.4.0 - 2026-12-04 (Relay 5.1)
+- Change the Anthropic key from the Relay window (Change button on Windows, Change API key in the Mac Relay app): the
+  new key is tested first and used at once, no restart (`key_change.py`).
+- After an update the browser extension reloads itself; when it cannot, a message box and a bold red line in the
+  Relay window say what to do (`ext_version.py`). The first update to this version still needs one manual reload.
+- Opus effort floor setting `router_v5.opus_floor` ("high", the default, or "medium" for simple kinds of work).
+- Free model offload: use free-tier keys only. Relay calls only free models, but a key on a paid (billed) plan could
+  still be charged by that provider.
+- Offload uses free models only. The paid clouds (Amazon Ergo on Bedrock, OpenCode Go, Gemini paid tier, Z.ai, OpenAI,
+  DeepSeek) and `relay clouds` are removed; a provider or model with a price is refused before any call.
+- The newest free models without an app update: each provider's model list is read at most once a day, the newest
+  model its `catalog` rule allows is tried once with a tiny free call, then used ahead of the pinned ones
+  (`offload.catalog`, `relay offload refresh`).
+- A looser privacy rule for the offload (`offload.privacy` "loose"; the shipped default stays "strict"): personal data may go; keys, passwords,
+  codes, card, bank and ID numbers never do. `"strict"` keeps the old gate.
+- The answer check (`offload.answer_check`): an answer with a number, link, email or name that is not in the task goes
+  back to Claude.
+
+## v0.3.0 - 2026-12-03 (Relay 5.0)
+- Offload, off by default: Claude Code can hand small, self-contained jobs (convert this JSON, write a regex, sort a
+  list) to a free cloud model through the MCP tool `offload`. Each task passes a privacy gate first; Claude checks each
+  answer. Nothing is sent until you add a provider key and run `relay offload on`. See "Free model offload" in the README.
+- Paid and stronger clouds for the offload, also off by default (Amazon Ergo on Bedrock, OpenCode Go, Gemini paid tier,
+  Z.ai, OpenAI). Each is used only after you save its key and run `relay clouds use <name>`. Paid spend stops at
+  Rs 300 a month. Never used inside a Claude chat.
+- Relay for Mac: `relay-pack/mac/install.sh` installs Relay on macOS (Python 3.12 or newer, no admin rights): the server
+  starts at sign-in (a LaunchAgent), the key is kept in the login Keychain, Claude Code's hooks and MCP server are set
+  up, and a small Relay app (Open chat, Pause or Start, Check Relay) is built on your Mac. `check.sh` and `uninstall.sh`
+  come with it. Tested on GitHub's Mac test machines; not yet on a person's Mac. The installer is not signed by Apple:
+  run it from Terminal (`bash install.sh`) or right-click and choose Open.
+- A copy from an invite now stops at once with a clear message when its PIN does not work, before anything is copied
+  (as the Windows setup does). Invite copies on a Mac update with `relay update` or Update Relay in the Relay app.
+- Each public release carries two files: `RelayPack-public.zip` (Windows) and `RelayPack-mac-public.zip` (Mac).
+- The public repo now includes the installers (`relay-pack/src/` for Windows, `relay-pack/mac/`). They need no PIN.
+  The public packs carry no trained router weights; Relay uses its rules router there.
+
+## v0.2.2 - 2026-12-02 (Relay 4.25)
+- Setup and Update add a sign-in task, "Relay Server", so Relay starts as soon as you sign in to Windows instead of a
+  minute or two later. It needs no administrator rights. The Startup shortcut stays as a backup, and Uninstall removes the task.
+
+## v0.2.1 - 2026-12-02 (Relay 4.24)
+- Relay window: if it finds the Relay server not running, it now starts it once and checks again every 10 seconds for
+  2 minutes. Before, a window opened right after signing in to Windows (Windows runs the Startup shortcuts last) kept
+  showing "Relay is not running" although the server came up a minute later. Friends get it with Update Relay.
+
+## v0.2.0 - 2026-12-02 (Relay 4.23)
+- Relay Kit 4.23 published: friends now get `relay cloud-settings` (cloud chats use Relay's 300K autocompact window, the safe
+  settings and a small Relay kit; `--setup-script` prints a script for the cloud environment).
+- New `claude_code_update.py`: setup and Update Relay run `claude update` once so Claude Code is at least 2.1.288 (needed for
+  autoCompactWindow). If it needs administrator rights, Windows asks once (the normal prompt); declining is fine. Check Relay shows the version.
+- Pack build fixes: the build no longer fails on the MCP register line or the desk helper starter, and a doubled README.txt was repaired.
+
+## v0.1.0 - 2026-12-02
+- Relay: sends each Claude Code request to the cheapest model that can do it well (Haiku, Sonnet or Opus), with a local
+  and free-cloud tier for simple work.
+- Router hooks, MCP tools, a Claude Code mod, a Brave extension chip and a Windows desk helper chip.
+- Learning from ratings and judged replies, with a monthly spend cap on the Anthropic API.
+- Relay Kit (`relay-pack`): builds the installer for friends, with a one-time-PIN download service.
+- `relay cloud-settings`: copies the cloud-safe settings, a small Relay kit and the global rules (setup script) into a
+  repo, so Claude Code cloud chats get them too.
+- Personal settings now live in a git-ignored `config.local.json` (example: `config.local.example.json`).

@@ -1,0 +1,149 @@
+# Relay extension for Brave
+
+While you type a message on claude.ai, a small chip above the message box says which Claude model fits it
+(Haiku, Sonnet or Opus). It only suggests: one click on the chip switches the model picker and puts the cursor back
+in the message box, and an Undo button appears. It never opens claude.ai's menu by itself (until 28 Nov 2026 it
+switched a new chat by itself, which took the cursor out of the box while you were typing).
+
+It never sends your message, never touches the Enter key, and holds no API key. It reads the message box, the
+model picker, each finished turn on the page (see "Learning from your chats") and, for long chats, the chat text
+through claude.ai's own page. All of it is read only.
+
+## Put it on the desktop (this PC)
+
+1. Open Brave and go to `brave://extensions`.
+2. Turn on **Developer mode** (top right).
+3. Click **Load unpacked** and choose the folder `<Relay folder>\relay\ext`.
+4. The card "Relay model picker" appears. Its ID must read `flaedcmdbiobpellclbojnliakgjkidb`. If it does, you are done.
+5. Open claude.ai and type a few words in a new chat. The chip appears after you pause for a moment.
+
+For the best pick, keep the Relay server running (the Start-Relay shortcut, or it starts with Windows). Without
+it, the extension still works from its built-in rules, just without the Haiku second opinion and without the
+summary for long chats.
+
+After any change to the files, go to `brave://extensions` and press the round reload arrow on the card.
+
+## Put it on the laptop
+
+The laptop does not have this folder, so use the zip.
+
+1. On this PC, run `python "<Relay folder>\relay\ext\build_zip.py"`. It writes
+   `<Relay folder>\relay\ext\dist\relay-brave.zip`.
+2. Copy the zip to the laptop (USB stick, email to yourself, or cloud drive).
+3. On the laptop, right-click the zip and choose **Extract All**. Pick a folder you will keep, for example
+   `Documents\relay-brave`. Do not delete this folder later, Brave reads the extension from it.
+4. In Brave on the laptop: `brave://extensions`, turn on **Developer mode**, click **Load unpacked**, choose the
+   extracted folder (the one that has `manifest.json` directly inside).
+5. The ID shown must be the same `flaedcmdbiobpellclbojnliakgjkidb`. The same ID on both machines is on purpose.
+
+On the laptop there is no Relay server, so the extension uses its built-in rules. A long chat then offers a
+fresh chat with a summary written by Haiku inside the same chat: it switches that chat to Haiku, puts the request
+in the box, you press send, then click **Use this summary**.
+
+## What you will see
+
+- **The word "Relay", the table and one small footer line.** The table is every model at every effort. Relay's pick is
+  the cell with the gold border, a "best" tag and bigger bold numbers; "now" marks what you have selected. The footer shows what
+  Relay cost, with an **Info** button for the rest. If only the built-in rules answered (server off), you get a line
+  with the pick and Haiku / Sonnet / Opus buttons instead of the table, and the footer says so.
+- **"Switched from Opus to Sonnet" with Undo**: it changed the picker for you. Undo puts it back and Relay stays
+  quiet for the rest of that chat.
+- **"Could not switch, pick it yourself"**: the menu did not change. Use the picker as normal.
+- **"Relay: claude.ai changed, routing paused"**: claude.ai's page no longer looks the way Relay expects. Nothing
+  else happens; reload the page to try again. If it keeps appearing, the extension needs an update.
+- **"This chat is long"**: over about 60,000 tokens. The button starts a fresh chat with a short summary in the box.
+  You read it and send it yourself. Files from the old chat are listed so you can attach them again.
+
+## Cost, effort, drafts and ratings (v4)
+
+- Without a table (older server or built-in rules) the chip line shows effort and the usage index, for example "Relay:
+  Sonnet, medium effort, 91% sure, uses about 19% of an Opus reply", and each button shows its own effort and index
+  ("Haiku low 2"). There are no rupee prices per model (see "Usage index and router cost (v6)" below). The index part
+  is left out when the server sends none.
+- When Relay is paused (by voice: "pause Relay"), the chip shows nothing and no draft is sent.
+- Once you stop typing for a moment and the draft is 40 characters or more, the draft goes to the local server
+  (`POST /draft`, once per distinct draft, kept in its memory only) so Second Brain can offer a better prompt.
+- After every finished reply (the page's stop button gone and the reply text unchanged for 1.5 s) the chip shows one
+  optional row: "Didn't like this answer?" with an "I didn't like it" button and a close x. There is no once-per-chat
+  limit and no testing-period gate. A click posts `/event` with event "dislike", value "bad", the model, the effort,
+  `ago_ms` (how long the row had been up, so the server can find that turn) and
+  surface "extension", then shows "Thanks, Relay will use this" for about 2 seconds. Closing it or leaving it alone
+  sends nothing and means the answer was fine. It never takes focus. Relay's own judge (`relay/judge.py`) checks a few
+  answers a day on the API by itself. Unverified live: the page selectors for the stop button and the reply (`SEL.stop`,
+  `SEL.reply` in `content.js`); if they do not match, the row simply never appears.
+
+## Waiting, the table, files and split advice
+
+- **Loading, then one call (rule 70).** While you type, the chip shows "Choosing a model..." with four blue blocks,
+  one lit in turn, and Relay asks nothing. When the draft has been unchanged for 2 seconds it asks the server once
+  and shows the answer. A quick first answer says "Still checking, this may change" until the full one arrives; if
+  the full one does not arrive (limit about 6 seconds), the quick one stays, with its table. Typing again, or
+  adding or removing a pasted block or file, brings the loading line back and restarts the wait. The draft is posted for
+  Second Brain only when it has settled. To change the wait, store `relaySettings` as `{ "settle_ms": 3000 }` in the
+  extension's storage (allowed 300 to 10000; anything else keeps 2000).
+- **The table, every time (rules 71 and 75).** Haiku, Sonnet, Opus and Fable as columns, low, medium, high, extra
+  and max as rows, every cell "93% · 13" (confidence and index). It is a heat map: the recommended cell has the
+  deepest blue, and cells get fainter the further they are from it (columns away plus rows away, four steps). The pick
+  also has a 3 px gold border, a "best" tag and bold numbers 2 px larger; the cell you have selected says "now" and has a dim dashed
+  border. A small `*` marks a cell whose confidence comes from your own ratings. One click sets the model and the effort
+  in the page's picker. Nothing is switched until you click.
+- **Nothing outside its box.** When the table does not fit (a narrow window, larger text) its cells slim down and
+  wrap their words. `python ext/test/run_dom_tests.py --only text_fits` checks every chip state at several window
+  widths and text sizes.
+- **Cells the page does not offer.** Relay does not open claude.ai's menu while you type. Only after a switch fails
+  does it read what the menu lists; cells it does not offer (for example Fable, or max) then stay in the table greyed
+  with "not in this app". The effort list belongs to the model set at that moment, so effort levels are only judged
+  for that model.
+- **After a switch (rule 83).** The table stays, with the cell you are now on marked "now" and the "Switched from
+  X to Y" line (with Undo) above it. When you are already on the best pick the table alone shows it: one cell has both
+  the gold border and "now". Undo still makes Relay quiet for that chat.
+- **Close.** The × at the top closes the chip. It stays closed until you send or clear that message (closed over an
+  empty box: until you start the next one), and Relay asks nothing meanwhile.
+- **Move.** Drag the top bar. The place is remembered on claude.ai in this browser; double-click the bar to put it
+  back above the message box. The chip always stays fully inside the window; when it is too tall for the room above
+  the box it scrolls inside, and it covers the box only when that room is under about 220 px.
+- **Pasted blocks and files (rule 72).** Before each call the chip reads the composer's thumbnails (name, kind, size
+  label such as "1.2 MB", and for a pasted block its preview text and its character or line count when the page
+  shows them) and sends `pasted`, `pasted_chars`, `files` (name, kind, bytes) and `attachments`. A long file name is
+  cut to 80 characters with its extension kept. A block known only by its line count counts 60 characters a line. A
+  thumbnail it cannot read still counts in `attachments`, so the cost includes a typical file. If the page's markup
+  does not match, you simply get no file details; nothing breaks. The selectors are in `SEL` at the top of
+  `content.js` (`thumb`, `thumbName`, `thumbSize`, `thumbPreview`) and can be replaced without editing code by storing
+  `relaySelectors` in the extension's storage, for example `{ "thumb": ".my-file" }` (a broken selector is ignored).
+- **Split advice (rule 77).** Helpers cannot run in a chat, so split advice sits inside **Info**: its text, the line
+  "Helpers run only in the Code tab." and a Copy button for the ready-made instruction. Nothing is typed into your
+  message box.
+- **Checked on the live site (28 Nov 2026):** the message, reply, streaming, action row, incognito and picker marks,
+  and how a pasted block looks in the box. Not checked: this build running there, real uploaded files, how a sent
+  message shows its attachments, thinking and tool-use blocks. A pasted block or file alone in the box now shows the
+  chip too (with the server on).
+- **Temporary (incognito) chats (28 Nov 2026).** Nothing typed there goes to the server: no `/route` (which may call
+  Haiku), no `/draft`, no handover (the summary is asked for inside the chat). The built-in rules (`engine.js` with
+  `policy.json`) pick the model, so the chip shows a pick without the server's table. Turns are not captured either.
+  Test `incognito_no_route_no_draft` (written, not run when it was added).
+- **Thinking and tool-use text in captured replies (28 Nov 2026, guesses).** `SEL.notAnswer` also skips elements whose
+  `data-testid` contains thinking, thought, tool-use, tool-call or tool-result. If a button or summary in the reply
+  is headed like "Thought process" or "Searched the web" and was not skipped, the whole turn is not sent. Neither the
+  marks nor the headers have been seen on the live site. Test `learn_thinking` (written, not run when it was added).
+
+## Notes
+
+- If you press Enter right after typing, before the pause, the message goes to the model that was selected. Relay
+  does not hold Enter back, on purpose.
+- A record of what you picked is sent to the local server (`127.0.0.1:8765`) for the learning store. If the server
+  is off, the last 500 records stay in the extension's own storage.
+- Tests: `python ext/test/run_dom_tests.py` (headless Brave, a stand-in page, no real account).
+
+## Usage index and router cost (v6)
+
+- **Index.** Each model and effort shows how much of an Opus reply it uses. The baseline of 100 is Opus at your usual
+  effort (Info names it when the server sends it). The server works it out (one shared place), the chip only prints it.
+  The server's running score is not shown.
+- **Footer and Info.** The footer is the server's one short cost line ("Relay cost: Rs 0.015 this message (Rs 61.4
+  total)") and the Info button. Info is closed for every new draft and after you close the chip. Open, it explains the
+  boxes, the gold border, "now" and `*`, says which router answered (rules, v5 offline, or Haiku, with its tokens and
+  the rupees for that call) and holds any split advice. No monthly figure or limit is shown.
+- **First paint.** After a short quiet (600 ms) the chip shows the instant offline pick (a free "fast" request), and the full
+  answer replaces it when you stop typing. No draft is stored and no event is sent for the first paint.
+- **Look.** The chip uses the SUI design tokens: black panel, fine dot grid, 5 px corners. The table is the largest type
+  and the footer the smallest. The desk helper uses the same colours.

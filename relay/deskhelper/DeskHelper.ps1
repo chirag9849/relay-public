@@ -1,0 +1,2144 @@
+<#
+Relay desktop helper (Task 7). Windows PowerShell 5.1, .NET UI Automation, WinForms.
+
+While the Claude desktop app is the front window and its Chat tab ("Claude") is selected, it reads the draft in
+the box "Write your prompt to Claude", asks the local Relay server (POST /route) for the pick, and shows a small
+chip just above the box. One click on the chip (or automatically, for a brand-new chat with enough confidence,
+with an Undo) switches the app's own model menu through UI Automation and checks the result.
+
+It never types, never sends, never takes keyboard focus (the chip window is WS_EX_NOACTIVATE) and never blocks
+Enter. It changes no file of the app. Idle (a few microseconds a tick) when the app is not in front or the Code
+tab is showing.
+
+New chat detection ("first"): see Get-Scan. Documented in README.md.
+#>
+param(
+    [string]$Server = 'http://127.0.0.1:8765',
+    [string]$ProcessName = 'claude',
+    [int]$ProcessId = 0,                 # tests: the stand-in's process id
+    [int]$PollMs = 700,
+    [string]$StateFile = '',             # optional JSON snapshot of what the helper shows (tests, debugging)
+    [string]$LogFile = '',
+    [string]$ConfigFile = '',
+    [string]$MutexName = 'Local\RelayDeskHelper',
+    [int]$FailMs = 4000,
+    [switch]$NoAuto,
+    [switch]$AssumeFront,                # tests only: treat the -ProcessId window as in front
+    [string]$ChipTitle = 'Relay chip',   # tests give each chip its own title so the real helper's chip is never mistaken for it
+    [switch]$InvisibleChip,              # tests only: chip window fully see-through so nothing shows on screen
+    [string]$RatedFile = '',             # only locates the chip place file now (default: ..\data\deskhelper_rated.json)
+    [int]$RatingPollMs = 1500,           # while a sent message waits for its reply: how often to look for the new action button
+    [int]$RatingHideMs = 60000,          # the rating question goes away by itself after this long untouched
+    [int]$SettleMs = -1,                 # rule 70: the draft must stay unchanged this long before /route is asked (-1: config settle_ms, 2000)
+    [int]$QuickMs = -1,                  # v6 first paint: after this much quiet an instant offline pick is shown, the full answer follows at SettleMs (-1: config quick_ms, 600; 0: off)
+    [int]$LateMs = 4000,                 # a "late" Opus answer is asked for once more this long after the full answer
+    [string]$AliveFile = '',             # heartbeat file the Relay hook reads (default: ..\data\deskhelper_alive.json; tests use a temp dir)
+    [int]$AliveMs = 10000,               # heartbeat period
+    [int]$CodePollMs = 3000,             # Code tab: how often GET /rating_due is read
+    [string]$ClipFile = '',              # tests only: "Copy" writes here instead of the real clipboard
+    [string]$PlaceFile = '',             # where he dragged the chip (default: deskhelper_place.json next to -RatedFile)
+    [double]$TestScale = 0               # tests only: lay the chip out as at this Windows scaling (1.25 = 125%); 0: the screen's own
+)
+
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
+
+Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+
+public static class RelayNative
+{
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+}
+
+// A window that is never activated: it cannot take the keyboard focus from the app.
+public class ChipForm : Form
+{
+    protected override bool ShowWithoutActivation { get { return true; } }
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            CreateParams cp = base.CreateParams;
+            cp.ExStyle |= 0x08000000; // WS_EX_NOACTIVATE
+            cp.ExStyle |= 0x00000080; // WS_EX_TOOLWINDOW (no taskbar, no alt-tab)
+            cp.ExStyle |= 0x00000008; // WS_EX_TOPMOST
+            return cp;
+        }
+    }
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == 0x0021) { m.Result = (IntPtr)3; return; } // WM_MOUSEACTIVATE -> MA_NOACTIVATE
+        base.WndProc(ref m);
+    }
+}
+'@
+
+[void][RelayNative]::SetProcessDPIAware()   # UIA rectangles are physical pixels
+
+# ---------------------------------------------------------------- config, log, state
+
+$cfg = @{ auto_switch = $true; auto_min_conf = 0.85; new_chat_max_chars = 200; warn_tokens = 60000
+          route_timeout_ms = 3500; retry_after_down_ms = 5000
+          action_buttons = @('Copy', 'Retry', 'Give positive feedback', 'Give negative feedback', 'Edit')
+          reply_done_buttons = @('Copy', 'Retry', 'Give positive feedback')
+          settle_ms = 2000
+          quick_ms = 600
+          # Rule 76: UI Automation names that mark attachments next to the composer; every one is a regex, all
+          # case-insensitive, and a miss only means "count each attachment as a typical file". Live dump 28 Nov 2026
+          # (Chat tab): a file tile is Button "<name>.txt", Text "1 line", Text "TXT", Button "Remove <name>.txt",
+          # all above the composer; attach_* below match it. A long paste stayed inline as composer text, so the
+          # "Pasted" block names are still unverified.
+          attach_remove_rx = '^(Remove|Delete)\b'                  # one per thumbnail (counts unnamed ones)
+          attach_file_rx = '[^\\/:*?"<>|\r\n]+\.(png|jpe?g|gif|webp|bmp|svg|heic|pdf|docx?|xlsx?|xlsm|csv|tsv|pptx?|txt|md|json|ya?ml|xml|html?|py|js|ts|ps1|zip|log)\b'
+          attach_strip_rx = '^(Remove|Delete|Open|Preview)\s+((attachment|file|image)\s+)?'
+          pasted_rx = '^Pasted\b'                                    # the pasted block's thumbnail
+          pasted_count_rx = '(\d[\d,]*)\s*(lines?|chars?|characters?)'
+          attach_above_px = 260                                      # how far above the composer thumbnails are looked for
+          cover_ok_rx = 'can make mistakes'                          # the notice under the box: the dislike line may lie on it (owner, 29 Nov 2026)
+          picker_models = @('haiku', 'sonnet', 'opus')               # what the app's picker offers until the menu is read
+          picker_efforts = @('low', 'medium', 'high', 'xhigh', 'max')
+          capture_chat = $true }       # Chat tab turn capture (ChatCapture.ps1, rule 196); false turns it off
+if (-not $ConfigFile) { $ConfigFile = Join-Path $PSScriptRoot 'config.json' }
+try {
+    if (Test-Path -LiteralPath $ConfigFile) {
+        $j = Get-Content -LiteralPath $ConfigFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        foreach ($p in $j.PSObject.Properties) { $cfg[$p.Name] = $p.Value }
+    }
+} catch { }
+if ($NoAuto) { $cfg.auto_switch = $false }
+if (-not $LogFile) { $LogFile = Join-Path (Join-Path $PSScriptRoot '..\data') 'deskhelper.log' }
+if (-not $RatedFile) { $RatedFile = Join-Path (Join-Path $PSScriptRoot '..\data') 'deskhelper_rated.json' }
+if (-not $PlaceFile) { $PlaceFile = [System.IO.Path]::Combine([string](Split-Path -Parent $RatedFile), 'deskhelper_place.json') }
+if (-not $AliveFile) {
+    if ($cfg.ContainsKey('alive_file') -and $cfg.alive_file) { $AliveFile = [string]$cfg.alive_file }
+    else { $AliveFile = Join-Path (Join-Path $PSScriptRoot '..\data') 'deskhelper_alive.json' }
+}
+if ($SettleMs -lt 0) { $SettleMs = [int]$cfg.settle_ms }
+if ($QuickMs -lt 0) { $QuickMs = [int]$cfg.quick_ms }
+
+function Write-Log([string]$msg) {
+    try {
+        $dir = Split-Path -Parent $LogFile
+        if ($dir -and -not (Test-Path -LiteralPath $dir)) { return }
+        if ((Test-Path -LiteralPath $LogFile) -and ((Get-Item -LiteralPath $LogFile).Length -gt 200000)) {
+            Remove-Item -LiteralPath $LogFile -Force
+        }
+        Add-Content -LiteralPath $LogFile -Value ((Get-Date).ToString('s') + ' ' + $msg) -Encoding UTF8
+    } catch { }
+}
+
+# One helper at a time.
+$created = $false
+$script:mutex = New-Object System.Threading.Mutex($true, $MutexName, [ref]$created)
+if (-not $created) { exit 0 }
+
+# ---------------------------------------------------------------- UI Automation helpers
+
+$AE = [System.Windows.Automation.AutomationElement]
+$CT = [System.Windows.Automation.ControlType]
+$TS = [System.Windows.Automation.TreeScope]
+$PC = [System.Windows.Automation.PropertyCondition]
+$script:pidNames = @{}
+$script:root = $null
+$script:rootHwnd = [IntPtr]::Zero
+$script:tabEl = $null
+$script:composerEl = $null
+$script:modelEl = $null
+$script:nextFindAt = [DateTime]::MinValue
+$script:noTabsName = 'unknown'   # what Get-Tab answers while there are no Claude / Code buttons
+$script:codeOk = $false          # the Code tab's prompt box could be read the last time the app was in front
+$script:aliveCodeOk = $null      # what the heartbeat file last said
+
+function Reset-Elements {
+    $script:tabEl = $null; $script:composerEl = $null; $script:modelEl = $null
+}
+
+function Find-Cached($scope, $cond, $props) {
+    $cr = New-Object System.Windows.Automation.CacheRequest
+    foreach ($p in $props) { $cr.Add($p) }
+    $act = $cr.Activate()
+    try { $col = $script:root.FindAll($scope, $cond) } finally { $act.Dispose() }
+    return @($col | ForEach-Object { $_ })
+}
+
+function Get-FrontTarget {
+    if ($AssumeFront -and $ProcessId -gt 0) {
+        # Process.MainWindowHandle is 0 for a borderless, taskbar-less window: ask UI Automation for the process's window.
+        try {
+            # On the tests' hidden desktop the stand-in process also shows two empty helper windows: take the named one.
+            $all = @($AE::RootElement.FindAll($TS::Children, $PC::new($AE::ProcessIdProperty, $ProcessId)))
+            $w = @($all | Where-Object { $_.Current.Name -like 'Claude*' }) + $all | Select-Object -First 1
+            if ($w) { return [IntPtr]$w.Current.NativeWindowHandle }
+        } catch { }
+        return [IntPtr]::Zero
+    }
+    $h = [RelayNative]::GetForegroundWindow()
+    if ($h -eq [IntPtr]::Zero) { return [IntPtr]::Zero }
+    [uint32]$fpid = 0
+    [void][RelayNative]::GetWindowThreadProcessId($h, [ref]$fpid)
+    $script:fgPid = [int]$fpid
+    if ($ProcessId -gt 0) {
+        if ($fpid -eq $ProcessId) { return $h }
+        return [IntPtr]::Zero
+    }
+    $n = $script:pidNames[[int]$fpid]
+    if (-not $n) {
+        try { $n = [System.Diagnostics.Process]::GetProcessById([int]$fpid).ProcessName } catch { $n = '?' }
+        if ($script:pidNames.Count -gt 200) { $script:pidNames = @{} }
+        $script:pidNames[[int]$fpid] = $n
+    }
+    if ($n -ieq $ProcessName) { return $h }
+    return [IntPtr]::Zero
+}
+
+function Use-Window([IntPtr]$h) {
+    if ($h -ne $script:rootHwnd -or -not $script:root) {
+        $script:root = $AE::FromHandle($h)
+        $script:rootHwnd = $h
+        Reset-Elements
+        $script:nextFindAt = [DateTime]::MinValue
+    }
+    return [bool]$script:root
+}
+
+# 'chat' when the radio "Claude" is selected, 'code' when it is not. Without those buttons (seen 28 Nov) a box called
+# "Prompt" means the Code tab; otherwise 'unknown'.
+function Get-Tab {
+    if (-not $script:tabEl) {
+        if ([DateTime]::Now -lt $script:nextFindAt) { return $script:noTabsName }
+        $cond = [System.Windows.Automation.AndCondition]::new(
+            $PC::new($AE::NameProperty, 'Claude'), $PC::new($AE::ControlTypeProperty, $CT::RadioButton))
+        $script:tabEl = $script:root.FindFirst($TS::Descendants, $cond)
+        if (-not $script:tabEl) {
+            $script:nextFindAt = [DateTime]::Now.AddSeconds(3)
+            $box = [System.Windows.Automation.AndCondition]::new(
+                $PC::new($AE::NameProperty, 'Prompt'), $PC::new($AE::ControlTypeProperty, $CT::Edit))
+            $script:noTabsName = $(if ($script:root.FindFirst($TS::Descendants, $box)) { 'code' } else { 'unknown' })
+            return $script:noTabsName
+        }
+    }
+    try {
+        $sp = $script:tabEl.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+        if ($sp.Current.IsSelected) { return 'chat' } else { return 'code' }
+    } catch { $script:tabEl = $null; return 'unknown' }
+}
+
+function Get-Composer {
+    if ($script:composerEl) {
+        try { $null = $script:composerEl.Current.ProcessId; return $script:composerEl } catch { $script:composerEl = $null }
+    }
+    $names = [System.Windows.Automation.OrCondition]::new(
+        $PC::new($AE::NameProperty, 'Write your prompt to Claude'), $PC::new($AE::NameProperty, 'Prompt'))
+    $cond = [System.Windows.Automation.AndCondition]::new($names, $PC::new($AE::ControlTypeProperty, $CT::Edit))
+    $all = Find-Cached $TS::Descendants $cond @($AE::IsOffscreenProperty)
+    $pick = $null
+    foreach ($e in $all) { if (-not $e.Cached.IsOffscreen) { $pick = $e; break } }
+    if (-not $pick -and $all.Count -gt 0) { $pick = $all[0] }
+    $script:composerEl = $pick
+    return $pick
+}
+
+function Get-Draft {
+    $el = Get-Composer
+    if (-not $el) { return $null }
+    try {
+        $vp = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+        return [string]$vp.Current.Value
+    } catch { $script:composerEl = $null; return $null }
+}
+
+function Get-ModelButton {
+    if ($script:modelEl) {
+        try { if ($script:modelEl.Current.Name -like 'Model: *') { return $script:modelEl } } catch { }
+        $script:modelEl = $null
+    }
+    $cond = $PC::new($AE::ControlTypeProperty, $CT::Button)
+    $all = Find-Cached $TS::Descendants $cond @($AE::NameProperty, $AE::IsOffscreenProperty)
+    $pick = $null
+    foreach ($e in $all) {
+        if ($e.Cached.Name -like 'Model: *') {
+            if (-not $e.Cached.IsOffscreen) { $pick = $e; break }
+            if (-not $pick) { $pick = $e }
+        }
+    }
+    $script:modelEl = $pick
+    return $pick
+}
+
+# The app calls the effort xhigh "Extra" (older wording: "Extra high"). One pattern for the model button and the menu.
+$script:extraRx = '(Extra([\s-]*high)?|X-?High)'
+
+# "Model: Opus 5.5 High" -> family opus, effort high.
+function ConvertFrom-ModelName([string]$name) {
+    $s = ($name -replace '^\s*Model:\s*', '').Trim()
+    $w = @($s -split '\s+' | Where-Object { $_ })
+    $fam = ''; $eff = ''
+    if ($w.Count -ge 1) { $fam = $w[0].ToLower() }
+    if ($w.Count -ge 2 -and $w[$w.Count - 1] -match '^[A-Za-z]+$') { $eff = $w[$w.Count - 1].ToLower() }
+    if ($s -match ('(?i)\b' + $script:extraRx + '\s*$')) { $eff = 'xhigh' }
+    return @{ family = $fam; effort = $eff; name = $s }
+}
+
+function Get-CurrentModel {
+    $b = Get-ModelButton
+    if (-not $b) { return $null }
+    try { return (ConvertFrom-ModelName $b.Current.Name) } catch { $script:modelEl = $null; return $null }
+}
+
+function Get-ExpandState($el) {
+    try { return $el.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Current.ExpandCollapseState } catch { return $null }
+}
+
+function Expand-El($el) {
+    $p = $el.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+    if ($p.Current.ExpandCollapseState -ne [System.Windows.Automation.ExpandCollapseState]::Expanded) { $p.Expand() }
+}
+
+function Collapse-El($el) {
+    try {
+        $p = $el.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+        if ($p.Current.ExpandCollapseState -ne [System.Windows.Automation.ExpandCollapseState]::Collapsed) { $p.Collapse() }
+    } catch { }
+}
+
+# Wait for a menu element of the given types whose name matches the regex. Searches the app window only.
+function Wait-Item($types, [string]$rx, [int]$timeoutMs) {
+    $conds = @($types | ForEach-Object { $PC::new($AE::ControlTypeProperty, $_) })
+    if ($conds.Count -gt 1) { $cond = [System.Windows.Automation.OrCondition]::new([System.Windows.Automation.Condition[]]$conds) }
+    else { $cond = $conds[0] }
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    do {
+        $all = Find-Cached $TS::Descendants $cond @($AE::NameProperty)
+        foreach ($e in $all) { if ($e.Cached.Name -match $rx) { return $e } }
+        Start-Sleep -Milliseconds 25
+    } while ($sw.ElapsedMilliseconds -lt $timeoutMs)
+    return $null
+}
+
+function Select-El($el) {
+    try {
+        $el.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    } catch {
+        $el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    }
+}
+
+function Wait-ModelName([string]$rx, [int]$timeoutMs) {
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    do {
+        $b = Get-ModelButton
+        if ($b) { try { if ($b.Current.Name -match $rx) { return $true } } catch { $script:modelEl = $null } }
+        Start-Sleep -Milliseconds 25
+    } while ($sw.ElapsedMilliseconds -lt $timeoutMs)
+    return $false
+}
+
+function Get-EffortRegex([string]$e) {
+    # The effort word ends at anything but a small letter: a row can read "MediumRecommended" (no space), never "Mediums".
+    $end = '(?-i:(?![a-z]))'
+    switch ($e) {
+        'low'    { return '^\s*Low' + $end }
+        'medium' { return '^\s*Medium' + $end }
+        'high'   { return '^\s*High' + $end }
+        # "Extra", alone or with a description after it; never "Extra usage" or its relatives
+        'xhigh'  { return '^\s*' + $script:extraRx + '(?![\s-]*(usage|credits?|billing|spend|limits?))' + $end }
+        'max'    { return '^\s*Max' }
+        default  { return $null }
+    }
+}
+
+function Set-Effort([string]$effort) {
+    $rx = Get-EffortRegex $effort
+    if (-not $rx) { return $false }
+    $b = Get-ModelButton
+    if (-not $b) { return $false }
+    $cur = ConvertFrom-ModelName $b.Current.Name
+    if ($cur.effort -eq $effort) { return $true }
+    try {
+        Expand-El $b
+        $m = Wait-Item @($CT::MenuItem) '^\s*Effort' 700
+        if (-not $m) { return $false }
+        try { Expand-El $m } catch { }
+        $o = Wait-Item @($CT::RadioButton, $CT::MenuItem) $rx 700
+        if (-not $o) { return $false }
+        Select-El $o
+        $word = [regex]::Escape((Get-Culture).TextInfo.ToTitleCase($effort))
+        if ($effort -eq 'xhigh') { $word = $script:extraRx }
+        return (Wait-ModelName ('Model: .*\b' + $word + '\s*$') 1000)
+    } catch { return $false } finally { Collapse-El $b }
+}
+
+# Switch the app's model through its own menu. Returns @{ok; ms; detail; effort_ok}.
+function Switch-Model([string]$family, [string]$effort) {
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $rx = '^\s*' + [regex]::Escape($family) + '\b'
+    $nameRx = '^Model:\s*' + [regex]::Escape($family) + '\b'
+    $detail = ''
+    $curNow = Get-CurrentModel
+    if ($curNow -and $curNow.family -eq $family -and $effort) {
+        # Same model, only the effort differs: no model pick needed.
+        $e = Set-Effort $effort
+        return @{ ok = $e; ms = $sw.ElapsedMilliseconds; detail = $(if ($e) { '' } else { 'effort not set' }); effort_ok = $e }
+    }
+    for ($attempt = 1; $attempt -le 2; $attempt++) {
+        $btn = Get-ModelButton
+        if (-not $btn) { return @{ ok = $false; ms = $sw.ElapsedMilliseconds; detail = 'no model button' } }
+        try {
+            $ok = $false
+            try {
+                Expand-El $btn
+                $item = Wait-Item @($CT::RadioButton) $rx 900
+                if (-not $item) {
+                    $more = Wait-Item @($CT::MenuItem) '^\s*More models' 400
+                    if ($more) {
+                        Expand-El $more
+                        $item = Wait-Item @($CT::RadioButton) $rx 900
+                    }
+                }
+                if (-not $item) { $detail = 'menu item not found'; break }
+                Select-El $item
+                $ok = Wait-ModelName $nameRx 1500
+                if (-not $ok) { $detail = 'button did not change' }
+            } finally { Collapse-El $btn }
+            if ($ok) {
+                $effortOk = $true
+                if ($effort) { $effortOk = Set-Effort $effort }
+                return @{ ok = $true; ms = $sw.ElapsedMilliseconds; detail = ''; effort_ok = $effortOk }
+            }
+            break
+        } catch {
+            $detail = 'ui error: ' + $_.Exception.Message
+            $script:modelEl = $null; $script:composerEl = $null   # stale element: re-find and try once more
+        }
+    }
+    return @{ ok = $false; ms = $sw.ElapsedMilliseconds; detail = $detail }
+}
+
+# ---------------------------------------------------------------- what the picker offers (read once, after his first cell click)
+
+$script:offModels = @($cfg.picker_models | ForEach-Object { [string]$_ })
+$script:offEfforts = @($cfg.picker_efforts | ForEach-Object { [string]$_ })
+$script:offRead = $false
+
+function Get-ItemNames($types) {
+    $conds = @($types | ForEach-Object { $PC::new($AE::ControlTypeProperty, $_) })
+    if ($conds.Count -gt 1) { $cond = [System.Windows.Automation.OrCondition]::new([System.Windows.Automation.Condition[]]$conds) }
+    else { $cond = $conds[0] }
+    return @(Find-Cached $TS::Descendants $cond @($AE::NameProperty) | ForEach-Object { [string]$_.Cached.Name })
+}
+
+# Opens the app's model menu once, notes which models and efforts it has, closes it again. Fail soft: on any problem the
+# configured lists (picker_models, picker_efforts) stay.
+function Read-Offered {
+    $b = Get-ModelButton
+    if (-not $b) { return }
+    $models = @(); $efforts = @()
+    try {
+        Expand-El $b
+        [void](Wait-Item @($CT::RadioButton) '^\s*(Haiku|Sonnet|Opus|Fable)\b' 900)
+        $more = Wait-Item @($CT::MenuItem) '^\s*More models' 300
+        if ($more) { try { Expand-El $more } catch { }; Start-Sleep -Milliseconds 100 }
+        foreach ($n in (Get-ItemNames @($CT::RadioButton, $CT::MenuItem))) {
+            $m = [regex]::Match($n, '^\s*(Haiku|Sonnet|Opus|Fable)\b', 'IgnoreCase')
+            if ($m.Success) { $f = $m.Groups[1].Value.ToLower(); if ($models -notcontains $f) { $models += $f } }
+        }
+        $em = Wait-Item @($CT::MenuItem) '^\s*Effort' 500
+        if ($em) {
+            try { Expand-El $em } catch { }
+            Start-Sleep -Milliseconds 100
+            foreach ($n in (Get-ItemNames @($CT::RadioButton, $CT::MenuItem))) {
+                foreach ($ef in @('low', 'medium', 'high', 'xhigh', 'max')) {
+                    if ($n -match (Get-EffortRegex $ef) -and $efforts -notcontains $ef) { $efforts += $ef }
+                }
+            }
+        }
+    } catch { Write-Log ('reading the picker failed: ' + $_.Exception.Message) } finally { Collapse-El $b }
+    if ($models.Count -gt 0) { $script:offModels = $models }
+    if ($efforts.Count -gt 0) { $script:offEfforts = $efforts }
+    $script:offRead = ($models.Count -gt 0)
+}
+
+# ---------------------------------------------------------------- pasted blocks and attached files (rule 76)
+
+function Limit-Name([string]$n) {
+    if ($n.Length -le 120) { return $n }
+    $ext = ''
+    try { $ext = [System.IO.Path]::GetExtension($n) } catch { }
+    if ($ext.Length -gt 16) { $ext = '' }
+    return $n.Substring(0, 120 - 3 - $ext.Length) + '...' + $ext      # the extension survives
+}
+
+function ConvertTo-Bytes([string]$t) {
+    $m = [regex]::Match($t, '(\d+(?:[.,]\d+)?)\s*(bytes?|KB|MB|GB|B)\b', 'IgnoreCase')
+    if (-not $m.Success) { return 0 }
+    $v = [double]($m.Groups[1].Value -replace ',', '.')
+    switch ($m.Groups[2].Value.ToUpper()) { 'KB' { $v *= 1024 } 'MB' { $v *= 1048576 } 'GB' { $v *= 1073741824 } }
+    return [long][Math]::Round($v)
+}
+
+# Reads thumbnails around the composer through UI Automation. Never throws; a miss returns zeros and the server then
+# counts each attachment as a typical file. Names come from config (attach_*_rx, pasted_*): the live names are unverified.
+function Get-Attachments($rect) {
+    $res = @{ pasted = ''; pasted_chars = 0; files = @(); count = 0; blocks = 0 }
+    try {
+        $above = [int]$cfg.attach_above_px
+        $types = @($CT::Button, $CT::Text, $CT::ListItem, $CT::Group, $CT::Image, $CT::Hyperlink, $CT::Custom)
+        $cond = [System.Windows.Automation.OrCondition]::new([System.Windows.Automation.Condition[]]@($types | ForEach-Object { $PC::new($AE::ControlTypeProperty, $_) }))
+        $items = @()
+        foreach ($e in (Find-Cached $TS::Descendants $cond @($AE::NameProperty, $AE::BoundingRectangleProperty, $AE::ControlTypeProperty))) {
+            $n = [string]$e.Cached.Name
+            if (-not $n) { continue }
+            $r = $e.Cached.BoundingRectangle
+            if ($r.IsEmpty) { continue }
+            $cx = ($r.Left + $r.Right) / 2; $cy = ($r.Top + $r.Bottom) / 2
+            if ($cx -lt $rect.Left - 20 -or $cx -gt $rect.Right + 20 -or $cy -lt $rect.Top - $above -or $cy -gt $rect.Bottom + 10) { continue }
+            if ($cx -ge $rect.Left -and $cx -le $rect.Right -and $cy -ge $rect.Top -and $cy -le $rect.Bottom) { continue }   # the draft itself
+            $items += @{ name = $n; l = $r.Left; t = $r.Top; used = $false; button = ($e.Cached.ControlType -eq $CT::Button) }
+        }
+        $removeCount = @($items | Where-Object { $_.button -and $_.name -match $cfg.attach_remove_rx }).Count   # buttons only: a button's own label shows up again as a Text child
+        $sizeRx = '^\s*[\d.,]+\s*(bytes?|KB|MB|GB|B)\s*$'
+        # pasted blocks
+        $previews = @(); $chars = 0; $blocks = 0
+        foreach ($p in @($items | Where-Object { $_.name -match $cfg.pasted_rx } | Sort-Object { $_.l })) {
+            $blocks++; $p.used = $true
+            $txt = @(); $declared = 0
+            $own = [regex]::Match($p.name, $cfg.pasted_count_rx, 'IgnoreCase')
+            $cands = @($items | Where-Object { -not $_.used -and [Math]::Abs($_.l - $p.l) -le 40 -and ($_.t - $p.t) -gt -5 -and ($_.t - $p.t) -le 160 })
+            $own2 = $own
+            foreach ($c in ($cands | Sort-Object { $_.t })) {
+                if ($c.name -match $cfg.attach_remove_rx) { continue }
+                $cm = [regex]::Match($c.name, $cfg.pasted_count_rx, 'IgnoreCase')
+                if ($cm.Success -and -not $own2.Success) { $own2 = $cm; $c.used = $true; continue }
+                if ($c.name -match $sizeRx) { continue }
+                $c.used = $true; $txt += $c.name
+            }
+            $prev = ($txt -join "`n")
+            $declared = 0
+            if ($own2.Success) {
+                $num = [int](($own2.Groups[1].Value) -replace ',', '')
+                if ($own2.Groups[2].Value -match '^(?i)line') { $declared = $num * 60 } else { $declared = $num }
+            }
+            $previews += $prev
+            $chars += [Math]::Max($prev.Length, $declared)
+        }
+        $res.pasted = (($previews | Where-Object { $_ }) -join "`n")
+        if ($res.pasted.Length -gt 20000) { $res.pasted = $res.pasted.Substring(0, 20000) }
+        $res.pasted_chars = [int]$chars
+        $res.blocks = $blocks
+        # files
+        $files = @(); $seen = @{}
+        foreach ($f in $items) {
+            if ($f.used) { continue }
+            $m = [regex]::Match($f.name, $cfg.attach_file_rx, 'IgnoreCase')
+            if (-not $m.Success) { continue }
+            $nm = ([regex]::Replace($m.Value.Trim(), $cfg.attach_strip_rx, '', 'IgnoreCase')).Trim()
+            if (-not $nm -or $seen.ContainsKey($nm)) { continue }
+            $seen[$nm] = $true
+            $bytes = ConvertTo-Bytes $f.name
+            if ($bytes -eq 0) {
+                foreach ($s in $items) {
+                    if ($s.name -match $sizeRx -and [Math]::Abs($s.l - $f.l) -le 40 -and ($s.t - $f.t) -ge -5 -and ($s.t - $f.t) -le 80) { $bytes = ConvertTo-Bytes $s.name; break }
+                }
+            }
+            if ($bytes -eq 0) {   # live dump 28 Nov: a text file's tile shows "1 line" / "N lines", no size; 60 chars a line
+                foreach ($s in $items) {
+                    $lm = [regex]::Match($s.name, '^\s*(\d[\d,]*)\s*lines?\s*$', 'IgnoreCase')
+                    if ($lm.Success -and [Math]::Abs($s.l - $f.l) -le 40 -and ($s.t - $f.t) -ge -5 -and ($s.t - $f.t) -le 80) { $bytes = [long](([int]($lm.Groups[1].Value -replace ',', '')) * 60); break }
+                }
+            }
+            $files += @{ name = (Limit-Name $nm); kind = ''; bytes = [long]$bytes }
+            if ($files.Count -ge 50) { break }
+        }
+        $res.files = $files
+        $res.count = [Math]::Max($removeCount, $files.Count + $blocks)
+    } catch { Write-Log ('attachments not read: ' + $_.Exception.Message) }
+    return $res
+}
+
+# ---------------------------------------------------------------- new chat and chat size
+
+# "first" (a brand-new chat) is true when, above the composer and in its column, there is no message action
+# button (Copy, Retry, feedback, Edit: they exist on every real conversation turn) AND the visible text is at
+# most new_chat_max_chars (the greeting). Anything we cannot read counts as "not first" for text, so the only
+# risk of a wrong "first" is a conversation whose message buttons are not exposed; the auto-switch needs both.
+# chat_tokens is chars/4 of the Text elements in that column (what UI Automation exposes; a long, virtualised
+# chat is under-counted, so the long-chat warning is conservative).
+$script:lastScan = $null
+$script:lastScanAt = [DateTime]::MinValue
+$script:scanGapMs = 3000
+
+function Get-Scan($compRect) {
+    $now = [DateTime]::Now
+    if ($script:lastScan -and ($now - $script:lastScanAt).TotalMilliseconds -lt $script:scanGapMs) { return $script:lastScan }
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $actions = 0; $chars = 0; $firstText = ''; $firstTop = [double]::MaxValue
+    try {
+        $props = @($AE::NameProperty, $AE::BoundingRectangleProperty)
+        foreach ($e in (Find-Cached $TS::Descendants ($PC::new($AE::ControlTypeProperty, $CT::Button)) $props)) {
+            $r = $e.Cached.BoundingRectangle
+            if ($r.IsEmpty -or $r.Bottom -gt $compRect.Top + 2 -or $r.Right -lt $compRect.Left -or $r.Left -gt $compRect.Right) { continue }
+            if (@($cfg.action_buttons) -contains $e.Cached.Name) { $actions++ }
+        }
+        foreach ($e in (Find-Cached $TS::Descendants ($PC::new($AE::ControlTypeProperty, $CT::Text)) $props)) {
+            $r = $e.Cached.BoundingRectangle
+            if ($r.IsEmpty -or $r.Bottom -gt $compRect.Top + 2 -or $r.Right -lt $compRect.Left -or $r.Left -gt $compRect.Right) { continue }
+            $n = [string]$e.Cached.Name
+            $chars += $n.Length
+            if ($r.Top -lt $firstTop -and $n.Length -gt 0) { $firstTop = $r.Top; $firstText = $n }
+        }
+    } catch { Write-Log ('scan failed: ' + $_.Exception.Message) }
+    $title = ''
+    try { $title = [string]$script:root.Current.Name } catch { }
+    $key = $title + '|' + $firstText.Substring(0, [Math]::Min(60, $firstText.Length))
+    $script:lastScan = @{ first = ($actions -eq 0 -and $chars -le [int]$cfg.new_chat_max_chars)
+                          tokens = [int]($chars / 4); actions = $actions; chars = $chars; key = $key }
+    $script:lastScanAt = [DateTime]::Now
+    $script:scanGapMs = [Math]::Max(3000, 5 * $sw.ElapsedMilliseconds)
+    return $script:lastScan
+}
+
+# ---------------------------------------------------------------- server
+
+function Invoke-Route($body, [string]$path = '/route', [int]$ms = 0) {
+    if ($ms -le 0) { $ms = [int]$cfg.route_timeout_ms }
+    try {
+        $json = $body | ConvertTo-Json -Compress -Depth 5
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
+        $req = [System.Net.HttpWebRequest]::Create($Server.TrimEnd('/') + $path)
+        $req.Method = 'POST'; $req.ContentType = 'application/json; charset=utf-8'
+        $req.Timeout = $ms; $req.ReadWriteTimeout = $ms
+        $req.Proxy = $null; $req.ServicePoint.Expect100Continue = $false
+        $req.ContentLength = $bytes.Length
+        $st = $req.GetRequestStream(); $st.Write($bytes, 0, $bytes.Length); $st.Close()
+        $resp = $req.GetResponse()
+        try {
+            $sr = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
+            $txt = $sr.ReadToEnd()
+        } finally { $resp.Close() }
+        return ($txt | ConvertFrom-Json)
+    } catch { return $null }
+}
+
+# The pick (/route) is asked without waiting (owner, 2 Dec 2026: the chip could not be dragged or closed while Relay was
+# picking, because the call held this one thread for up to 6 s). The request runs on .NET's own threads; each tick
+# looks whether it has finished (Complete-Query). No PowerShell code runs off this thread.
+$script:http = $null
+function Start-Route($body, [string]$path, [int]$ms) {
+    try {
+        if (-not $script:http) {
+            Add-Type -AssemblyName System.Net.Http
+            $hh = New-Object System.Net.Http.HttpClientHandler
+            $hh.UseProxy = $false
+            $script:http = New-Object System.Net.Http.HttpClient($hh)
+            $script:http.Timeout = [System.Threading.Timeout]::InfiniteTimeSpan     # each call has its own limit below
+            $script:http.DefaultRequestHeaders.ExpectContinue = $false
+        }
+        $json = $body | ConvertTo-Json -Compress -Depth 5
+        $content = New-Object System.Net.Http.StringContent($json, [System.Text.Encoding]::UTF8, 'application/json')
+        $cts = New-Object System.Threading.CancellationTokenSource($ms)
+        $task = $script:http.PostAsync([Uri]($Server.TrimEnd('/') + $path), $content, $cts.Token)
+        return @{ task = $task; cts = $cts }
+    } catch { return $null }
+}
+
+# The answer of a finished Start-Route call, as Invoke-Route gives it: $null for a failure, a timeout or an HTTP error.
+function Read-Route($call) {
+    if (-not $call) { return $null }
+    try {
+        if (-not $call.task.IsCompleted -or $call.task.IsFaulted -or $call.task.IsCanceled) { return $null }
+        $resp = $call.task.Result
+        try {
+            if (-not $resp.IsSuccessStatusCode) { return $null }
+            $txt = $resp.Content.ReadAsStringAsync().Result      # already read in full: PostAsync finishes after the body
+        } finally { $resp.Dispose() }
+        return ($txt | ConvertFrom-Json)
+    } catch { return $null } finally { try { $call.cts.Dispose() } catch { } }
+}
+
+# Fire and forget POST of a JSON object to the local server. Never waits, never throws.
+function Post-Async([string]$path, $obj) {
+    try {
+        $wc = New-Object System.Net.WebClient
+        $wc.Proxy = $null; $wc.Encoding = [System.Text.Encoding]::UTF8
+        $wc.Headers['Content-Type'] = 'application/json; charset=utf-8'
+        $wc.Add_UploadStringCompleted({ param($s, $e) try { $s.Dispose() } catch { } })
+        $wc.UploadStringAsync([Uri]($Server.TrimEnd('/') + $path), 'POST', ($obj | ConvertTo-Json -Compress))
+    } catch { }
+}
+
+# Short read-only GET (status and pause, only when a rating is about to be shown). $null when unreachable.
+function Get-ServerJson([string]$path) {
+    try {
+        $req = [System.Net.HttpWebRequest]::Create($Server.TrimEnd('/') + $path)
+        $req.Method = 'GET'; $req.Timeout = 1500; $req.ReadWriteTimeout = 1500; $req.Proxy = $null
+        $resp = $req.GetResponse()
+        try {
+            $sr = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
+            $txt = $sr.ReadToEnd()
+        } finally { $resp.Close() }
+        return ($txt | ConvertFrom-Json)
+    } catch { return $null }
+}
+
+# Contract 3: the stable draft, once per distinct draft, 40 characters or more, never when paused. Memory only on the server.
+$script:lastDraftSent = $null
+function Send-Draft([string]$text, $family, [string]$effort, [int]$tokens) {
+    if ($script:paused -or $text.Length -lt 40 -or $text -ceq $script:lastDraftSent) { return }
+    $script:lastDraftSent = $text
+    if ($text.Length -gt 20000) { $text = $text.Substring(0, 20000) }
+    Post-Async '/draft' @{ text = $text; surface = $script:surface; model = $family; effort = $effort; chat_tokens = $tokens }
+}
+
+# The pick on screen when a message is sent. seenPick: the last pick the chip drew for the draft now in the box ('' none).
+# box: the last tick that saw text in the box, and the pick drawn by then (one drawn only after he sent, say at the end of
+# a /route call he did not wait for, does not count). The box emptying is the send; in the Code tab the server is told
+# (POST /sent) and ties it only to a message logged within a few seconds, so a draft he cleared records nothing.
+$script:seenPick = ''
+$script:box = $null          # @{ surface; text; at; pick }
+$script:sentPick = 'none'    # the pick of the message just sent (ChatCapture.ps1 reads it)
+function Update-Sent([string]$d) {
+    if ($script:box -and $script:box.surface -ne $script:surface) { $script:box = $null; $script:seenPick = '' }
+    if ($d.Length -gt 0) {
+        $script:box = @{ surface = $script:surface; text = $d; at = [DateTime]::Now; pick = $script:seenPick }
+        return
+    }
+    $b = $script:box
+    if (-not $b) { return }
+    $script:box = $null; $script:seenPick = ''
+    $script:sentPick = 'none'; if ($b.pick) { $script:sentPick = $b.pick }
+    if ($b.surface -ne 'code' -or $script:paused) { return }
+    $ago = [Math]::Max(0.0, ([DateTime]::Now - $b.at).TotalMilliseconds)
+    if ($ago -gt 120000) { return }
+    $text = $b.text; if ($text.Length -gt 50000) { $text = $text.Substring(0, 50000) }
+    Post-Async '/sent' @{ surface = 'code'; text = $text; pick = $script:sentPick; ago_ms = [int]$ago }
+}
+
+function Send-Event([string]$kind, [hashtable]$data) {
+    try {
+        # Only the keys the server keeps (server.py EVENT_KEYS): event, value, task, model, effort, surface, router,
+        # and ago_ms, which the server uses to find the Chat tab reply a dislike is about.
+        $o = @{ event = $kind; surface = $script:surface }
+        if ($data -and $data.ContainsKey('surface')) { $o['surface'] = [string]$data['surface'] }
+        if ($data) {
+            $m = $null
+            if ($data.ContainsKey('to')) { $m = $data['to'] } elseif ($data.ContainsKey('rec')) { $m = $data['rec'] } elseif ($data.ContainsKey('wanted')) { $m = $data['wanted'] }
+            if ($m) { $o['model'] = [string]$m }
+            if ($data.ContainsKey('task') -and $null -ne $data['task']) { $o['task'] = [int]$data['task'] }
+            if ($data.ContainsKey('effort') -and $data['effort']) { $o['effort'] = [string]$data['effort'] }
+            if ($data.ContainsKey('how') -and $data['how']) { $o['value'] = [string]$data['how'] }
+            if ($data.ContainsKey('value') -and $data['value']) { $o['value'] = [string]$data['value'] }
+            if ($data.ContainsKey('tokens')) { $o['value'] = [string]$data['tokens'] }
+            if ($data.ContainsKey('ago_ms')) { $o['ago_ms'] = [int]$data['ago_ms'] }
+        }
+        Post-Async '/event' $o
+    } catch { }
+    $script:lastEvent = $kind
+}
+
+# ---------------------------------------------------------------- Chat tab turn capture (config capture_chat false turns it off)
+
+$script:captureOn = $false
+if ($cfg.capture_chat -eq $true) {
+    try { . (Join-Path $PSScriptRoot 'ChatCapture.ps1'); $script:captureOn = $true; Write-Log 'chat capture on' }
+    catch { Write-Log ('chat capture not loaded: ' + $_.Exception.GetType().Name) }
+}
+
+# ---------------------------------------------------------------- the chip window
+
+$script:font = New-Object System.Drawing.Font('Segoe UI', 9)
+$script:chip = New-Object ChipForm
+$script:chip.Text = $ChipTitle
+$script:chip.FormBorderStyle = 'None'
+$script:chip.ShowInTaskbar = $false
+$script:chip.StartPosition = 'Manual'
+# SUI design tokens (copied, nothing linked at run time; the extension chip uses the same values).
+function New-Rgb([string]$hex) { return [System.Drawing.Color]::FromArgb([Convert]::ToInt32($hex.Substring(0, 2), 16), [Convert]::ToInt32($hex.Substring(2, 2), 16), [Convert]::ToInt32($hex.Substring(4, 2), 16)) }
+$script:sui = @{ panel = (New-Rgb '06080e'); panel2 = (New-Rgb '0a0e18'); line = (New-Rgb '283450'); blue = (New-Rgb '1e6cff'); navy = (New-Rgb '081646')
+                 ramp3 = (New-Rgb '133e9c'); best = (New-Rgb 'ffd23f'); text = (New-Rgb 'f4f6fc'); dim = (New-Rgb '96a0b6'); warn = (New-Rgb 'ff7050'); tag = (New-Rgb 'f0f3fa'); tagText = (New-Rgb '080a10') }
+# Windows scaling. The helper is DPI aware, so fonts (in points) grow with the screen's scaling and every pixel size must
+# grow with them (Px). With fixed pixels the bold pick, the footer and the buttons were cut off at 125% and 150%.
+$gfx = [System.Drawing.Graphics]::FromHwnd([IntPtr]::Zero); $screenDpi = [double]$gfx.DpiX; $gfx.Dispose()
+$script:scale = $screenDpi / 96; $script:fontK = 1.0
+if ($TestScale -gt 0) { $script:scale = $TestScale; $script:fontK = $TestScale * 96 / $screenDpi }
+function Px([double]$v) { return [int][Math]::Round($v * $script:scale) }
+function New-ChipFont([double]$pt, [string]$style = 'Regular') { return New-Object System.Drawing.Font('Segoe UI', [single]($pt * $script:fontK), [System.Drawing.FontStyle]$style) }
+function Get-TextH($font) { return [System.Windows.Forms.TextRenderer]::MeasureText('Ag', $font).Height }
+if ($script:fontK -ne 1.0) { $script:font = New-ChipFont 9 }
+
+# Type sizes, largest first: the table is the main thing (every cell, the pick too, in the same font), then the normal text,
+# then the column and row heads, the small lines (Info, the split summary) and, smallest, the footer.
+$script:cellFont = New-ChipFont 10
+$script:bestFont = New-ChipFont 9.5 'Bold'     # the words above the table that name the best pick
+$script:titleFont = New-ChipFont 9 'Bold'
+$script:headFont = New-ChipFont 8.25
+$script:smallFont = New-ChipFont 8
+$script:footFont = New-ChipFont 7.5
+$script:nowW = [System.Windows.Forms.TextRenderer]::MeasureText('now', $script:footFont).Width     # room kept for "now" in a cell
+$script:tip = New-Object System.Windows.Forms.ToolTip
+$script:tip.ShowAlways = $true          # the chip is never the active window
+$script:tip.AutoPopDelay = 30000
+$script:splitTip = ''
+$script:chip.BackColor = $script:sui.panel
+$script:chip.Size = New-Object System.Drawing.Size(300, 30)
+if ($InvisibleChip) { $script:chip.Opacity = 0 }
+$null = $script:chip.Handle
+$script:chipHandle = $script:chip.Handle
+$script:chipShown = $false
+$script:chipSig = ''
+$script:chipRect = $null
+
+# Rule 97: he drags the chip by its background or its text. The form never activates, so Windows' own caption drag is not
+# used: the chip is moved by hand. $script:place is the dragged place as an offset from the composer (chip bottom-left
+# relative to composer top-left, so it follows the app window and survives a change of height); $null: the default place.
+$script:compRect = $null        # the composer the chip was last placed by
+$script:drag = $null            # @{ mx; my; x; y; moved; at }: the left button is down on a drag area
+$script:dragLostMs = 30000      # a button-up that never arrives: the drag is dropped after this long
+$script:place = $null
+try {
+    if (Test-Path -LiteralPath $PlaceFile) {
+        $pj = Get-Content -LiteralPath $PlaceFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($null -ne $pj.dx -and $null -ne $pj.dy) { $script:place = @{ dx = [int]$pj.dx; dy = [int]$pj.dy } }
+    }
+} catch { }
+
+# The nearest position that keeps a w by h chip inside the working area of the screen under the rectangle $under.
+function Get-OnScreen([int]$x, [int]$y, [int]$w, [int]$h, $under) {
+    $area = [System.Windows.Forms.Screen]::FromRectangle($under).WorkingArea
+    return @([Math]::Max($area.Left, [Math]::Min($x, $area.Right - $w)), [Math]::Max($area.Top, [Math]::Min($y, $area.Bottom - $h)))
+}
+
+$script:onDragDown = {
+    param($s, $e)
+    try {
+        if ($e.Button -ne [System.Windows.Forms.MouseButtons]::Left) { return }
+        if ($e.Clicks -ge 2) {      # double-click: back to the default place (the next tick moves it)
+            $script:drag = $null; $script:place = $null
+            if (Test-Path -LiteralPath $PlaceFile) { Remove-Item -LiteralPath $PlaceFile -Force }
+            return
+        }
+        $p = $s.PointToScreen($e.Location)
+        $script:drag = @{ mx = $p.X; my = $p.Y; x = $script:chip.Left; y = $script:chip.Top; moved = $false; at = [DateTime]::Now }
+    } catch { Write-Log ('drag failed: ' + $_.Exception.Message) }
+}
+$script:onDragMove = {
+    param($s, $e)
+    try {
+        $g = $script:drag
+        if (-not $g) { return }
+        $p = $s.PointToScreen($e.Location)
+        $mx = $p.X - $g.mx; $my = $p.Y - $g.my
+        if (-not $g.moved -and [Math]::Abs($mx) -lt 4 -and [Math]::Abs($my) -lt 4) { return }
+        $g.moved = $true
+        $x = $g.x + $mx; $y = $g.y + $my; $w = $script:chip.Width; $h = $script:chip.Height
+        $to = Get-OnScreen $x $y $w $h (New-Object System.Drawing.Rectangle($x, $y, $w, $h))
+        $script:chip.Location = New-Object System.Drawing.Point($to[0], $to[1])
+        $script:chipRect = @($to[0], $to[1], $w, $h)
+    } catch { Write-Log ('drag failed: ' + $_.Exception.Message) }
+}
+$script:onDragUp = {
+    param($s, $e)
+    try {
+        $g = $script:drag; $script:drag = $null
+        if (-not $g -or -not $g.moved -or -not $script:compRect) { return }
+        $script:place = @{ dx = $script:chip.Left - [int]$script:compRect.Left; dy = $script:chip.Bottom - [int]$script:compRect.Top }
+        $dir = Split-Path -Parent $PlaceFile
+        if ($dir -and -not (Test-Path -LiteralPath $dir)) { return }
+        [System.IO.File]::WriteAllText($PlaceFile, ($script:place | ConvertTo-Json -Compress), (New-Object System.Text.UTF8Encoding($false)))
+    } catch { Write-Log ('saving the place failed: ' + $_.Exception.Message) }
+}
+function Add-Drag($ctl) {
+    $ctl.Cursor = [System.Windows.Forms.Cursors]::SizeAll
+    $ctl.Add_MouseDown($script:onDragDown)
+    $ctl.Add_MouseMove($script:onDragMove)
+    $ctl.Add_MouseUp($script:onDragUp)
+}
+Add-Drag $script:chip
+
+function Measure-W([string]$t, $font = $script:font) { return [System.Windows.Forms.TextRenderer]::MeasureText($t, $font).Width }
+
+# The size a text takes when it wraps at the width w.
+function Measure-Wrap([string]$t, $font, [int]$w) {
+    return [System.Windows.Forms.TextRenderer]::MeasureText($t, $font, (New-Object System.Drawing.Size($w, 3000)), [System.Windows.Forms.TextFormatFlags]::WordBreak)
+}
+
+# A hover text has no width of its own and would run off the screen as one line: broken at spaces, about 80 characters a line.
+function Split-Lines([string]$t) { return [regex]::Replace($t, '(.{1,80})(\s+|$)', "`$1`n").TrimEnd() }
+
+# Owner, 28 Nov 2026: a heat map with the pick as its centre, the same shading as the extension. d = columns apart plus
+# rows apart from the recommended cell, in the order shown, capped at 4; level t = 1 - d/4. No recommended cell: every
+# cell is d = 4. Returns @{ "model|effort" = t }.
+function Get-HeatLevels($cells, $models, $efforts) {
+    $models = @($models); $efforts = @($efforts)
+    $out = @{}; $list = @($cells | Where-Object { $_ -and $_.model -and $_.effort })
+    $rec = @($list | Where-Object { $_.rec })[0]
+    foreach ($c in $list) {
+        $d = 4
+        if ($rec) {
+            $d = [Math]::Min(4, [Math]::Abs([array]::IndexOf($models, $c.model) - [array]::IndexOf($models, $rec.model)) +
+                                [Math]::Abs([array]::IndexOf($efforts, $c.effort) - [array]::IndexOf($efforts, $rec.effort)))
+        }
+        $out[$c.model + '|' + $c.effort] = 1 - $d / 4
+    }
+    return $out
+}
+
+# The background for each distance from the pick: the bright Sui blue at d = 0, then four fading steps.
+function Get-HeatColor([double]$t) {
+    $rgb = @(@(30, 108, 255), @(24, 84, 200), @(19, 63, 150), @(15, 43, 100), @(11, 25, 55))[[int][Math]::Round(4 * (1 - $t))]
+    return [System.Drawing.Color]::FromArgb($rgb[0], $rgb[1], $rgb[2])
+}
+
+# Column widths of the heat-map table. The cells are the widest text in the chip, so the table sets the chip's width.
+function Get-TableGeometry($t) {
+    $lw = 0; foreach ($e in $t.efforts) { $lw = [Math]::Max($lw, (Measure-W (Get-EffortWord $e) $script:headFont)) }
+    $lw += Px 6
+    $colW = @{}
+    foreach ($m in $t.models) {
+        $w = Measure-W $t.heads[$m] $script:headFont
+        foreach ($e in $t.efforts) {
+            $c = $t.cells[$m + '|' + $e]
+            if (-not $c) { continue }
+            $cw = Measure-W $c.text $script:cellFont
+            if ($c.current) { $cw += $script:nowW }
+            $w = [Math]::Max($w, $cw)
+        }
+        $colW[$m] = $w + (Px 16)      # a 3 px edge and 4 clear pixels on each side of the longest text
+    }
+    $width = $lw + (Px 3) * ($t.models.Count - 1)
+    foreach ($m in $t.models) { $width += $colW[$m] }
+    $least = Px 360    # with few models the columns share the spare room: the footer and the split line need this much
+    if ($width -lt $least) {
+        $more = [int][Math]::Ceiling(($least - $width) / $t.models.Count)
+        foreach ($m in $t.models) { $colW[$m] += $more }
+        $width += $more * $t.models.Count
+    }
+    return @{ lw = $lw; colW = $colW; width = [int]$width }
+}
+
+# On top of a cell the button has painted: the small word "now" at the right end of the cell he is on, and, when that cell
+# is not the pick, a thin dashed edge (the thick gold edge belongs to the pick alone).
+$script:onPaintCell = {
+    param($s, $e)
+    try {
+        $end = Px 5; if ($s.FlatAppearance.BorderSize) { $end = $s.FlatAppearance.BorderSize + (Px 4) }    # inside the gold edge
+        $r = New-Object System.Drawing.Rectangle(0, 0, ($s.Width - $end), $s.Height)
+        $flags = [System.Windows.Forms.TextFormatFlags]'Right, VerticalCenter, SingleLine, NoPadding'
+        [System.Windows.Forms.TextRenderer]::DrawText($e.Graphics, $s.AccessibleDescription, $script:footFont, $r, $s.ForeColor, $flags)
+        if ($s.FlatAppearance.BorderSize -eq 0) {
+            $pen = New-Object System.Drawing.Pen($script:sui.dim); $pen.DashStyle = 'Dash'
+            $e.Graphics.DrawRectangle($pen, 0, 0, $s.Width - 1, $s.Height - 1); $pen.Dispose()
+        }
+    } catch { }
+}
+
+# The heat-map table: a header of model names, then one row per effort: its word, then a cell per model.
+# $t = @{ models = @('haiku', ...); efforts = @('low', ...); cells = @{ 'model|effort' = @{ text; name; tag; color; pick; disabled; current } } }
+function Add-HeatTable($f, $t, $geo, [int]$pad, [int]$y) {
+    # Heights come from the text, never less than the scaled design size, so no font is taller than its box.
+    $headH = [Math]::Max((Px 19), (Get-TextH $script:headFont) + 2)
+    # Clear padding above and below the text inside the thickest border (3 px, the pick). Windows' flat button also keeps
+    # 3 px of its own inside the border, so anything less cuts the text off.
+    $cellH = [Math]::Max((Px 27), (Get-TextH $script:cellFont) + 6 + 2 * (Px 4))
+    $x = $pad + $geo.lw
+    foreach ($m in $t.models) {
+        $h = New-Label $t.heads[$m] $script:headFont $script:sui.dim 'MiddleCenter' $x $y $geo.colW[$m] $headH
+        $f.Controls.Add($h); $x += $geo.colW[$m] + (Px 3)
+    }
+    $y += $headH
+    foreach ($e in $t.efforts) {
+        $rowH = $cellH + (Px 2)
+        $l = New-Label (Get-EffortWord $e) $script:headFont $script:sui.dim 'MiddleLeft' $pad $y $geo.lw $rowH
+        $f.Controls.Add($l)
+        $x = $pad + $geo.lw
+        foreach ($m in $t.models) {
+            $c = $t.cells[$m + '|' + $e]
+            if ($c) {
+                $btn = New-Object System.Windows.Forms.Button
+                $btn.Name = 'cell'; $btn.UseCompatibleTextRendering = $false
+                $btn.Text = $c.text; $btn.AccessibleName = $c.name; $btn.Tag = $c.tag; $btn.TabStop = $false; $btn.FlatStyle = 'Flat'
+                $btn.Font = $script:cellFont; $btn.ForeColor = $script:sui.text; $btn.BackColor = $c.color
+                $btn.FlatAppearance.BorderSize = 1; $btn.FlatAppearance.BorderColor = $script:sui.line
+                if ($c.pick) {      # the pick is marked by its thick gold edge alone
+                    $btn.Name = 'pick'
+                    $btn.FlatAppearance.BorderSize = 3; $btn.FlatAppearance.BorderColor = $script:sui.best
+                }
+                if ($c.current) {
+                    $btn.AccessibleDescription = 'now'
+                    $btn.Padding = New-Object System.Windows.Forms.Padding(0, 0, $script:nowW, 0)
+                    if (-not $c.pick) { $btn.FlatAppearance.BorderSize = 0 }      # the dashed edge is painted instead
+                    $btn.Add_Paint($script:onPaintCell)
+                }
+                $btn.FlatAppearance.MouseOverBackColor = $script:sui.ramp3
+                if ($c.disabled) {   # stays readable (a disabled flat button greys its text); dim, no hover, click does nothing
+                    $btn.ForeColor = $script:sui.dim; $btn.Tag = ''
+                    $btn.FlatAppearance.MouseOverBackColor = $c.color; $btn.FlatAppearance.MouseDownBackColor = $c.color
+                }
+                $btn.Location = New-Object System.Drawing.Point($x, ($y + (Px 1))); $btn.Size = New-Object System.Drawing.Size($geo.colW[$m], $cellH)
+                $btn.Add_Click({ param($s, $ev) try { if ([string]$s.Tag) { Invoke-ChipClick ([string]$s.Tag) } } catch { Write-Log ('click failed: ' + $_.Exception.Message) } })
+                $f.Controls.Add($btn)
+            }
+            $x += $geo.colW[$m] + (Px 3)
+        }
+        $y += $rowH
+    }
+    return ($y + (Px 2))
+}
+
+function New-Label([string]$text, $font, $color, [string]$align, [int]$x, [int]$y, [int]$w, [int]$h) {
+    $l = New-Object System.Windows.Forms.Label
+    $l.AutoSize = $false; $l.UseCompatibleTextRendering = $false; $l.UseMnemonic = $false
+    $l.Font = $font; $l.ForeColor = $color; $l.Text = $text; $l.TextAlign = $align
+    $l.Location = New-Object System.Drawing.Point($x, $y); $l.Size = New-Object System.Drawing.Size($w, $h)
+    return $l
+}
+
+# A chip button, sized for its label but not yet placed. $b = @{ label; tag; primary; disabled; name }
+function New-ChipButton($b, $font, [int]$h) {
+    $btn = New-Object System.Windows.Forms.Button
+    $btn.Text = $b.label; $btn.Tag = $b.tag; $btn.TabStop = $false; $btn.FlatStyle = 'Flat'
+    if ($b.name) { $btn.AccessibleName = $b.name }
+    $btn.FlatAppearance.BorderSize = 1; $btn.Font = $font; $btn.ForeColor = $script:sui.text
+    $btn.FlatAppearance.BorderColor = $script:sui.line; $btn.FlatAppearance.MouseOverBackColor = $script:sui.navy
+    if ($b.disabled) {
+        # Stays enabled: a disabled flat button draws its text in system grey, unreadable on the dark panel.
+        # It looks dim, does not light up, and its click does nothing.
+        $btn.BackColor = $script:sui.panel2; $btn.ForeColor = $script:sui.dim; $btn.Tag = ''
+        $btn.FlatAppearance.MouseOverBackColor = $script:sui.panel2; $btn.FlatAppearance.MouseDownBackColor = $script:sui.panel2
+    } elseif ($b.gold) { $btn.BackColor = $script:sui.panel2; $btn.FlatAppearance.BorderSize = 3; $btn.FlatAppearance.BorderColor = $script:sui.best
+    } elseif ($b.primary) { $btn.BackColor = $script:sui.navy; $btn.FlatAppearance.BorderColor = $script:sui.blue } else { $btn.BackColor = $script:sui.panel2 }
+    $btn.Size = New-Object System.Drawing.Size(((Measure-W $b.label $font) + (Px 18)), $h)
+    $btn.Add_Click({ param($s, $e) try { if ([string]$s.Tag) { Invoke-ChipClick ([string]$s.Tag) } } catch { Write-Log ('click failed: ' + $_.Exception.Message) } })
+    return $btn
+}
+
+function Build-Chip($view, $maxRowW) {
+    $f = $script:chip
+    $script:tip.RemoveAll(); $script:splitTip = ''
+    foreach ($c in @($f.Controls)) { $f.Controls.Remove($c); $c.Dispose() }
+    $pad = Px 10; $rowH = [Math]::Max((Px 24), (Get-TextH $script:font) + (Px 6)); $y = Px 4; $maxW = 0
+    $light = $script:sui.text
+    $tableRow = @($view.rows | Where-Object { $_.table })[0]
+    $geo = $null
+    $wrapW = [Math]::Min($maxRowW - 2 * $pad, (Px 420))
+    if ($tableRow) {        # with the table, every other line fits inside the table's width
+        $geo = Get-TableGeometry $tableRow.table
+        $wrapW = $geo.width; $maxRowW = $geo.width + 2 * $pad; $maxW = $maxRowW
+    }
+    $atRight = @()          # the header's close button and the footer's Info button: placed once the width is known
+    foreach ($row in @($view.rows)) {
+        if ($row.table) { $y = Add-HeatTable $f $row.table $geo $pad $y; continue }
+        $x = $pad
+        $btns = @($row.buttons)
+        if ($row.kind -eq 'header' -or $row.kind -eq 'footer') {
+            $font = $script:titleFont; $color = $light; $h = 24; $bh = 20
+            if ($row.spin) { $font = $script:font }
+            if ($row.kind -eq 'footer') { $font = $script:footFont; $color = $script:sui.dim; $h = 22; $bh = 18 }
+            $bh = [Math]::Max((Px $bh), (Get-TextH $font) + (Px 3)); $h = [Math]::Max((Px $h), $bh + (Px 4))
+            $bw = 0
+            if ($btns.Count -gt 0) {
+                $bf = $script:font; if ($row.kind -eq 'footer') { $bf = $script:footFont }
+                $btn = New-ChipButton $btns[0] $bf $bh
+                $btn.ForeColor = $script:sui.dim; $btn.BackColor = $script:sui.panel
+                if ($row.kind -eq 'header') { $btn.FlatAppearance.BorderSize = 0; $btn.Width = Px 22 }
+                $btn.Top = $y + [int](($h - $bh) / 2)
+                $atRight += $btn; $bw = $btn.Width + (Px 8)
+            }
+            $w = 0
+            if ($row.text) {
+                $shown = $row.text; $widest = $row.text
+                if ($row.spin) { $shown = $script:spinFrames[$script:ticks % $script:spinFrames.Count] + ' ' + $row.text; $widest = 'W ' + $row.text }
+                $w = [Math]::Min((Measure-W $widest $font) + (Px 4), $wrapW - $bw)
+                $h = [Math]::Max($h, (Measure-Wrap $widest $font $w).Height + (Px 4))     # two lines if one is too short
+                $l = New-Label $shown $font $color 'MiddleLeft' $pad $y $w $h
+                if ($row.spin) { $l.Tag = 'spin' }
+                $f.Controls.Add($l)
+            }
+            if ($bw -gt 0) { $f.Controls.Add($btn) }
+            $maxW = [Math]::Max($maxW, $pad + $w + $bw + $pad)
+            $y += $h
+            continue
+        }
+        if ($row.kind -eq 'add') {
+            # [Add to my message] then, beside it, what it will add (wrapped when long); the whole instruction is on hover.
+            $btn = New-ChipButton $btns[0] $script:font ($rowH - (Px 2))
+            $btn.Location = New-Object System.Drawing.Point($pad, ($y + (Px 1)))
+            $f.Controls.Add($btn)
+            $lx = $pad + $btn.Width + (Px 6)
+            $w = [Math]::Max((Px 60), $wrapW - $btn.Width - (Px 6))
+            $addH = [Math]::Max($rowH, (Measure-Wrap $row.text $script:smallFont $w).Height + (Px 2))
+            $l = New-Label $row.text $script:smallFont $script:sui.dim 'MiddleLeft' $lx $y $w $addH
+            $f.Controls.Add($l)
+            $tipText = Split-Lines $row.tip
+            $script:tip.SetToolTip($l, $tipText); $script:tip.SetToolTip($btn, $tipText)
+            $script:splitTip = $script:tip.GetToolTip($btn)
+            $maxW = [Math]::Max($maxW, $lx + $w + $pad)
+            $y += $addH + (Px 2)
+            continue
+        }
+        $mf = $script:font; $color = $light
+        if ($row.kind -eq 'info') { $mf = $script:smallFont; $color = $script:sui.dim }
+        if ($row.kind -eq 'best') { $mf = $script:bestFont; $color = $script:sui.best }
+        if ($row.warn) { $color = $script:sui.warn }
+        $oneW = (Measure-W $row.text $mf) + 6
+        if ($row.wrap -or $oneW -gt $maxRowW - 2 * $pad) {
+            # A long text: the full width and as many lines as it needs, buttons go below.
+            $w = $wrapW
+            $lh = (Measure-Wrap $row.text $mf $w).Height + (Px 4)
+            $l = New-Label $row.text $mf $color 'TopLeft' $x $y $w $lh
+            $f.Controls.Add($l)
+            $y += $lh; $x = $pad; $rowRight = $pad + $w + 4
+            if ($btns.Count -eq 0) { $maxW = [Math]::Max($maxW, $rowRight + $pad - 4); continue }
+        } else {
+            $w = $oneW
+            $l = New-Label $row.text $mf $color 'MiddleLeft' $x $y $w $rowH
+            $f.Controls.Add($l); $x += $w + 4
+            $rowRight = $x
+        }
+        foreach ($b in $btns) {
+            $btn = New-ChipButton $b $script:font ($rowH - (Px 2))
+            $bw = $btn.Width
+            if ($x + $bw + $pad -gt $maxRowW -and $x -gt $pad) { $y += $rowH; $x = $pad }   # wrap: next line, never past the edge
+            $btn.Location = New-Object System.Drawing.Point($x, ($y + 1))
+            $f.Controls.Add($btn); $x += $bw + 4
+            $rowRight = [Math]::Max($rowRight, $x)
+        }
+        $maxW = [Math]::Max($maxW, $rowRight + $pad - 4)
+        $y += $rowH
+    }
+    foreach ($b in $atRight) { $b.Left = $maxW - $pad - $b.Width }
+    foreach ($c in @($f.Controls)) {     # the text is a drag area; a button keeps the ordinary pointer (else it inherits the form's)
+        if ($c -is [System.Windows.Forms.Label]) { Add-Drag $c } else { $c.Cursor = [System.Windows.Forms.Cursors]::Default }
+    }
+    $script:chipSize = New-Object System.Drawing.Size($maxW, ($y + (Px 4)))
+}
+
+# One panel with a 1 px SUI outline.
+$script:chip.Add_Paint({ param($s, $e)
+    try { $pen = New-Object System.Drawing.Pen($script:sui.line); $e.Graphics.DrawRectangle($pen, 0, 0, $s.Width - 1, $s.Height - 1); $pen.Dispose() } catch { }
+})
+
+$script:spinFrames = @('|', '/', '-', '\')
+
+function Show-Chip($view, $compRect) {
+    $script:compRect = $compRect
+    if ($script:drag) {      # in his hand: no move, no rebuild (that would dispose the control holding the mouse)
+        if (([DateTime]::Now - $script:drag.at).TotalMilliseconds -lt $script:dragLostMs) { return }
+        $script:drag = $null
+    }
+    $sig = (@($view.rows | ForEach-Object {
+        $tsig = ''
+        if ($_.table) { $tb = $_.table; $tsig = (@($tb.models | ForEach-Object { $tb.heads[$_] }) -join ',') + '{' + (@($tb.cells.Keys | Sort-Object | ForEach-Object { $tb.cells[$_].name + $tb.cells[$_].color.ToArgb() + $tb.cells[$_].pick }) -join ',') + '}' }
+        $_.kind + ':' + $_.text + $_.tip + $tsig + '[' + (@($_.buttons | ForEach-Object { $_.label + $_.primary + $_.disabled + $_.gold }) -join ',') + ']' }) -join '|')
+    if ($view.wide) { $maxRowW = [Math]::Max((Px 640), [Math]::Min((Px 840), [int]$compRect.Width)) }
+    else { $maxRowW = [Math]::Max((Px 320), [Math]::Min((Px 640), [int]$compRect.Width)) }
+    if ($sig -ne $script:chipSig) { Build-Chip $view $maxRowW; $script:chipSig = $sig; $script:chipRect = $null }
+    foreach ($c in @($script:chip.Controls)) {     # the spinner turns without rebuilding the chip
+        if ($c -is [System.Windows.Forms.Label] -and $c.Tag -eq 'spin') {
+            $c.Text = $script:spinFrames[$script:ticks % $script:spinFrames.Count] + ' ' + (@($view.rows | Where-Object { $_.spin })[0]).text
+        }
+    }
+    $w = $script:chipSize.Width; $h = $script:chipSize.Height
+    # Above the composer at its top right corner (owner, 29 Nov 2026), and always entirely on the composer's screen: with the
+    # table the chip is tall, so where there is not enough room above it is clamped to the top of the screen (it then overlaps
+    # the box rather than leaving the screen).
+    $x = [int]$compRect.Right - $w; $y = [int]($compRect.Top - $h - 6)
+    $under = New-Object System.Drawing.Rectangle([int]$compRect.Left, [int]$compRect.Top, [int]$compRect.Width, [int]$compRect.Height)
+    if ($script:place) {     # where he dragged it to (rule 97), on the screen under that spot
+        $x = [int]$compRect.Left + $script:place.dx; $y = [int]$compRect.Top + $script:place.dy - $h
+        $under = New-Object System.Drawing.Rectangle($x, $y, $w, $h)
+    }
+    $x, $y = Get-OnScreen $x $y $w $h $under
+    $rect = @($x, $y, $w, $h)
+    $f = $script:chip
+    # Form.Show() (not a raw ShowWindow) so the child controls get real windows and show up in UI Automation.
+    # The form never activates (ShowWithoutActivation + WS_EX_NOACTIVATE).
+    if (-not $f.Visible) {
+        $f.SetBounds($x, $y, $w, $h)
+        $f.Show()
+        $script:chipRect = $rect
+    } elseif (-not $script:chipRect -or ($script:chipRect -join ',') -ne ($rect -join ',')) {
+        $f.SetBounds($x, $y, $w, $h)
+        $script:chipRect = $rect
+    }
+    $script:chipShown = $true
+    $script:gridShown = (@($view.rows | Where-Object { $_.table }).Count -gt 0)
+}
+
+function Hide-Chip {
+    if ($script:chip.Visible) { $script:chip.Hide() }
+    $script:chipShown = $false; $script:chipSig = ''; $script:chipRect = $null; $script:gridShown = $false; $script:drag = $null
+    $script:splitTip = ''
+}
+
+# ---------------------------------------------------------------- the dislike line
+
+# Owner, 29 Nov 2026: "Didn't like this answer?" is its own one-line window, always centred below the message box, never
+# dragged, never over anything in the app. Same never-activating window class and the same visibility rules as the chip.
+$script:pill = New-Object ChipForm
+$script:pill.Text = $ChipTitle + ' dislike'
+$script:pill.FormBorderStyle = 'None'
+$script:pill.ShowInTaskbar = $false
+$script:pill.StartPosition = 'Manual'
+$script:pill.BackColor = $script:sui.panel
+if ($InvisibleChip) { $script:pill.Opacity = 0 }
+$null = $script:pill.Handle
+$script:pill.Add_Paint({ param($s, $e)
+    try { $pen = New-Object System.Drawing.Pen($script:sui.line); $e.Graphics.DrawRectangle($pen, 0, 0, $s.Width - 1, $s.Height - 1); $pen.Dispose() } catch { }
+})
+$script:iconFont = New-Object System.Drawing.Font('Segoe MDL2 Assets', [single](9 * $script:fontK))
+$script:pillRect = $null        # where it is on screen (@(x, y, w, h)), $null while hidden
+$script:pillSig = ''
+$script:pillSizes = @()         # the sizes it can take, the fullest first
+$script:pillSpot = -1           # which of them its controls are laid out for
+$script:obstacles = @(); $script:obstKey = ''; $script:obstAt = [DateTime]::MinValue
+$script:obstTypes = @($CT::Button, $CT::SplitButton, $CT::Hyperlink, $CT::RadioButton, $CT::CheckBox, $CT::ComboBox, $CT::MenuItem, $CT::TabItem,
+                      $CT::TreeItem, $CT::ListItem, $CT::Edit, $CT::Slider, $CT::ProgressBar, $CT::Text, $CT::Image)
+
+# Where the line goes, every rectangle as @(left, top, right, bottom). $comp: the message box; $area: what is free to use (the
+# app's window on its screen); $obst: what must not be covered; $model: the model button ($null when not read); $sizes: the
+# line's sizes (@(w, h)), the fullest first. Always centred on the box and no wider than it. First choice is the strip with
+# the model name, then the nearest free gap below the box; in each the fullest size that fits. Returns @(x, y, index into
+# $sizes), or $null when nothing is free: it is then hidden rather than put over something.
+function Get-PillSpot($comp, $area, $obst, $model, $sizes, [int]$gap) {
+    $free = {
+        param([int]$x, [int]$y, [int]$w, [int]$h)
+        if ($y -lt $comp[3] -or $y + $h -gt $area[3] -or $x -lt $area[0] -or $x + $w -gt $area[2] -or $x -lt $comp[0] -or $x + $w -gt $comp[2]) { return $false }
+        foreach ($o in $obst) {
+            if ($o -and $x - $gap -lt $o[2] -and $x + $w + $gap -gt $o[0] -and $y - 2 -lt $o[3] -and $y + $h + 2 -gt $o[1]) { return $false }
+        }
+        return $true
+    }
+    $mid = ($comp[0] + $comp[2]) / 2
+    $tops = @(@($comp[3] + 2) + @($obst | Where-Object { $_ -and $_[3] -ge $comp[3] } | ForEach-Object { $_[3] + 2 }) | Sort-Object -Unique)
+    if ($model -and ($model[1] + $model[3]) / 2 -gt $comp[3]) { $tops = @('model') + $tops }
+    foreach ($t in $tops) {
+        for ($i = 0; $i -lt $sizes.Count; $i++) {
+            $w = $sizes[$i][0]; $h = $sizes[$i][1]
+            $x = [int][Math]::Floor($mid - $w / 2)
+            if ($t -is [string]) { $y = [int][Math]::Floor(($model[1] + $model[3]) / 2 - $h / 2) } else { $y = [int]$t }
+            if (& $free $x $y $w $h) { return @($x, $y, $i) }
+        }
+    }
+    return $null
+}
+
+function ConvertTo-Ltrb($r) { return @([int][Math]::Floor($r.Left), [int][Math]::Floor($r.Top), [int][Math]::Ceiling($r.Right), [int][Math]::Ceiling($r.Bottom)) }
+
+# Everything in the box's column below the box that the line must not cover: controls, texts and pictures. Read again when
+# the box, the model button or the window moved, otherwise every 1.5 s (slower when a read is slow). Chat text can scroll
+# underneath the box's strip: text, pictures, list items and message buttons that come before the box in the page are
+# therefore not counted, nor is the "can make mistakes" notice (cover_ok_rx), which is a link on claude.ai.
+function Get-Obstacles($comp, $model, $win) {
+    $key = ($comp -join ',') + '|' + ($model -join ',') + '|' + ($win -join ',')
+    if ($key -eq $script:obstKey -and [DateTime]::Now -lt $script:obstAt) { return , $script:obstacles }
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $cond = [System.Windows.Automation.AndCondition]::new(
+        [System.Windows.Automation.OrCondition]::new([System.Windows.Automation.Condition[]]@($script:obstTypes | ForEach-Object { $PC::new($AE::ControlTypeProperty, $_) })),
+        $PC::new($AE::IsOffscreenProperty, $false))
+    $found = Find-Cached $TS::Descendants $cond @($AE::BoundingRectangleProperty, $AE::ControlTypeProperty, $AE::NameProperty)
+    $at = -1; $near = @()
+    for ($i = 0; $i -lt $found.Count; $i++) {
+        $c = $found[$i].Cached; $b = $c.BoundingRectangle
+        if ($b.IsEmpty -or $b.Width -le 2 -or $b.Height -le 2) { continue }
+        $r = ConvertTo-Ltrb $b
+        if ($at -lt 0 -and $c.ControlType -eq $CT::Edit -and ($r -join ',') -eq ($comp -join ',')) { $at = $i }
+        if ($r[3] -le $comp[3] -or $r[0] -ge $comp[2] -or $r[2] -le $comp[0]) { continue }
+        if ([string]$c.Name -match $cfg.cover_ok_rx) { continue }
+        $soft = (@($CT::Text, $CT::Image, $CT::ListItem) -contains $c.ControlType -or @($cfg.action_buttons) -contains $c.Name)
+        $near += @{ r = $r; i = $i; soft = $soft }
+    }
+    $script:obstacles = @($near | Where-Object { -not ($_.soft -and $_.i -lt $at) } | ForEach-Object { , $_.r })
+    $script:obstKey = $key
+    $script:obstAt = [DateTime]::Now.AddMilliseconds([Math]::Max(1500, 5 * $sw.ElapsedMilliseconds))
+    return , $script:obstacles
+}
+
+# The line's content right now: the question, or the thanks just after his click. $null: nothing to show.
+function Get-PillView {
+    if ([DateTime]::Now -lt $script:thanksUntil) { return @{ text = 'Thanks, Relay will use this'; buttons = @() } }
+    if ($script:rating -and -not $script:paused -and $script:rating.surface -eq $script:surface) {
+        return @{ text = "Didn't like this answer?"
+                  buttons = @(@{ label = "I didn't like it"; tag = 'rate:dislike'; primary = $false }, @{ label = 'x'; tag = 'rate:close'; primary = $false }) }
+    }
+    return $null
+}
+
+# Builds the controls and measures the sizes it can take: with the question, for a narrow gap the two buttons alone, and for
+# the narrowest only a thumbs-down button.
+function Build-Pill($v) {
+    $f = $script:pill
+    foreach ($c in @($f.Controls)) { $f.Controls.Remove($c); $c.Dispose() }
+    $pad = Px 6; $bh = [Math]::Max((Px 20), (Get-TextH $script:font) + (Px 4)); $h = $bh + 2 * (Px 2)
+    $lw = (Measure-W $v.text $script:font) + (Px 4)
+    $f.Controls.Add((New-Label $v.text $script:font $script:sui.text 'MiddleLeft' $pad (Px 2) $lw $bh))
+    $bw = 0
+    foreach ($b in @($v.buttons)) {
+        $btn = New-ChipButton $b $script:font $bh
+        $btn.Top = Px 2
+        $f.Controls.Add($btn); $bw += (Px 4) + $btn.Width
+    }
+    $script:pillSizes = @(, @(($pad + $lw + $bw + $pad), $h))
+    if ($bw -gt 0) {
+        $script:pillSizes += , @(($pad + $bw - (Px 4) + $pad), $h)
+        $btn = New-ChipButton @{ label = [string][char]0xE8E0; name = $v.buttons[0].label; tag = $v.buttons[0].tag } $script:iconFont $bh
+        $btn.Name = 'icon'; $btn.Top = Px 2
+        $script:tip.SetToolTip($btn, $v.buttons[0].label)
+        $f.Controls.Add($btn)
+        $script:pillSizes += , @(($pad + $btn.Width + $pad), $h)
+    }
+    $script:pillSpot = -1
+}
+
+function Show-Pill($v, $compRect) {
+    $sig = $v.text + '[' + (@($v.buttons | ForEach-Object { $_.label }) -join ',') + ']'
+    if ($sig -ne $script:pillSig) { Build-Pill $v; $script:pillSig = $sig; $script:pillRect = $null }
+    $comp = ConvertTo-Ltrb $compRect
+    $win = ConvertTo-Ltrb $script:root.Current.BoundingRectangle
+    $scr = [System.Windows.Forms.Screen]::FromRectangle((New-Object System.Drawing.Rectangle($comp[0], $comp[1], ($comp[2] - $comp[0]), ($comp[3] - $comp[1])))).WorkingArea
+    $area = @([Math]::Max($win[0], $scr.Left), [Math]::Max($win[1], $scr.Top), [Math]::Min($win[2], $scr.Right), [Math]::Min($win[3], $scr.Bottom))
+    $model = $null
+    $mb = Get-ModelButton
+    if ($mb) { try { $mr = $mb.Current.BoundingRectangle; if (-not $mr.IsEmpty) { $model = ConvertTo-Ltrb $mr } } catch { } }
+    $obst = Get-Obstacles $comp $model $win
+    if ($script:chipShown -and $script:chipRect) {      # nor the chip, wherever he dragged it
+        $c = $script:chipRect; $obst = @($obst) + , @($c[0], $c[1], ($c[0] + $c[2]), ($c[1] + $c[3]))
+    }
+    $spot = Get-PillSpot $comp $area $obst $model $script:pillSizes (Px 6)
+    if ($null -eq $spot) { Hide-Pill; return }
+    $f = $script:pill; $size = $script:pillSizes[$spot[2]]
+    if ($spot[2] -ne $script:pillSpot) {
+        $x = Px 6
+        foreach ($c in @($f.Controls)) {
+            $on = ($spot[2] -le 1)
+            if ($c -is [System.Windows.Forms.Label]) { $on = ($spot[2] -eq 0) } elseif ($c.Name -eq 'icon') { $on = ($spot[2] -eq 2) }
+            $c.Visible = $on
+            if ($on) { $c.Left = $x; $x += $c.Width + (Px 4) }
+        }
+        $script:pillSpot = $spot[2]
+    }
+    $rect = @($spot[0], $spot[1], $size[0], $size[1])
+    if (-not $f.Visible -or ($script:pillRect -join ',') -ne ($rect -join ',')) { $f.SetBounds($rect[0], $rect[1], $rect[2], $rect[3]) }
+    if (-not $f.Visible) { $f.Show() }
+    $script:pillRect = $rect
+}
+
+function Hide-Pill {
+    if ($script:pill.Visible) { $script:pill.Hide() }
+    $script:pillRect = $null
+}
+
+# ---------------------------------------------------------------- behaviour
+
+$script:ticks = 0
+$script:fgPid = 0
+$script:front = $false
+$script:tabName = ''
+$script:idleWhy = ''
+$script:lastDraft = ''
+$script:queried = ''
+$script:plan = $null
+$script:mode = 'pick'          # pick | switched | failed
+$script:failUntil = [DateTime]::MinValue
+$script:prev = $null           # model before our switch (for Undo)
+$script:noAuto = $false
+$script:retryAt = [DateTime]::MinValue
+$script:routeOk = ''
+$script:lateFor = ''           # draft whose Opus answer was late: asked once more at lateAt
+$script:lateAt = [DateTime]::MinValue
+$script:warned = @{}
+$script:warnUntil = [DateTime]::MinValue
+$script:lastEvent = ''
+$script:lastSwitchMs = 0
+$script:lastStateJson = ''
+$script:cur = $null
+$script:viewText = ''
+$script:lastScanInfo = $null
+$script:filePaused = $false     # this PC's own pause file is in force
+$script:paused = $false         # the last /route said Relay is paused: nothing shown, no draft sent, no rating
+$script:hadDraft = $false
+$script:armed = $null           # a message was sent: waiting for its reply to finish
+$script:armedCheckAt = [DateTime]::MinValue
+$script:rating = $null          # @{ model; effort; until; surface; key }: "Didn't like this answer?" is showing
+$script:thanksUntil = [DateTime]::MinValue   # the thanks after a dislike is shown until then
+$script:surface = 'desktop'     # 'desktop' in the Chat tab, 'code' in the Code tab (what /route, /draft and /event carry)
+$script:lastChangeAt = [DateTime]::Now   # rule 70: when the draft last changed
+$script:spin = $false           # the draft is still changing: spinner, no /route call
+$script:working = $false        # the draft has settled and the full /route call is on its way (the chip says so)
+$script:gridShown = $false      # the chip on screen has the model and effort table in it
+$script:aliveAt = [DateTime]::MinValue
+$script:codePollAt = [DateTime]::MinValue
+$script:codeSkip = @{}          # Code tab ratings already shown (key session|model): never shown again by this helper
+$script:lastAttach = $null      # what the last /route carried: pasted_chars, files, attachments (state file, tests)
+
+function Title([string]$f) { if ($f) { return $f.Substring(0, 1).ToUpper() + $f.Substring(1) } return '' }
+
+function Reset-Draft {
+    $script:lastDraft = ''; $script:queried = ''; $script:fastFor = ''; $script:plan = $null
+    $script:mode = 'pick'; $script:noAuto = $false; $script:prev = $null
+    $script:spin = $false; $script:closed = $false; $script:infoOpen = $false
+    $script:seenPick = ''
+}
+
+$script:closed = $false   # he closed the picks for this draft ("Close"); a changed draft brings them back
+$script:infoOpen = $false # the Info part: closed until he clicks, and closed again for a new draft and after Close
+$script:note = $null    # @{ text; until; info }: a short message ("Copied", "Could not add it ..."); info: shown inside Info
+$script:layout = @()    # the kinds of the chip's rows, top to bottom (state file, tests)
+
+function Set-Note([string]$t, [int]$ms, [bool]$info = $false) { $script:note = @{ text = $t; until = [DateTime]::Now.AddMilliseconds($ms); info = $info } }
+
+# "Copy" writes the text to the clipboard; tests pass -ClipFile so his real clipboard is never touched.
+function Copy-Text([string]$t) {
+    try {
+        if ($ClipFile) { [System.IO.File]::WriteAllText($ClipFile, $t, (New-Object System.Text.UTF8Encoding($false))) }
+        else { [System.Windows.Forms.Clipboard]::SetText($t) }
+        return $true
+    } catch { Write-Log ('copy failed: ' + $_.Exception.Message); return $false }
+}
+
+# Only ever called from his click on "Add to my message" (Code tab): appends split.how to the draft. Verified by reading the
+# box back; if the box refuses the text, the text is copied instead and he is told.
+function Add-ToDraft {
+    $how = ''
+    if ($script:plan -and $script:plan.split) { $how = [string]$script:plan.split.how }
+    if (-not $how) { return }
+    $ok = $false
+    try {
+        $el = Get-Composer
+        $vp = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+        $cur = [string]$vp.Current.Value
+        $sep = ''; if ($cur.Trim().Length -gt 0) { $sep = "`n`n" }
+        $vp.SetValue($cur.TrimEnd() + $sep + $how)
+        $ok = ([string]$vp.Current.Value).Contains($how.Trim())
+    } catch { Write-Log ('add to draft failed: ' + $_.Exception.Message) }
+    if ($ok) { Set-Note 'Added to your message' 3000 }
+    elseif (Copy-Text $how) { Set-Note 'Could not add it to the box, copied it instead' 5000 }
+    else { Set-Note 'Could not add it to the box' 4000 }
+}
+
+function Do-Switch([string]$family, [string]$effort, [string]$how) {
+    $before = Get-CurrentModel
+    $r = Switch-Model $family $effort
+    $script:lastSwitchMs = $r.ms
+    if ($r.ok) {
+        $missed = ''
+        if ($effort -and -not $r.effort_ok) { $missed = 'Could not set ' + (Get-EffortWord $effort) + ' effort, pick it yourself' }
+        $script:effortMissed = $missed
+        if ($how -eq 'undo' -and $missed) { Set-Note $missed 6000 }
+        if ($how -ne 'undo') {
+            $script:prev = @{ family = $before.family; effort = $before.effort }
+            $script:mode = 'switched'
+            Send-Event 'switched' @{ from = $before.family; to = $family; effort = $effort; how = $how; ms = $r.ms }
+        } else {
+            $script:mode = 'pick'; $script:noAuto = $true
+            if (-not ($script:plan -and $script:plan.cells -and @($script:plan.cells).Count -gt 0)) { $script:plan = $null }   # the grid stays (rule 83)
+            Send-Event 'undone' @{ from = $family; to = $before.family; ms = $r.ms }
+        }
+    } else {
+        $script:mode = 'failed'
+        $script:failUntil = [DateTime]::Now.AddMilliseconds($FailMs)
+        Send-Event 'failed' @{ wanted = $family; how = $how; detail = $r.detail; ms = $r.ms }
+        Write-Log ("switch failed: $family ($($r.detail))")
+    }
+    return $r.ok
+}
+
+function Invoke-ChipClick([string]$tag) {
+    # No poll tick while a click is handled. A UI Automation call into the app that blocks lets the timer fire inside it:
+    # the nested ticks read the same window and held a switch back (28 Nov 2026: from 2 s to over 60 s on the tests'
+    # desktop). A timer that is already stopped (the click arrived during a tick) stays stopped; that tick restarts it.
+    $polling = $timer.Enabled
+    $timer.Stop()
+    try { Invoke-ChipAction $tag } finally { if ($polling) { $timer.Start() } }
+}
+
+function Invoke-ChipAction([string]$tag) {
+    if ($tag -eq 'undo') {
+        if ($script:prev) { [void](Do-Switch $script:prev.family $script:prev.effort 'undo') }
+    } elseif ($tag -like 'pick:*') {
+        $fam = $tag.Substring(5)
+        $eff = ''
+        if ($script:plan -and $script:plan.options -and $script:plan.options.ContainsKey($fam)) { $eff = $script:plan.options[$fam].effort }
+        [void](Do-Switch $fam $eff 'click')
+    } elseif ($tag -like 'cell:*') {
+        # A table cell: sets both model and effort in the app's picker. What the picker offers is read once per run, only
+        # after his own click has already used that menu (the table is always up, and showing it must never open the menu).
+        $parts = $tag.Substring(5).Split('|')
+        if ($parts.Count -eq 2) {
+            Send-Event 'picked' @{ to = $parts[0]; effort = $parts[1] }      # at his click, whatever the switch then does
+            if ((Do-Switch $parts[0] $parts[1] 'click') -and -not $script:offRead) { Read-Offered }
+        }
+    } elseif ($tag -eq 'close') {
+        $script:closed = $true; $script:infoOpen = $false
+    } elseif ($tag -eq 'info') {
+        $script:infoOpen = -not $script:infoOpen
+    } elseif ($tag -like 'picker:*') {
+        # Save the picker, then ask the route again for this draft (the old plan stays up until the new one is in).
+        $pk = $tag.Substring(7)
+        $res = $null
+        if (@('7p', '10p', '17p') -contains $pk) { $res = Invoke-Route @{ picker = $pk } '/api/picker' 3000 }
+        if ($res -and [string]$res.picker -eq $pk) { $script:queried = ''; $script:fastFor = $script:lastDraft }
+        else { Set-Note 'Could not change the picker' 4000 $true }
+    } elseif ($tag -eq 'pause') {
+        $res = Invoke-Route @{ minutes = $null } '/api/pause' 3000
+        if (-not ($res -and $res.paused -eq $true)) { Set-Note 'Could not pause Relay' 4000 $true }      # the next tick hides the chip
+    } elseif ($tag -eq 'split:add') {
+        Send-Event 'split_added' @{}
+        Add-ToDraft
+    } elseif ($tag -eq 'split:copy') {
+        if ($script:plan -and $script:plan.split -and (Copy-Text ([string]$script:plan.split.how))) { Set-Note 'Copied' 3000 $true }
+        else { Set-Note 'Could not copy' 3000 $true }
+    } elseif ($tag -like 'rate:*') {
+        $v = $tag.Substring(5); $r = $script:rating
+        if ($r) {
+            $script:rating = $null
+            if ($r.key) { $script:codeSkip[$r.key] = $true }
+            if ($v -eq 'dislike') {
+                $d = @{ to = $r.model; effort = $r.effort; value = 'bad'; surface = $r.surface }
+                if ($null -ne $r.task) { $d['task'] = $r.task }
+                if ($r.shownAt) { $d['ago_ms'] = [int]([DateTime]::Now - $r.shownAt).TotalMilliseconds }
+                Send-Event 'dislike' $d
+                $script:thanksUntil = [DateTime]::Now.AddMilliseconds(2000)
+            }
+            # 'close' sends nothing
+        }
+    }
+    Tick-Refresh
+}
+
+$script:effortMissed = ''   # set by Do-Switch when the model changed but the effort did not
+$script:levelWords = @{ low = 'low'; medium = 'medium'; high = 'high'; xhigh = 'extra'; max = 'max' }
+
+function Get-EffortWord([string]$e) {
+    if (-not $e) { return '' }
+    if ($script:levelWords.ContainsKey($e)) { return $script:levelWords[$e] }
+    return $e
+}
+
+# v6: no rupee prices per model. The server sends idx (100 = an Opus reply at the effort he uses) and idx_text.
+# Owner, 28 Nov 2026: no "idx" word; "93% (dot) 13" reads as confidence and index (the base line says what 100 is).
+$script:dot = [string][char]0x00B7
+function Get-IdxText($o) {
+    if ($o -and $null -ne $o.idx -and "$($o.idx)" -ne '') { return ($script:dot + ' ' + [int]$o.idx) }
+    return ''
+}
+function Get-IdxPhrase($o) {
+    if ($o -and $o.idx_text) { return [string]$o.idx_text }
+    return ''
+}
+
+function Get-View {
+    $now = [DateTime]::Now
+    $rows = @()
+    $text = ''; $buttons = @(); $notice = $null
+    if ($script:mode -eq 'failed') {
+        if ($now -lt $script:failUntil) { $notice = @{ text = 'Could not switch, pick it yourself'; buttons = @() } } else { $script:mode = 'pick' }
+    }
+    $wide = $false; $table = $null
+    if ($script:mode -eq 'switched' -and $script:prev) {
+        $nt = 'Switched from ' + (Title $script:prev.family)
+        if ($script:cur -and $script:cur.family -eq $script:prev.family -and $script:prev.effort) { $nt += ' ' + (Get-EffortWord $script:prev.effort) }
+        $nt += '.'
+        if ($script:effortMissed) { $nt += ' ' + $script:effortMissed + '.' }
+        $notice = @{ text = $nt; buttons = @(@{ label = 'Undo'; tag = 'undo'; primary = $false }) }
+    }
+    if ($script:plan -and $script:cur -and $script:plan.cells -and @($script:plan.cells).Count -gt 0) {
+        # Rule 83 and 28 Nov 2026: the whole table is always on the chip (no quick picks, no toggle), also after a
+        # switch and when he is already on the best pick. The notice sits above it; it goes away only when the draft changes
+        # or he closes the chip. The pick is the table's gold cell, also said in words just above the table (below).
+        $p = $script:plan
+        if (-not $script:closed) {
+            # Owner, 28 Nov 2026: a heat map, models as columns and their efforts below, each cell "93% (dot) 13".
+            $wide = $true
+            $models = @(); foreach ($mm in @('haiku', 'sonnet', 'opus', 'fable')) { if (@($p.cells | Where-Object { $_.model -eq $mm }).Count) { $models += $mm } }
+            foreach ($c in @($p.cells)) { if ($models -notcontains $c.model) { $models += $c.model } }
+            $efforts = @(); foreach ($ee in @('low', 'medium', 'high', 'xhigh', 'max')) { if (@($p.cells | Where-Object { $_.effort -eq $ee }).Count) { $efforts += $ee } }
+            $heat = Get-HeatLevels $p.cells $models $efforts
+            $heads = @{}; $tc = @{}
+            foreach ($m in $models) {
+                $heads[$m] = Title $m
+                if (-not (Test-Offered $m '')) { $heads[$m] += ', not here' }
+            }
+            foreach ($c in @($p.cells)) {
+                $off = Test-Offered $c.model $c.effort
+                $isCur = [bool]($script:cur -and $script:cur.family -eq $c.model -and $script:cur.effort -eq $c.effort)
+                $col = Get-HeatColor $heat[$c.model + '|' + $c.effort]; if (-not $off) { $col = $script:sui.panel2 }
+                $tc[$c.model + '|' + $c.effort] = @{ text = (Get-CellShort $c); name = (Get-GridCellName $c); tag = ('cell:' + $c.model + '|' + $c.effort)
+                                                      color = $col; pick = [bool]$c.rec; disabled = (-not $off); current = $isCur }
+            }
+            $table = @{ models = $models; efforts = $efforts; heads = $heads; cells = $tc }
+        }
+    } elseif ($script:mode -eq 'pick' -and $script:plan -and $script:cur -and $script:plan.rec -ne $script:cur.family) {
+        $p = $script:plan
+        $eff = ''; if ($p.effort) { $eff = ', ' + (Get-EffortWord $p.effort) + ' effort' }
+        $pct = ''; if ($null -ne $p.conf) { $pct = ', ' + [int][Math]::Round(100 * [double]$p.conf) + '% sure' }
+        $cost = ''; if ($p.options.ContainsKey($p.rec)) { $ip = Get-IdxPhrase $p.options[$p.rec]; if ($ip) { $cost = ', ' + $ip } }
+        $text = 'Relay: ' + (Title $p.rec) + $eff + $pct + $cost
+        $buttons = @('haiku', 'sonnet', 'opus' | ForEach-Object {
+            $lab = Title $_
+            if ($p.options.ContainsKey($_)) {
+                $o = $p.options[$_]
+                if ($o.effort) { $lab += ' ' + (Get-EffortWord $o.effort) }
+                $it = Get-IdxText $o; if ($it) { $lab += ' ' + $it }
+            }
+            @{ label = $lab; tag = ('pick:' + $_); primary = ($_ -eq $p.rec) } })
+    }
+    # Top to bottom (28 Nov 2026): the header ("Relay", or the loading words, with the close cross when there is a table),
+    # what applies right now, the table, the split line and its button (Code tab only), the cost footer, Info.
+    $spinText = ''
+    if ($script:spin -and -not $script:paused) {
+        $spinText = 'Relay is waiting for you to stop typing'; if ($script:working) { $spinText = 'Relay is working out the pick' }
+    }
+    if ($table -or $spinText) {
+        $head = @{ kind = 'header'; text = 'Relay'; spin = $false; buttons = @() }
+        if ($spinText) { $head.text = $spinText; $head.spin = $true }
+        if ($table) { $head.buttons = @(@{ label = [string][char]0x00D7; name = 'Close'; tag = 'close'; primary = $false }) }
+        $rows += $head
+    }
+    $noteOn = ($script:note -and [DateTime]::Now -lt $script:note.until)
+    if ($now -lt $script:warnUntil) { $rows += @{ kind = 'warn'; text = 'This chat is long: a fresh chat would cost less per message'; warn = $true; buttons = @() } }
+    if ($notice) { $rows += @{ kind = 'notice'; text = $notice.text; buttons = $notice.buttons } }
+    if ($noteOn -and -not $script:note.info) { $rows += @{ kind = 'note'; text = $script:note.text; buttons = @() } }
+    if ($text) { $rows += @{ kind = 'pick'; text = $text; buttons = $buttons } }
+    if ($table) {
+        # The best pick in words, just above the table (the table's gold cell is the same one).
+        $rc = $script:plan.reccell
+        if ($rc) {
+            $best = 'Best pick: ' + (Title $rc.model)
+            if ($rc.effort) { $best += ', ' + (Get-EffortWord $rc.effort) }
+            if ($script:plan.counted -and -not $script:plan.switch) { $best += ', ' + $script:plan.counted }
+            $rows += @{ kind = 'best'; text = $best; wrap = $true; buttons = @() }
+            $should = Get-SwitchLine $script:plan.switch $rc.model $script:cur.family
+            if ($should) { $rows += @{ kind = 'best'; text = $should; wrap = $true; buttons = @() } }
+        }
+        $rows += @{ kind = 'table'; table = $table; buttons = @() }
+    }
+    if ($script:plan -and $script:mode -ne 'failed' -and -not $script:paused -and -not $script:closed) {
+        $mp = $script:plan
+        $sp = $mp.split
+        # v4.2 split: helpers run only in the Code tab, so only there is it on the chip itself. Its button adds how to the
+        # draft (his click only).
+        if ($sp -and $script:surface -eq 'code') {
+            $line = [string]$sp.text
+            if ($sp.title -and $sp.gain) { $line = ([string]$sp.title).TrimEnd('.') + '. ' + ([string]$sp.gain).TrimEnd('.') + '.' }
+            $rows += @{ kind = 'split'; text = $line; wrap = $true; buttons = @() }
+            $how = ([string]$sp.how).Trim()
+            if ($how -and -not $script:lastDraft.Contains($how)) {
+                $adds = [string]$sp.adds
+                if (-not $adds) {      # an older server: the start of the instruction (all of it is on hover)
+                    $adds = 'Adds: ' + ($how -replace '\s+', ' ')
+                    if ($adds.Length -gt 90) { $adds = ($adds.Substring(0, 87) -replace '\s+\S*$', '') + ' ...' }
+                }
+                $rows += @{ kind = 'add'; text = $adds; tip = $how; buttons = @(@{ label = 'Add to my message'; tag = 'split:add'; primary = $false }) }
+            }
+        }
+        # v6: what the router cost (the only rupees left) and, behind "Info", everything else.
+        if ($table -or $mp.picker -or $mp.router_short -or $mp.router_text -or ($sp -and $script:surface -ne 'code')) {
+            $arrow = [char]0x25BE; if ($script:infoOpen) { $arrow = [char]0x25B4 }
+            $rows += @{ kind = 'footer'; text = [string]$mp.router_short; buttons = @(@{ label = ('Info ' + $arrow); tag = 'info'; primary = $false }) }
+            if ($script:infoOpen) {
+                $lines = @()
+                if ($table) {
+                    $unit = 'Opus at your usual effort.'
+                    if ($mp.base -and $mp.base.effort) { $unit = (Title $mp.base.model) + ' at ' + (Get-EffortWord $mp.base.effort) + ' effort, your usual.' }
+                    $lines += 'Each box: how sure Relay is ' + $script:dot + ' cost. 100 = ' + $unit + ' Lower costs less.'
+                    $lines += "Gold box: Relay's pick. now: what you have selected."
+                    if ($mp.counted) { $lines += 'The costs compared assume this chat is still cached on the model you were on.' }
+                    if (@($mp.cells | Where-Object { $_.basis -eq 'your ratings' }).Count -gt 0) { $lines += '* from your ratings' }
+                }
+                if ($mp.router_text) { $lines += [string]$mp.router_text }
+                # the long split text, unless the split line above is already it (an older server)
+                if ($sp -and -not @($rows | Where-Object { $_.kind -eq 'split' -and $_.text -ceq [string]$sp.text }).Count) { $lines += [string]$sp.text }
+                foreach ($ln in $lines) { $rows += @{ kind = 'info'; text = $ln; wrap = $true; buttons = @() } }
+                if ($mp.picker) {
+                    $pl = '7p is the default. 10p asks Opus when Haiku is unsure. 17p asks Opus unless Haiku finds it easy. New chats only.'
+                    if ($noteOn -and $script:note.info -and $script:note.text -ceq 'Could not change the picker') { $pl = $script:note.text }
+                    $pb = @('7p', '10p', '17p' | ForEach-Object { @{ label = $_; tag = ('picker:' + $_); primary = $false; gold = ($_ -eq $mp.picker) } })
+                    $rows += @{ kind = 'info'; text = 'Picker:'; buttons = $pb }
+                    $rows += @{ kind = 'info'; text = $pl; wrap = $true; buttons = @() }
+                }
+                $pz = 'Start it again from Relay on the desktop.'
+                if ($noteOn -and $script:note.info -and $script:note.text -ceq 'Could not pause Relay') { $pz = $script:note.text }
+                $rows += @{ kind = 'info'; text = $pz; wrap = $true; buttons = @(@{ label = 'Pause Relay'; tag = 'pause'; primary = $false }) }
+                if ($sp -and $script:surface -ne 'code') {
+                    $rows += @{ kind = 'info'; text = 'Helpers run only in the Code tab.'; buttons = @(@{ label = 'Copy'; tag = 'split:copy'; primary = $false }) }
+                    if ($noteOn -and $script:note.info) { $rows += @{ kind = 'info'; text = $script:note.text; buttons = @() } }
+                }
+            }
+        }
+    }
+    return @{ rows = $rows; wide = $wide }
+}
+
+function Test-Offered([string]$model, [string]$effort) {
+    return (($script:offModels -contains $model) -and ((-not $effort) -or ($script:offEfforts -contains $effort)))
+}
+
+# A heat-map cell's text: "93% (dot) 13", "*" when it comes from his own ratings.
+function Get-CellShort($c) {
+    $s = ''
+    if ($null -ne $c.conf) { $s = [string]([int][Math]::Round(100 * [double]$c.conf)) + '%' }
+    if ($null -ne $c.idx) { if ($s) { $s += ' ' + $script:dot + ' ' }; $s += [string][int]$c.idx }
+    if ($c.basis -eq 'your ratings') { $s += '*' }
+    return $s
+}
+
+# A heat-map cell's accessible name (what screen readers and the tests see): "Opus max: 97% (dot) 111 (now), not in this app".
+function Get-GridCellName($c) {
+    $n = (Title $c.model) + ' ' + (Get-EffortWord $c.effort) + ': ' + (Get-CellShort $c)
+    if ($script:cur -and $script:cur.family -eq $c.model -and $script:cur.effort -eq $c.effort) { $n += ' (now)' }
+    if (-not (Test-Offered $c.model $c.effort)) { $n += ', not in this app' }
+    return $n
+}
+
+# ---- rating after a reply (rules 61, 65)
+
+# Relay paused (pause.py's file, next to the heartbeat): read each tick, so the chip goes and comes back at once.
+$script:pauseFile = Join-Path (Split-Path -Parent $AliveFile) 'pause.json'
+function Test-RelayPaused {
+    try {
+        if (-not [System.IO.File]::Exists($script:pauseFile)) { return $false }
+        $p = [System.IO.File]::ReadAllText($script:pauseFile) | ConvertFrom-Json
+        if ($p.paused -ne $true) { return $false }
+        return ($null -eq $p.until -or ([DateTime]::UtcNow - [DateTime]'1970-01-01').TotalSeconds -lt [double]$p.until)
+    } catch { return $false }
+}
+
+# Count of the buttons that show up under a finished reply (Copy, Retry, feedback). A new one means a reply finished.
+function Get-DoneCount {
+    $n = 0
+    try {
+        foreach ($e in (Find-Cached $TS::Descendants ($PC::new($AE::ControlTypeProperty, $CT::Button)) @($AE::NameProperty))) {
+            if (@($cfg.reply_done_buttons) -contains $e.Cached.Name) { $n++ }
+        }
+    } catch { return -1 }
+    return $n
+}
+
+# Every finished reply in the Chat tab: one optional "Didn't like this answer?" line. Untouched or closed sends nothing.
+function Start-Rating($a) {
+    if ($script:paused) { return }
+    $ps = Get-ServerJson '/api/pause'
+    if ($ps -and $ps.paused -eq $true) { return }
+    $script:rating = @{ model = $a.model; effort = $a.effort; until = [DateTime]::Now.AddMilliseconds($RatingHideMs); surface = 'desktop'; key = ''; task = $null
+                        shownAt = [DateTime]::Now }
+}
+
+# Code tab: the Stop hook tells the server a reply finished; GET /rating_due says whether it is due. Shown below the box,
+# answered through /event with surface "code" (and the due item's task id when it has one). Untouched for RatingHideMs it
+# goes away and sends nothing; this helper then never shows that same due item again.
+function Poll-CodeRating {
+    $now = [DateTime]::Now
+    if ($script:rating -and $script:rating.surface -eq 'code' -and $now -ge $script:rating.until) {
+        $script:codeSkip[$script:rating.key] = $true; $script:rating = $null
+    }
+    if ($script:rating -or $script:paused -or $now -lt $script:codePollAt) { return }
+    $script:codePollAt = $now.AddMilliseconds($CodePollMs)
+    $due = Get-ServerJson '/rating_due'
+    if (-not $due -or $due.due -ne $true) { return }
+    $task = $null
+    if ($due.PSObject.Properties['task'] -and $null -ne $due.task -and ([string]$due.task) -match '^\d+$') { $task = [int]$due.task }
+    $key = [string]$due.session + '|' + [string]$due.model + '|' + [string]$task
+    if ($script:codeSkip.ContainsKey($key)) { return }
+    $eff = ''; if ($due.PSObject.Properties['effort'] -and $due.effort) { $eff = [string]$due.effort }
+    $script:rating = @{ model = [string]$due.model; effort = $eff; until = $now.AddMilliseconds($RatingHideMs); surface = 'code'; key = $key; task = $task }
+}
+
+# Called every tick in the Chat tab with the trimmed draft. A draft that becomes empty means a message was sent: the
+# model is the one selected now. When a new action button shows up under the last reply (two looks in a row), the reply
+# has finished. Read only: nothing is clicked or typed.
+function Update-Rating([string]$d) {
+    $now = [DateTime]::Now
+    if ($script:rating -and $now -ge $script:rating.until) { $script:rating = $null }   # untouched: nothing is sent
+    $had = $script:hadDraft
+    $script:hadDraft = ($d.Length -gt 0)
+    if ($had -and -not $script:hadDraft -and $script:cur -and @('haiku', 'sonnet', 'opus') -contains $script:cur.family) {
+        $n = Get-DoneCount
+        if ($n -ge 0) {
+            $script:armed = @{ model = $script:cur.family; effort = $script:cur.effort; base = $n; seen = 0; at = $now }
+            $script:armedCheckAt = $now.AddMilliseconds($RatingPollMs)
+        }
+    }
+    if ($script:armed -and $now -ge $script:armedCheckAt) {
+        $script:armedCheckAt = $now.AddMilliseconds($RatingPollMs)
+        if (($now - $script:armed.at).TotalMinutes -gt 10) { $script:armed = $null; return }
+        $n = Get-DoneCount
+        if ($n -lt 0) { return }
+        if ($n -gt $script:armed.base) { $script:armed.seen++ }
+        else { $script:armed.seen = 0; if ($n -lt $script:armed.base) { $script:armed.base = $n } }
+        if ($script:armed.seen -ge 2) { $a = $script:armed; $script:armed = $null; Start-Rating $a }
+    }
+}
+
+function Tick-Refresh {
+    if (-not $script:front -or @('chat', 'code') -notcontains $script:tabName) { return }
+    $c = $script:composerEl
+    if (-not $c) { return }
+    try { $rect = $c.Current.BoundingRectangle } catch { $script:composerEl = $null; return }
+    $cm = Get-CurrentModel
+    if ($cm) { $script:cur = $cm }
+    $v = Get-View
+    $script:viewText = (@($v.rows | ForEach-Object { $_.text }) | Where-Object { $_ }) -join ' | '
+    $script:layout = @($v.rows | ForEach-Object { $_.kind })
+    if ($v.rows.Count -gt 0 -and -not $rect.IsEmpty) {
+        Show-Chip $v $rect
+        if ($script:plan -and @($script:layout | Where-Object { $_ -eq 'table' -or $_ -eq 'pick' }).Count) {
+            $script:seenPick = ''; if (@('haiku', 'sonnet', 'opus') -contains $script:plan.rec) { $script:seenPick = [string]$script:plan.rec }
+        }
+    } else { Hide-Chip }
+    $pv = $null
+    if (-not $rect.IsEmpty) { $pv = Get-PillView }
+    if ($pv) { Show-Pill $pv $rect } else { Hide-Pill }
+}
+
+# Asks for the pick and returns at once; Complete-Query applies the answer on a later tick. $quiet: a retry after a
+# failure, which shows no working words.
+$script:pending = $null      # @{ draft; fast; quiet; call; first; isChat; curFam; tokens } while a /route call is on its way
+function Do-Query([string]$draft, $compRect, [bool]$fast = $false, [bool]$quiet = $false) {
+    $cm = Get-CurrentModel
+    if ($cm) { $script:cur = $cm }
+    $scan = Get-Scan $compRect
+    $script:lastScanInfo = $scan
+    $isChat = ($script:surface -eq 'desktop')
+    $first = ([bool]$scan.first -and $isChat)      # "new chat" is only detected in the Chat tab
+    if ($isChat -and $scan.tokens -ge [int]$cfg.warn_tokens -and -not $script:warned.ContainsKey($scan.key)) {
+        $script:warned[$scan.key] = $true
+        $script:warnUntil = [DateTime]::Now.AddSeconds(12)
+        Send-Event 'long_chat' @{ tokens = $scan.tokens }
+    }
+    $curFam = $null
+    if ($script:cur -and @('haiku', 'sonnet', 'opus') -contains $script:cur.family) { $curFam = $script:cur.family }
+    $text = $draft; if ($text.Length -gt 50000) { $text = $text.Substring(0, 50000) }
+    $att = Get-Attachments $compRect       # rule 76: pasted blocks and files, fail soft (a thumbnail without a name counts as a typical file)
+    $script:lastAttach = @{ pasted_chars = $att.pasted_chars; files = @($att.files).Count; attachments = $att.count }
+    $body = @{ text = $text; first = $first; current = $curFam; chat_tokens = [int]$scan.tokens; attachments = [int]$att.count
+               surface = $script:surface; pasted = [string]$att.pasted; pasted_chars = [int]$att.pasted_chars; files = @($att.files) }
+    if ($script:cur -and $script:cur.effort) { $body.effort = [string]$script:cur.effort }     # v6: the index is against Opus at the effort he uses
+    if ($fast) { $body.fast = $true }                                                          # first paint: rules and offline v5 only, free
+    # The picker can take a little longer: the full answer waits at least 6 s, whatever config.json says. The first paint keeps the config's limit.
+    $ms = $(if ($fast) { [int]$cfg.route_timeout_ms } else { [Math]::Max(6000, [int]$cfg.route_timeout_ms) })
+    $script:pending = @{ draft = $draft; fast = $fast; quiet = $quiet; call = (Start-Route $body '/route' $ms)
+                         first = $first; isChat = $isChat; curFam = $curFam; tokens = [int]$scan.tokens }
+    if (-not $script:pending.call) { Complete-Query $draft }    # it could not even start: the same as no answer, now
+}
+
+# The answer has come (or failed): apply it, unless the box changed meanwhile ($d: the draft now). Every tick calls it.
+function Complete-Query([string]$d) {
+    $p = $script:pending
+    if (-not $p) { return }
+    if ($d -ne $p.draft) {                    # sent, cleared or changed while it was on its way: that answer is old
+        $script:pending = $null
+        if ($p.call) { try { $p.call.cts.Cancel() } catch { } }
+        return
+    }
+    if ($p.call -and -not $p.call.task.IsCompleted) { return }
+    $script:pending = $null
+    $r = Read-Route $p.call
+    Use-Route $p.draft $r $p.fast $p.first $p.isChat $p.curFam $p.tokens
+}
+
+function Use-Route([string]$draft, $r, [bool]$fast, [bool]$first, [bool]$isChat, $curFam, [int]$tokens) {
+    if ($fast) {
+        $script:fastFor = $draft
+        if (-not $r -or -not $r.rec -or ($r.PSObject.Properties['paused'] -and $r.paused -eq $true)) { return }   # stay quiet, the full call decides
+    }
+    if ($r -and $r.PSObject.Properties['paused'] -and $r.paused -eq $true) {
+        # Paused: show nothing, send no draft, ask no rating.
+        $script:paused = $true; $script:routeOk = 'paused'; $script:plan = $null; $script:queried = $draft; $script:rating = $null
+        return
+    }
+    if (-not $r -or -not $r.rec) {
+        $script:routeOk = 'down'
+        if (-not ($script:plan -and ($script:fastFor -eq $draft -or $script:lateFor -eq $draft))) { $script:plan = $null }   # the instant answer for this draft stands
+        $script:retryAt = [DateTime]::Now.AddMilliseconds([int]$cfg.retry_after_down_ms)
+        return
+    }
+    $script:routeOk = 'ok'; $script:paused = $false
+    if (-not $fast) {
+        $script:queried = $draft
+        $draftEffort = ''; if ($script:cur) { $draftEffort = [string]$script:cur.effort }
+        Send-Draft $draft $curFam $draftEffort $tokens
+        # A late Opus answer is kept by the server for this text: ask once more, about 4 s on, keeping the shown plan.
+        $hq = $null; if ($r.PSObject.Properties['haiku'] -and $r.haiku) { $hq = $r.haiku }
+        if ($hq -and $hq.PSObject.Properties['opus'] -and [string]$hq.opus -eq 'late' -and $script:lateFor -ne $draft) {
+            $script:lateFor = $draft; $script:lateAt = [DateTime]::Now.AddMilliseconds($LateMs)
+        }
+    }
+    $rec = ([string]$r.rec).ToLower()
+    $opts = @{}
+    if ($r.options) {
+        foreach ($p in $r.options.PSObject.Properties) {
+            $oi = $null; if ($p.Value.PSObject.Properties['idx'] -and $null -ne $p.Value.idx) { $oi = [int]$p.Value.idx }
+            $oit = ''; if ($p.Value.PSObject.Properties['idx_text'] -and $p.Value.idx_text) { $oit = [string]$p.Value.idx_text }
+            $opts[$p.Name] = @{ conf = $p.Value.conf; effort = [string]$p.Value.effort; cost_text = [string]$p.Value.cost_text; idx = $oi; idx_text = $oit }
+        }
+    }
+    $plan = @{ rec = $rec; options = $opts; first = $first; effort = ''; conf = $null; cells = @(); reccell = $null; split = $null; switch = $null; silent = $false }
+    if ($opts.ContainsKey($rec)) { $plan.effort = $opts[$rec].effort; $plan.conf = $opts[$rec].conf }
+    $silent = ($r.PSObject.Properties['ask'] -and $r.ask -eq $false -and -not $first)
+    # v4.1 / v4.2: the grid (20 cells, nothing capped) fills the table; with only choices, those do. An older server sends only options.
+    $cells = @()
+    if ($r.PSObject.Properties['grid'] -and $r.grid) { foreach ($g in @($r.grid)) { $cells += (ConvertTo-Cell $g) } }
+    if ($cells.Count -eq 0 -and $r.PSObject.Properties['choices'] -and $r.choices) { foreach ($g in @($r.choices)) { $cells += (ConvertTo-Cell $g) } }
+    if ($r.PSObject.Properties['split'] -and $r.split) {
+        # title, gain and adds are newer; an older server sends only text and how.
+        $plan.split = @{ text = [string]$r.split.text; how = [string]$r.split.how; title = [string]$r.split.title
+                         gain = [string]$r.split.gain; adds = [string]$r.split.adds }
+    }
+    if ($r.PSObject.Properties['switch'] -and $r.switch) {      # long chat, another model: the server's verdict
+        $w = $r.switch
+        $plan.switch = @{ from = [string]$w.from; to = [string]$w.to; verdict = [string]$w.verdict; payback = [int]$w.payback }
+    }
+    if ($cells.Count -gt 0) {
+        $rc = @($cells | Where-Object { $_.rec })[0]
+        if ($rc) { $plan.counted = Get-CountedNote $rc $cells $rec $curFam $tokens }    # only a cell the server marked
+        if (-not $rc) { $rc = @($cells | Where-Object { $_.model -eq $rec })[0] }
+        if (-not $rc) { $rc = $cells[0] }
+        $rc.rec = $true       # the table alone says which cell is the pick, so exactly that cell must be marked
+        $plan.cells = $cells; $plan.reccell = $rc; $plan.silent = $silent
+        $plan.rec = $rc.model; $plan.effort = $rc.effort; $plan.conf = $rc.conf
+        $fits = ($rc.model -eq $script:cur.family -and (-not $rc.effort -or $rc.effort -eq $script:cur.effort))
+        $shown = (-not $fits) -and (-not $silent)     # the chip itself stays (rule 83); events and auto switch follow the old rule
+    } else {
+        if ($silent -or @('haiku', 'sonnet', 'opus') -notcontains $rec) { $plan.rec = $script:cur.family }  # follow-ups stay quiet
+        $shown = ($plan.rec -ne $script:cur.family)
+    }
+    $plan.picker = ''; if ($r.PSObject.Properties['picker'] -and @('7p', '10p', '17p') -contains [string]$r.picker) { $plan.picker = [string]$r.picker }
+    $plan.router_text = ''; $plan.router_short = ''; $plan.base = $null      # the server's score is not shown
+    if ($r.PSObject.Properties['router_cost'] -and $r.router_cost) {
+        # A server that has not been restarted still puts the month's spend and its limit in the text: never shown.
+        $plan.router_text = ([string]$r.router_cost.text) -replace ',\s*Rs [\d.]+ of Rs [\d.]+ used this month', ''
+        $plan.router_short = [string]$r.router_cost.short
+    }
+    if ($r.PSObject.Properties['base'] -and $r.base -and $r.base.model) { $plan.base = @{ model = [string]$r.base.model; effort = [string]$r.base.effort } }
+    $script:plan = $plan
+    if ($fast) { return }       # first paint: show it, but no events, no auto switch, and the full answer still follows
+    if ($shown) {
+        Send-Event 'shown' @{ rec = $plan.rec; effort = $(if ($cells.Count -gt 0) { $plan.effort } else { '' }); current = $script:cur.family; conf = $plan.conf; first = $plan.first }
+        if ($cfg.auto_switch -and $isChat -and $plan.first -and -not $script:noAuto -and $null -ne $plan.conf -and
+            [double]$plan.conf -ge [double]$cfg.auto_min_conf -and $curFam -and (Test-Offered $plan.rec $plan.effort)) {
+            [void](Do-Switch $plan.rec $plan.effort 'auto')
+        }
+    }
+}
+
+# What the pick really counted (the same rule as the extension's logic.js countedNote). choices.build_grid takes the
+# router's own pick without comparing cost when it is sure enough (0.85); otherwise it takes the cheapest cell that is
+# sure enough, and that cost has the current model reading this chat from its cache while any other model reads it again;
+# with no sure cell it takes the surest, whatever it costs. Words come back only for the middle case in a chat with history.
+function Get-CountedNote($rc, $cells, [string]$routerRec, $current, [int]$tokens) {
+    if ($tokens -le 0 -or -not $current -or @($cells | Where-Object { $_.own }).Count -eq 0) { return '' }
+    if ($null -eq $rc.conf -or [double]$rc.conf -lt 0.85 -or ($rc.own -and $rc.model -eq $routerRec)) { return '' }
+    if ($rc.model -eq $current) { return 'even counting the cache' }
+    return 'even counting the switch'
+}
+
+# The same words as the extension's logic.js switchLine (the verdict is the server's, choices.switch_advice).
+function Get-SwitchLine($w, [string]$pick, [string]$current) {
+    if (-not $w -or $w.to -ne $pick -or $current -eq $w.to) { return '' }
+    $counted = 'Re-reading the chat is counted'
+    if ($w.verdict -eq 'yes') {
+        $a = "Yes, switch. $counted"
+        if ($w.payback -gt 0) { $a += ': won back in about ' + $w.payback + ' message' + $(if ($w.payback -eq 1) { '.' } else { 's.' }) } else { $a += '.' }
+    } elseif ($w.verdict -eq 'stronger') { $a = "Switch only if you want the stronger model. $counted and costs extra." }
+    elseif ($w.verdict -eq 'stay') { $a = "Better to stay. $counted, and the saving does not win it back soon." }
+    else { return '' }
+    return "Should you switch? This chat's context is on " + (Title $w.from) + '. ' + $a
+}
+
+function ConvertTo-Cell($g) {
+    $conf = $null; if ($null -ne $g.conf) { $conf = [double]$g.conf }
+    $cost = ''; if ($g.PSObject.Properties['cost_text'] -and $g.cost_text) { $cost = [string]$g.cost_text }
+    $basis = ''; if ($g.PSObject.Properties['basis'] -and $g.basis) { $basis = [string]$g.basis }
+    $idx = $null; if ($g.PSObject.Properties['idx'] -and $null -ne $g.idx) { $idx = [int]$g.idx }
+    $idt = ''; if ($g.PSObject.Properties['idx_text'] -and $g.idx_text) { $idt = [string]$g.idx_text }
+    return @{ model = ([string]$g.model).ToLower(); effort = ([string]$g.effort).ToLower(); conf = $conf; cost_text = $cost; basis = $basis; idx = $idx; idx_text = $idt
+              rec = ($g.PSObject.Properties['rec'] -and $g.rec -eq $true); own = ($g.PSObject.Properties['own'] -and $g.own -eq $true) }
+}
+
+function Set-Idle([string]$why) {
+    $script:front = $false; $script:idleWhy = $why; $script:viewText = ''; $script:spin = $false
+    Hide-Chip; Hide-Pill
+}
+$script:errRun = 0
+$script:fastFor = ''
+$script:lastError = ''
+
+function Tick {
+    $script:ticks++
+    if (Test-RelayPaused) {
+        $script:paused = $true; $script:filePaused = $true; $script:rating = $null; $script:codeOk = $false
+        if ($script:lastDraft -ne '' -or $script:plan) { Reset-Draft }
+        Set-Idle 'paused'; return
+    }
+    if ($script:filePaused) { $script:filePaused = $false; $script:paused = $false; $script:box = $null }
+    $h = Get-FrontTarget
+    if ($h -eq [IntPtr]::Zero) { Set-Idle 'background'; return }
+    if (-not (Use-Window $h)) { Set-Idle 'nowindow'; return }
+    $tab = Get-Tab
+    $script:tabName = $tab
+    if ($tab -ne 'chat' -and $tab -ne 'code') { $script:codeOk = $false; Set-Idle $tab; return }
+    $script:surface = $(if ($tab -eq 'code') { 'code' } else { 'desktop' })
+    $script:front = $true; $script:idleWhy = ''; $script:errRun = 0
+    $draft = Get-Draft
+    $script:codeOk = ($tab -eq 'code' -and $null -ne $draft)
+    if ($null -eq $draft) { Set-Idle 'nocomposer'; return }
+    $d = $draft.Trim()
+    Update-Sent $d
+    if ($tab -eq 'chat') { Update-Rating $d } else { Poll-CodeRating }
+    if ($script:captureOn -and $tab -eq 'chat') {
+        try { Update-Capture $d } catch { $script:cap = $null; Write-Log ('chat capture failed: ' + $_.Exception.GetType().Name) }   # never the text
+    }
+    if ($script:rating -and $script:rating.surface -eq 'desktop' -and [DateTime]::Now -ge $script:rating.until) { $script:rating = $null }
+    Complete-Query $d
+    $c = $script:composerEl
+    $now = [DateTime]::Now
+    $busy = [bool]$script:pending      # one /route call at a time
+    if ($script:lateFor -eq $d -and $d -eq $script:queried -and $now -ge $script:lateAt -and $script:lateAt -ne [DateTime]::MinValue -and $script:mode -eq 'pick' -and -not $script:closed) {
+        $script:lateAt = [DateTime]::MinValue; $script:queried = ''      # the full query runs again below; the plan on screen stays
+    }
+    if ($d.Length -lt 3) {
+        if ($script:lastDraft -ne '' -or $script:plan -or $script:mode -ne 'pick') { Reset-Draft }
+        $script:routeOk = ''; $script:spin = $false
+    } elseif ($d -ne $script:lastDraft) {
+        # Rule 70: still changing. Spinner, no call; the clock for settle_ms restarts with every change.
+        $script:lastDraft = $d; $script:lastChangeAt = $now
+        $script:queried = ''; $script:fastFor = ''; $script:plan = $null; $script:closed = $false; $script:infoOpen = $false
+        if ($script:mode -ne 'pick') { $script:mode = 'pick'; $script:prev = $null }     # the "Switched" notice ends with the draft (rule 83)
+    } elseif (-not $busy -and $QuickMs -gt 0 -and $QuickMs -lt $SettleMs -and $d -ne $script:queried -and $d -ne $script:fastFor -and $script:mode -eq 'pick' -and $now -ge $script:retryAt -and
+             ($now - $script:lastChangeAt).TotalMilliseconds -ge $QuickMs -and ($now - $script:lastChangeAt).TotalMilliseconds -lt $SettleMs) {
+        # v6 first paint: a short quiet shows the instant offline pick; the full answer replaces it once the draft settles.
+        Do-Query $d $c.Current.BoundingRectangle $true
+    } elseif (-not $busy -and $d -ne $script:queried -and $script:mode -eq 'pick' -and $now -ge $script:retryAt -and ($now - $script:lastChangeAt).TotalMilliseconds -ge $SettleMs) {
+        $rect = $c.Current.BoundingRectangle
+        Do-Query $d $rect $false (-not $script:spin)     # working words only over the waiting words: a silent retry after a failure stays silent
+    }
+    $pq = $script:pending
+    $script:working = [bool]($pq -and -not $pq.fast -and $pq.draft -eq $d)
+    $script:spin = ($d.Length -ge 3 -and $d -ne $script:queried -and $script:mode -eq 'pick' -and [DateTime]::Now -ge $script:retryAt -and
+                    -not ($pq -and $pq.quiet))
+    Tick-Refresh
+}
+
+# Heartbeat for the Relay hook: it leaves the Code tab mod alone while this file is fresh (under 30 s old) and
+# says code_ok. A change of code_ok is written at once.
+function Write-Alive {
+    $now = [DateTime]::Now
+    if ($now -lt $script:aliveAt -and $script:codeOk -eq $script:aliveCodeOk) { return }
+    $script:aliveAt = $now.AddMilliseconds($AliveMs)
+    $script:aliveCodeOk = $script:codeOk
+    try {
+        $dir = Split-Path -Parent $AliveFile
+        if ($dir -and -not (Test-Path -LiteralPath $dir)) { return }
+        $o = [ordered]@{ pid = $PID; ts = [double](([DateTime]::UtcNow - [DateTime]'1970-01-01').TotalSeconds); tab = $script:tabName
+                         code_ok = [bool]$script:codeOk }
+        $tmp = $AliveFile + '.tmp'
+        [System.IO.File]::WriteAllText($tmp, ($o | ConvertTo-Json -Compress), (New-Object System.Text.UTF8Encoding($false)))
+        Move-Item -LiteralPath $tmp -Destination $AliveFile -Force
+    } catch { }
+}
+
+# State file only (tests, debugging): the style of every table cell, read from the live controls, and the largest type
+# used by anything else on the chip.
+function Get-TableStyle {
+    if (-not $script:chipShown -or -not $script:gridShown) { return $null }
+    $cells = @(); $other = 0.0
+    foreach ($c in @($script:chip.Controls)) {
+        if ($c.Name -eq 'cell' -or $c.Name -eq 'pick') {
+            $col = $c.FlatAppearance.BorderColor
+            $cells += @{ name = [string]$c.AccessibleName; pick = ($c.Name -eq 'pick'); font = [string]$c.Font.Name; pt = [double]$c.Font.SizeInPoints; bold = [bool]$c.Font.Bold
+                         border = [int]$c.FlatAppearance.BorderSize; border_color = ('#{0:x2}{1:x2}{2:x2}' -f $col.R, $col.G, $col.B)
+                         word = [string]$c.AccessibleDescription }
+        } else { $other = [Math]::Max($other, [double]$c.Font.SizeInPoints) }
+    }
+    return @{ cells = $cells; largest_other_pt = $other }
+}
+
+# State file only (tests): every live control whose text does not fit it, that reaches outside its window (the chip or the
+# dislike line), or that lies on another control.
+function Get-Clipped($form, [bool]$shown) {
+    if (-not $shown) { return $null }
+    $bad = @()
+    $inside = $form.ClientSize       # the real window: Windows may not give the size that was asked for
+    $all = @($form.Controls | Where-Object { $_.Visible })
+    for ($i = 0; $i -lt $all.Count; $i++) {
+        $c = $all[$i]
+        $what = [string]$c.GetType().Name + ' "' + $c.Text + '" '
+        if ($c.Right -gt $inside.Width -or $c.Bottom -gt $inside.Height -or $c.Left -lt 0 -or $c.Top -lt 0) { $bad += $what + 'outside the chip' }
+        for ($j = $i + 1; $j -lt $all.Count; $j++) {
+            if ($c.Bounds.IntersectsWith($all[$j].Bounds)) { $bad += $what + 'lies on "' + $all[$j].Text + '"' }
+        }
+        if (-not $c.Text) { continue }
+        if ($c -is [System.Windows.Forms.Button]) {
+            $edge = 2 * $c.FlatAppearance.BorderSize
+            if ($c.Name -eq 'cell' -or $c.Name -eq 'pick') { $edge += 2 * (Px 4) }      # a table cell keeps clear padding inside its border
+            $ink = [System.Windows.Forms.TextRenderer]::MeasureText($c.Text, $c.Font, [System.Drawing.Size]::Empty, [System.Windows.Forms.TextFormatFlags]'NoPadding, SingleLine')
+            $w = $c.Width - $edge - $c.Padding.Horizontal; $h = $c.Height - $edge - $c.Padding.Vertical
+            if ($ink.Width + 2 -gt $w -or $ink.Height -gt $h) { $bad += $what + "needs $($ink.Width + 2)x$($ink.Height), has ${w}x$h" }
+        } else {
+            $need = Measure-Wrap $c.Text $c.Font $c.Width
+            if ($need.Height -gt $c.Height -or $need.Width -gt $c.Width -or $c.AutoEllipsis) { $bad += $what + "needs $($need.Width)x$($need.Height), has $($c.Width)x$($c.Height)" }
+        }
+    }
+    return , @($bad)
+}
+
+function Write-State {
+    if (-not $StateFile) { return }
+    $rect = $null; if ($script:chipRect -and $script:chipShown) { $rect = $script:chipRect }
+    $kinds = @(); if ($script:chipShown) { $kinds = @($script:layout) }
+    $st = [ordered]@{
+        ticks = $script:ticks; front = $script:front; tab = $script:tabName; idle = $script:idleWhy
+        chip_visible = $script:chipShown; chip_text = $script:viewText; chip_rect = $rect
+        mode = $script:mode; route = $script:routeOk; last_event = $script:lastEvent; paused = $script:paused
+        rating = [bool]$script:rating
+        spinner = [bool]$script:spin; grid_shown = [bool]$script:gridShown; surface = $script:surface
+        offered_read = [bool]$script:offRead; dragging = [bool]$script:drag
+        pasted_chars = $(if ($script:lastAttach) { $script:lastAttach.pasted_chars } else { $null })
+        attachments = $(if ($script:lastAttach) { $script:lastAttach.attachments } else { $null })
+        last_error = $script:lastError
+        switch_ms = $script:lastSwitchMs; draft = $script:lastDraft.Length
+        current = $(if ($script:cur) { $script:cur.name } else { '' })
+        first = $(if ($script:lastScanInfo) { $script:lastScanInfo.first } else { $null })
+        tokens = $(if ($script:lastScanInfo) { $script:lastScanInfo.tokens } else { $null })
+        pid = $PID; fg_pid = $script:fgPid
+        info_open = [bool]$script:infoOpen; picker = $(if ($script:plan) { [string]$script:plan.picker } else { '' }); layout = $kinds; split_tip = [string]$script:splitTip; table_style = (Get-TableStyle); clipped = (Get-Clipped $script:chip $script:chipShown)
+        pill_rect = $script:pillRect; pill_text = $(if ($script:pillRect) { [string]$script:pill.Controls[0].Text } else { '' })
+        pill_size = $(if ($script:pillRect) { $script:pillSpot } else { $null }); pill_clipped = (Get-Clipped $script:pill ([bool]$script:pillRect))
+    }
+    $json = $st | ConvertTo-Json -Compress -Depth 5
+    if ($json -eq $script:lastStateJson) { return }
+    $script:lastStateJson = $json
+    try {
+        $tmp = $StateFile + '.tmp'
+        [System.IO.File]::WriteAllText($tmp, $json, (New-Object System.Text.UTF8Encoding($false)))
+        Move-Item -LiteralPath $tmp -Destination $StateFile -Force
+    } catch { }
+}
+
+$timer = New-Object System.Windows.Forms.Timer
+$timer.Interval = $PollMs
+$timer.Add_Tick({
+    $timer.Stop()
+    try { Tick } catch {
+        # One bad tick (a UI Automation element that went away) must not blink the chip: its buttons would be rebuilt under
+        # a click. Only a run of three failed ticks hides it.
+        $script:errRun++
+        $script:lastError = [string]$_.Exception.Message
+        Write-Log ('tick failed: ' + $script:lastError)
+        $script:composerEl = $null
+        if ($script:errRun -ge 3) { try { Set-Idle 'error' } catch { } }
+    }
+    try { Write-Alive } catch { }
+    try { Write-State } catch { }
+    $timer.Start()
+})
+Write-Log ('started; server ' + $Server)
+$timer.Start()
+[System.Windows.Forms.Application]::Run((New-Object System.Windows.Forms.ApplicationContext))

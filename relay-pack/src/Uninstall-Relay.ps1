@@ -1,0 +1,226 @@
+<#
+.SYNOPSIS
+  Removes what Install-Relay.ps1 added. Safe to run again.
+
+.DESCRIPTION
+      powershell -ExecutionPolicy Bypass -File .\Uninstall-Relay.ps1
+  Stops every process that runs from the install folder, removes the two Startup shortcuts,
+  removes only the three Relay hook entries, the Code tab add-on's folder in CLAUDE_CODE_PLUGIN_DIRS, the env values
+  Relay set that you have not changed, the "relay" tools entry in .claude.json (only if it points at this install) and
+  the Relay block in CLAUDE.md, asks before removing Relay's API key (RELAY_ANTHROPIC_API_KEY; ANTHROPIC_API_KEY is
+  never removed), and deletes the install folder (not when settings.json could not be changed, so no hook is left
+  pointing at a missing file). Your autoCompactWindow, agents, skills and plugins stay (it prints
+  how to remove them).
+#>
+[CmdletBinding()]
+param(
+    [string]$Target = '',
+    [string]$ProfileDir = '',
+    [string]$StartupDir = '',
+    [string]$DesktopDir = '',
+    [string]$StartMenuDir = '',
+    [string]$PythonExe = '',
+    [switch]$KeepKey,              # do not ask about Relay's API key, keep it
+    [switch]$RemoveKey,            # do not ask, remove Relay's API key (RELAY_ANTHROPIC_API_KEY)
+    [string]$TaskName = ''         # the sign-in task that starts the server (default: "Relay Server"; none in a throwaway run)
+)
+
+$ErrorActionPreference = 'Stop'
+if (-not $Target)     { $Target = Join-Path $env:LOCALAPPDATA 'Relay' }
+if (-not $ProfileDir) { $ProfileDir = $env:USERPROFILE }
+if (-not $StartupDir) { $StartupDir = [Environment]::GetFolderPath('Startup') }
+if (-not $DesktopDir) { $DesktopDir = [Environment]::GetFolderPath('Desktop') }
+$Target = [IO.Path]::GetFullPath($Target)
+# A console whose current folder is the Relay folder would keep it from being deleted: step out first.
+if (([Environment]::CurrentDirectory.TrimEnd('\') + '\').StartsWith($Target.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
+    Set-Location -LiteralPath ([IO.Path]::GetTempPath()); [Environment]::CurrentDirectory = [IO.Path]::GetTempPath()
+}
+if (-not $StartMenuDir) {
+    # a throwaway profile never reaches the real Start menu
+    $isOwnProfile = [IO.Path]::GetFullPath($ProfileDir).TrimEnd('\') -eq [IO.Path]::GetFullPath($env:USERPROFILE).TrimEnd('\')
+    $StartMenuDir = $(if ($isOwnProfile) { [Environment]::GetFolderPath('Programs') } else { Join-Path $ProfileDir 'StartMenu\Programs' })
+}
+$isOwn = [IO.Path]::GetFullPath($ProfileDir).TrimEnd('\') -eq [IO.Path]::GetFullPath($env:USERPROFILE).TrimEnd('\')
+if (-not $TaskName -and $isOwn) { $TaskName = 'Relay Server' }
+$ClaudeDir = Join-Path $ProfileDir '.claude'
+$Here = $PSScriptRoot
+$script:StepNo = 0
+
+function Step([string]$text) { $script:StepNo++; Write-Host ''; Write-Host ("Step {0}: {1}" -f $script:StepNo, $text) -ForegroundColor Cyan }
+function Say([string]$text)  { Write-Host ('  ' + $text) }
+function Warn([string]$text) { Write-Host ('  NOTE: ' + $text) -ForegroundColor Yellow }
+
+function Find-Python {
+    $tries = @()
+    if ($PythonExe) { $tries += ,@($PythonExe) }
+    $tries += ,@('py', '-3')
+    $tries += ,@('python')
+    foreach ($t in $tries) {
+        try {
+            $exe = $t[0]
+            $pre = @(); if ($t.Count -gt 1) { $pre = $t[1..($t.Count - 1)] }
+            $oldEnc = $null; $oldIo = $env:PYTHONIOENCODING
+            try { $oldEnc = [Console]::OutputEncoding; [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { $oldEnc = $null }
+            $env:PYTHONIOENCODING = 'utf-8'
+            try { $out = & $exe @pre -c "import sys; print(sys.version_info[0]*100+sys.version_info[1]); print(sys.executable)" 2>$null }
+            finally {
+                $env:PYTHONIOENCODING = $oldIo
+                if ($oldEnc) { try { [Console]::OutputEncoding = $oldEnc } catch { } }
+            }
+            if ($LASTEXITCODE -ne 0 -or -not $out) { continue }
+            $lines = @($out)
+            if ([int]$lines[0] -ge 308 -and (Test-Path -LiteralPath $lines[1])) { return @{ Exe = [string]$lines[1] } }
+        } catch { }
+    }
+    return $null
+}
+
+function Stop-RelayProcesses([string]$Folder) {
+    # Every process that runs from the install folder: its program or its command line names a file in it (the server,
+    # the desk helper, the MCP server Claude Code started, an activation check, a hook). This uninstaller and the
+    # windows that started it (Uninstall-Relay.cmd lives in the same folder) are left running.
+    $needle = $Folder.TrimEnd('\') + '\'
+    $all = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
+    $mine = @{}          # keyed by the id as text: $PID is an Int32, the CIM ids are UInt32
+    $id = [string]$PID
+    while ($id -and $id -ne '0' -and -not $mine.ContainsKey($id)) {
+        $mine[$id] = $true
+        $parent = @($all | Where-Object { [string]$_.ProcessId -eq $id })
+        $id = if ($parent.Count -gt 0) { [string]$parent[0].ParentProcessId } else { '' }
+    }
+    $found = 0
+    foreach ($p in $all) {
+        if ($mine.ContainsKey([string]$p.ProcessId)) { continue }
+        $hit = ($p.CommandLine -and $p.CommandLine.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0) -or
+               ($p.ExecutablePath -and $p.ExecutablePath.StartsWith($needle, [StringComparison]::OrdinalIgnoreCase))
+        if ($hit) { try { Stop-Process -Id $p.ProcessId -Force -ErrorAction Stop; $found++ } catch { } }
+    }
+    return $found
+}
+
+function Test-OwnShortcut([string]$Path, [string]$Folder) {
+    # True when the shortcut is Relay's own: its target or its arguments point into the install folder.
+    try {
+        $l = (New-Object -ComObject WScript.Shell).CreateShortcut($Path)
+        $needle = $Folder.TrimEnd('\') + '\'
+        foreach ($t in @($l.TargetPath, $l.Arguments)) {
+            if ($t -and $t.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
+        }
+    } catch { }
+    return $false
+}
+
+# ---- the API key
+# Only RELAY_ANTHROPIC_API_KEY is Relay's own. ANTHROPIC_API_KEY is never removed: older setups saved Relay's key
+# under it without noting whether it was already there, and other tools may use it.
+function Get-SavedVar([string]$Name) { return [Environment]::GetEnvironmentVariable($Name, 'User') }
+function Set-UserVar([string]$Name, $Value) { [Environment]::SetEnvironmentVariable($Name, $Value, 'User') }
+
+function Invoke-UninstallKeyStep([bool]$Keep, [bool]$Remove) {
+    if (-not (Get-SavedVar 'RELAY_ANTHROPIC_API_KEY')) { Say 'No RELAY_ANTHROPIC_API_KEY is saved.' }
+    elseif ($Keep) { Say 'Kept RELAY_ANTHROPIC_API_KEY (-KeepKey).' }
+    else {
+        $yes = $Remove
+        if (-not $yes) { $yes = (Read-Host -Prompt "  Also remove Relay's key (RELAY_ANTHROPIC_API_KEY) from this PC? (Y/N)") -match '^[Yy]' }
+        if ($yes) { Set-UserVar 'RELAY_ANTHROPIC_API_KEY' $null; Say 'Removed RELAY_ANTHROPIC_API_KEY.' } else { Say 'Kept.' }
+    }
+    if (Get-SavedVar 'ANTHROPIC_API_KEY') {
+        Say 'ANTHROPIC_API_KEY was left as it is, because other tools may use it. Relay does not use it. An older Relay'
+        Say 'setup saved its key under that name. If you added it only for Relay, delete it in "Edit environment variables'
+        Say 'for your account"; Claude Code in a terminal or VS Code reads it and can bill that key instead of your Claude subscription.'
+    }
+}
+
+Write-Host ''
+Write-Host 'Relay uninstaller' -ForegroundColor Green
+Write-Host ('Removing Relay from: ' + $Target)
+
+# A safety check so a wrong -Target can never delete an unrelated folder.
+$isRelay = (Test-Path -LiteralPath (Join-Path $Target 'server.py')) -and (Test-Path -LiteralPath (Join-Path $Target 'hooks\route_hook.py'))
+
+Step 'Stopping everything that runs from the Relay folder (server, desk helper, Relay tools)'
+$n = if ($isRelay) { Stop-RelayProcesses $Target } else { 0 }   # never by a folder that is not Relay's
+Say ("Stopped $n process(es) that ran from " + $Target + '.')
+
+Step 'Removing the shortcuts'
+foreach ($name in 'Relay Server.lnk', 'Relay Desk Helper.lnk') {
+    $p = Join-Path $StartupDir $name
+    if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force; Say ("Removed $name") } else { Say ("$name was not there") }
+}
+if ($TaskName) {
+    # only Relay's own sign-in task: one of the same name that starts something outside this folder stays
+    $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    $ours = @($task.Actions | Where-Object { $_.Arguments -and $_.Arguments.IndexOf($Target.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) -ge 0 })
+    if ($task -and $ours.Count) {
+        try { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction Stop; Say ('Removed the sign-in task "' + $TaskName + '"') }
+        catch { Warn ('Could not remove the sign-in task "' + $TaskName + '". You can delete it in Task Scheduler.') }
+    }
+}
+foreach ($item in @(@($DesktopDir, 'Relay.lnk', 'Desktop'), @($StartMenuDir, 'Relay.lnk', 'Start menu'),
+                    @($DesktopDir, 'Update Relay.lnk', 'Desktop'), @($DesktopDir, 'Relay On Off.lnk', 'Desktop'))) {
+    # only Relay's own icon: one of the same name that points elsewhere stays
+    $lp = Join-Path $item[0] $item[1]
+    if ((Test-Path -LiteralPath $lp) -and (Test-OwnShortcut $lp $Target)) {
+        Remove-Item -LiteralPath $lp -Force; Say ('Removed ' + $item[1].Replace('.lnk', '') + ' from your ' + $item[2])
+    }
+}
+$checkLink = Join-Path $StartMenuDir 'Check Relay.lnk'
+if (Test-Path -LiteralPath $checkLink) { Remove-Item -LiteralPath $checkLink -Force; Say 'Removed Check Relay from your Start menu' }
+if ($isRelay) {
+    foreach ($f in 'Check-Relay.cmd', 'Check-Relay.ps1', 'Message Sharing.cmd') {
+        $fp = Join-Path $Target $f
+        if (Test-Path -LiteralPath $fp) { Remove-Item -LiteralPath $fp -Force }
+    }
+}
+
+$helper = Join-Path $Here 'relay_setup.py'
+$py = Find-Python
+$settingsOk = $false   # the folder is deleted only once the hooks that run files in it are gone from settings.json
+if (-not $py -or -not (Test-Path -LiteralPath $helper)) {
+    Warn 'Python or relay_setup.py was not found, so I could not edit your Claude files. Remove by hand: the three Relay hook entries and the relay-router folder in CLAUDE_CODE_PLUGIN_DIRS (settings.json), "relay" under mcpServers (.claude.json), and the block between the relay-pack markers (CLAUDE.md).'
+} else {
+    Step 'Removing what Relay added to your Claude Code settings (everything else stays)'
+    $out = & $py.Exe -I $helper settings-remove --settings (Join-Path $ClaudeDir 'settings.json') --relay $Target
+    $settingsOk = ($LASTEXITCODE -eq 0)
+    foreach ($l in @($out)) { Say $l }
+    if (-not $settingsOk) { Warn 'Remove the three Relay hook entries in settings.json by hand.' }
+    Step 'Removing the Relay tools from Claude Code (only the entry Relay added)'
+    $out = & $py.Exe -I $helper mcp-remove --file (Join-Path $ProfileDir '.claude.json') --relay $Target
+    foreach ($l in @($out)) { Say $l }
+    if ($LASTEXITCODE -ne 0) { Warn 'Remove "relay" under mcpServers in .claude.json by hand.' }
+    Step 'Removing the Relay block from your CLAUDE.md'
+    $out = & $py.Exe -I $helper claude-md-remove --file (Join-Path $ClaudeDir 'CLAUDE.md')
+    foreach ($l in @($out)) { Say $l }
+}
+
+Step 'Your Anthropic API key'
+Invoke-UninstallKeyStep ([bool]$KeepKey) ([bool]$RemoveKey)
+
+Step 'Deleting the install folder'
+if ($isRelay -and -not $settingsOk) {
+    Warn ('Kept ' + $Target + ' because your Claude Code settings could not be changed. Remove the Relay hooks as said above, then run this uninstaller again or delete the folder by hand.')
+} elseif ($isRelay) {
+    $n = Stop-RelayProcesses $Target   # again: Claude Code may have started the Relay tools since the first step
+    if ($n) { Say ("Stopped $n more process(es) that ran from " + $Target + '.') }
+    try {
+        Remove-Item -LiteralPath $Target -Recurse -Force
+        Say ('Deleted ' + $Target)
+    } catch {
+        Warn ('Could not delete everything in ' + $Target + ' (a file is in use). Close it and delete the folder by hand.')
+    }
+} else {
+    Warn ($Target + ' does not look like a Relay folder, so I left it alone.')
+}
+
+Write-Host ''
+Write-Host 'Left in place on purpose (remove them yourself if you want):' -ForegroundColor Cyan
+Say ('autoCompactWindow in ' + (Join-Path $ClaudeDir 'settings.json') + ': delete that line.')
+Say ('CLAUDE_CODE_SUBAGENT_MODEL in the env block of the same file: delete that line to put helpers back on your main model.')
+Say ('Agents: Remove-Item "' + (Join-Path $ClaudeDir 'agents') + '\Explore.md", ...\quick-edit.md, ...\builder.md, ...\architect.md')
+Say ('Skills: Remove-Item -Recurse "' + (Join-Path $ClaudeDir 'skills\app-build-rules') + '", "' + (Join-Path $ClaudeDir 'skills\refresh-chats') + '"')
+Say 'Plugins: claude plugin uninstall claude-mem@thedotmack   (and superpowers@claude-plugins-official, andrej-karpathy-skills@karpathy-skills)'
+Say 'The browser extension: brave://extensions, then Remove on the "Relay model picker" card.'
+Say 'The Chat tab text: delete the Relay paragraph in Claude, Settings, Profile.'
+Write-Host ''
+Write-Host 'Done.' -ForegroundColor Green
+exit 0
