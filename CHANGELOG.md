@@ -4,6 +4,34 @@ Versions (v0.x.y) are this repository's releases; "Relay 4.x" and "Relay 5.0" ar
 that mention Update Relay, activation or Relay Kit are about copies installed from an invite; the public installers
 run without a PIN.
 
+## v0.4.1 - 2026-12-10 (Relay 5.2)
+- Invite PINs are now 8 characters from 31 that cannot be mistaken for each other (the digits 2 to 9 and the capital
+  letters without I, L and O), shown as XXXX-XXXX and accepted in any case, with or without the hyphen or spaces.
+  They are made from the platform's cryptographic random source with no modulo bias (`relay-pack/invite/pin.js`).
+- PINs given before keep working: a 6-digit PIN is still accepted for the download and for activation, and no invite
+  is changed or made again. The invite service keeps a stricter daily ceiling for 6-digit tries.
+- The setup (`Get-Relay.ps1`), `activation.py` and the Mac installer (`--pin XXXX-XXXX`) read the PIN the same way and
+  name a look-alike character when one is typed. An older setup or installer only takes 6 digits, so an 8-character
+  PIN needs this version's RelaySetup.zip; every new invite downloads it.
+- Invite service limits: 5 tries an hour and 10 wrong a day per address, 250 wrong a day from every address together
+  (then PINs pause until 00:00 UTC), and at most 20 wrong 6-digit tries a day. A refusal for too many tries says which
+  wait applies.
+- Relay in the `claude` terminal: after each message one line shows Relay's pick, its cost and the keys to use it, and a
+  status line shows the last pick (`relay/terminal.py`, `relay/hooks/statusline.py`). Setup and Update add the status
+  line only where there is none; an existing one is kept. Typing `bad` after a reply counts as "I didn't like it".
+- An invited copy knows it is one from a mark inside the pack: if its activation file goes missing it stays off instead
+  of running unchecked.
+- Free model offload: a block of text repeated exactly inside one task is sent once; each later copy becomes one
+  line that names the earlier copy (`offload.repeats_once`, on by default; the privacy check still reads the whole
+  task first).
+- Picks are recorded when they are shown (`relay/pick_record.py`), so the figures count a pick the person really saw. A
+  pick shown in the terminal counts as shown.
+- An invited copy sends its daily use counts (numbers only, never text) to the person who gave the invite. Off with
+  `"shared": {"friend_stats": false}`.
+- Built in and switched off (`router_v5.fable_pick` false): a suggestion to use Fable when Opus got stuck in the same
+  chat. It never calls a model and adds no cost.
+- A new Relay icon in the window, the extension and the page.
+
 ## v0.4.0 - 2026-12-04 (Relay 5.1)
 - Change the Anthropic key from the Relay window (Change button on Windows, Change API key in the Mac Relay app): the
   new key is tested first and used at once, no restart (`key_change.py`).

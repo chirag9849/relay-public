@@ -68,6 +68,29 @@ def last_model(transcript_path, lean_is_none: bool = False) -> str | None:
     return None
 
 
+def last_effort(transcript_path) -> str | None:
+    """The effort Claude Code wrote on the last assistant line (its top-level "effort"), or None."""
+    try:
+        p = Path(str(transcript_path))
+        with p.open("rb") as f:
+            size = p.stat().st_size
+            f.seek(max(0, size - TAIL_BYTES))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except Exception:
+        return None
+    for line in reversed(lines):
+        if '"assistant"' not in line:
+            continue
+        try:
+            d = json.loads(line)
+        except Exception:
+            continue
+        if (d.get("message") or {}).get("role") == "assistant" and (d.get("message") or {}).get("model"):
+            e = d.get("effort")
+            return str(e)[:12] if isinstance(e, str) and e else None
+    return None
+
+
 def payload_for(hook: dict) -> dict | None:
     if hook.get("stop_hook_active"):
         return None                     # a Stop hook made the turn continue: not the end of the reply
@@ -76,6 +99,17 @@ def payload_for(hook: dict) -> dict | None:
     if not session or not model:
         return None
     return {"session": session, "model": model}
+
+
+def task_for(session: str) -> int | None:
+    """The newest task logged in this Code chat (a Fable turn is never queued for the judge, so it has no item)."""
+    try:
+        sys.path.insert(0, str(RELAY_DIR))
+        import budget
+        import learning
+        return learning.Learning(budget.data_dir() / "learning.db").last_task(session=session)
+    except Exception:
+        return None
 
 
 def judge_item(hook: dict, learn, now: float | None = None) -> dict | None:
@@ -166,6 +200,14 @@ def _work() -> int:
         body = payload_for(hook)
         if body and item:
             body["task"] = item["task"]
+        if body and ((_config().get("router_v5") or {}).get("fable_pick") is True):
+            effort = last_effort(hook.get("transcript_path"))   # rule 221: the stuck-on-Opus check needs the effort
+            if effort:
+                body["effort"] = effort
+            if "task" not in body:
+                task = task_for(body["session"])      # a Fable turn is never queued for the judge, so it has no item
+                if task is not None:
+                    body["task"] = task
         if body:
             post(body)
     except Exception:

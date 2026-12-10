@@ -1,5 +1,5 @@
 {
   "name": "relay-router",
-  "version": "0.1.0",
-  "description": "Runs each Claude Code turn on the model Relay picked (Haiku or Sonnet for simple work), never above the model you chose."
+  "version": "0.2.0",
+  "description": "Applies Relay's pick in automatic modes (never above the model you chose); in the default mode it never asks in the chat and only names Relay's pick in a status line."
 }

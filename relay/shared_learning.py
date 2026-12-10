@@ -25,6 +25,13 @@ posts them for the last SAVINGS_DAYS days to /v1/savings: per day the request co
 without Relay (and the four parts of the difference). No text, path, chat id or name. It is off when shared.savings is
 false, and under the same conditions as the counts above. daily_savings.py is run first, hidden and at low priority,
 when its file is missing or older than SAVINGS_MAX_AGE_S.
+
+Daily use counts (4 Dec 2026, rule 117, friends' PCs only, sync_friend_stats): per local day since this PC's activation,
+for the last FRIEND_DAYS days, posted to /v1/friend_stats with the Relay version (label or build stamp): messages routed
+(Code tab and Chat tab turns in learning.db), how many had Relay's pick on screen (pick_record.py), of those how many
+have a known model and how many followed it (msg_stats.followed), and the picks by model. Counts only: no text, hash,
+path, chat id, time finer than the day or name. Off when shared.friend_stats is false, and under the same conditions as
+the counts above. The owner reads them per invite on /v1/friend_stats (his key only).
 """
 from __future__ import annotations
 
@@ -65,6 +72,9 @@ MAX_N = 200                     # the service rejects a row with a bigger n
 MAX_PULL_BYTES = 1_000_000
 SAVINGS_DAYS = 40               # the service takes at most 40 days a post
 SAVINGS_MAX_AGE_S = 6 * 3600    # an older daily_savings.json is made again before it is sent
+FRIEND_DAYS = 40                # the service takes at most 40 days a post
+FRIEND_SOURCES = ("claude-code", "chat-web", "chat-desktop")   # messages Relay routed (tests and Relay's own left out)
+FRIEND_PICKS = ("haiku", "sonnet", "opus", "fable")
 SAVINGS_RUN_TIMEOUT_S = 300
 SAVINGS_FIELDS = ("date", "requests", "base_usd", "actual_usd", "relay_usd",
                   "chat_usd", "helpers_usd", "window_usd", "effort_usd")
@@ -330,10 +340,81 @@ def run_daily_savings(script, out) -> None:
 
 # --------------------------------------------------------------------------- the client
 
+def _followed(pick, pick_effort, used, used_effort) -> bool:
+    try:
+        import msg_stats                   # the one definition of "used Relay" (rule 161)
+        return msg_stats.followed(pick, pick_effort, used, used_effort)
+    except Exception:
+        return bool(used) and pick == used
+
+
+def friend_days(db_path, since: float, today: _dt.date, tz=None) -> list:
+    """Per local day (oldest first, the last FRIEND_DAYS days up to today, none before `since`): {date, messages, shown,
+    followed, followed_of, haiku, sonnet, opus, fable}. Counts only. Days with no message are left out. Reads only."""
+    oldest = today - _dt.timedelta(days=FRIEND_DAYS - 1)
+    start = max(float(since or 0), _dt.datetime.combine(oldest, _dt.time(), tz).timestamp())
+    try:
+        con = sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
+    except sqlite3.Error:
+        return []
+    try:
+        cols = {r[1] for r in con.execute("PRAGMA table_info(tasks)")}
+        if not cols:
+            return []
+        effort = "t.effort" if "effort" in cols else "NULL"
+        have = con.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='pick_shown'").fetchall()
+        marks = ",".join("?" * len(FRIEND_SOURCES))
+        if have:
+            rows = con.execute(f"SELECT t.ts, t.model, {effort}, p.pick, p.effort, p.shown FROM tasks t "
+                               f"LEFT JOIN pick_shown p ON p.task=t.id WHERE t.source IN ({marks}) AND t.ts>=?",
+                               (*FRIEND_SOURCES, start)).fetchall()
+        else:
+            rows = [(*r, None, None, None) for r in con.execute(
+                f"SELECT t.ts, t.model, {effort} FROM tasks t WHERE t.source IN ({marks}) AND t.ts>=?",
+                (*FRIEND_SOURCES, start)).fetchall()]
+    except sqlite3.Error:
+        return []
+    finally:
+        con.close()
+    days: dict = {}
+    for ts, used, used_effort, pick, pick_effort, shown in rows:
+        try:
+            day = _dt.datetime.fromtimestamp(float(ts), tz).date()
+        except (TypeError, ValueError, OverflowError, OSError):
+            continue
+        if not oldest <= day <= today:
+            continue
+        d = days.setdefault(day.isoformat(), {"date": day.isoformat(), "messages": 0, "shown": 0, "followed": 0,
+                                               "followed_of": 0, **{k: 0 for k in FRIEND_PICKS}})
+        d["messages"] += 1
+        used = model_of(used)
+        if pick in FRIEND_PICKS:
+            d[pick] += 1
+        if shown and pick in FRIEND_PICKS:
+            d["shown"] += 1
+            if used:
+                d["followed_of"] += 1
+                d["followed"] += 1 if _followed(pick, pick_effort, used, used_effort) else 0
+    return [days[k] for k in sorted(days)]
+
+
+def relay_version(folder=None) -> str | None:
+    """The version people see (the pack's label), else its build stamp; None for a copy with neither (his own)."""
+    try:
+        import updater
+        v = updater.shown(updater.local_version(folder), updater._installed(folder).get("label"))
+    except Exception:
+        return None
+    return v if isinstance(v, str) and re.fullmatch(r"[0-9A-Za-z._-]{1,32}", v) else None
+
+
 class SharedLearning:
     def __init__(self, config: dict | None = None, data_dir=DATA, db_path=None, clock=time.time,
-                 urlopen=None, effort_fn=_fallback_effort, proof_fn=None, savings_runner=None):
+                 urlopen=None, effort_fn=_fallback_effort, proof_fn=None, savings_runner=None,
+                 activated_fn=None, version_fn=None):
         cfg = config or {}
+        self._activated_fn = activated_fn  # tests; normally activation.activated_at() for this PC's data folder
+        self._version_fn = version_fn      # tests; normally relay_version()
         self._proof_fn = proof_fn          # tests; normally activation.proof() for this PC's data folder
         self._savings_runner = savings_runner   # tests; normally run_daily_savings
         self.cfg = cfg.get("shared", cfg) if isinstance(cfg.get("shared", cfg), dict) else {}
@@ -545,10 +626,70 @@ class SharedLearning:
         except Exception:
             return {"status": "failed"}
 
+    def sync_friend_stats(self) -> dict:
+        """Send this friend PC's daily use counts (see the top of this file). Friend PCs only, like sync_savings: the
+        owner's PC has no proof and sends nothing. Counts start at this PC's activation. At most every SYNC_EVERY_MIN
+        minutes, and only when the days differ from the last ones the service accepted. Never raises."""
+        try:
+            if not self.enabled or self.cfg.get("friend_stats") is False:
+                return {"status": "disabled"}
+            import learning_switch
+            if not learning_switch.is_on(self.data_dir):
+                return {"status": "learning_off"}
+            proof = self._proof()
+            if not proof:
+                return {"status": "no_proof"}
+            now = self.clock()
+            state = self._load_state()
+            try:
+                waited = now - float(state.get("friend_stats_attempt"))
+            except (TypeError, ValueError):
+                waited = None
+            if waited is not None and 0 <= waited < SYNC_EVERY_MIN * 60:
+                return {"status": "gated"}
+            state["friend_stats_attempt"] = now
+            self._save_state(state)
+            if self._activated_fn:
+                since = self._activated_fn()
+            else:
+                import activation
+                since = activation.activated_at(data=self.data_dir)
+            if not since:
+                return {"status": "no_proof"}
+            version = (self._version_fn or relay_version)()
+            if not version:
+                return {"status": "nothing"}
+            today = _dt.datetime.fromtimestamp(now).date()
+            days = friend_days(self.db_path, float(since), today)
+            if not days:
+                return {"status": "nothing"}
+            digest = hashlib.sha256(json.dumps([version, days], sort_keys=True).encode("utf-8")).hexdigest()
+            if state.get("friend_stats_sent") == digest:
+                return {"status": "unchanged"}
+            body = json.dumps({"version": version, "days": days, "proof": proof},
+                              separators=(",", ":")).encode("utf-8")
+            req = urllib.request.Request(self._endpoint().rstrip("/") + "/v1/friend_stats", data=body, method="POST",
+                                         headers={"Content-Type": "application/json", "User-Agent": USER_AGENT})
+            try:
+                with self._urlopen(req, timeout=TIMEOUT) as resp:
+                    resp.read(MAX_PULL_BYTES + 1)
+            except urllib.error.HTTPError as err:
+                err.close()
+                return {"status": "refused" if err.code in (401, 403) else "failed", "days": len(days)}
+            except Exception:
+                return {"status": "failed", "days": len(days)}
+            state = self._load_state()
+            state["friend_stats_sent"] = digest
+            self._save_state(state)
+            return {"status": "sent", "days": len(days)}
+        except Exception:
+            return {"status": "failed"}
+
     def tick(self) -> dict:
         """Call from a background loop or at start-up. Cheap when nothing is due."""
         result = self.sync()
         self.sync_savings()
+        self.sync_friend_stats()
         try:
             import message_share            # friends' messages, only with the owner's switch and this PC's own yes
             message_share.sync(self)

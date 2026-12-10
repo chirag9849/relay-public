@@ -191,7 +191,7 @@ class TestWhenRequired(TempCase):
         msg = self.blocked()
         self.assertIn("not activated", msg)
         self.assertIn(str(self.folder / "Activate-Relay.cmd"), msg)
-        self.assertIn("6-digit PIN", msg)
+        self.assertIn("type your PIN", msg)
 
     def test_valid_receipt_unblocks_with_no_network(self):
         self.policy()
@@ -368,10 +368,31 @@ class TestActivate(TempCase):
         self.assertIn("Could not reach", str(err))
         self.assertFalse(err.retry)
 
-    def test_a_pin_that_is_not_6_digits_is_not_sent(self):
-        for pin in ("", "12345", "1234567", "12a456", "123 456", "١٢٣٤٥٦"):
+    def test_a_pin_of_the_wrong_shape_is_not_sent(self):
+        for pin in ("", "12345", "1234567", "12a456", "١٢٣٤٥٦", "ABCD234", "ABCD23456", "ABCD-234!", "x" * 65,
+                    "ABCD 2345" + " " * 60):
             self.assertTrue(self.refused(pin).retry)
         self.assertEqual(self.service.requests, [])
+
+    def test_a_look_alike_character_is_named_and_not_sent(self):
+        for pin in ("ABCD-2340", "abcd-234o", "IBCD-2345", "LBCD-2345", "1BCD-2345"):
+            err = self.refused(pin)
+            self.assertTrue(err.retry)
+            self.assertIn("0, O, 1, I or L", str(err))
+        self.assertEqual(self.service.requests, [])
+
+    def test_a_new_pin_in_any_spelling_is_sent_as_its_8_capitals(self):
+        for pin in ("ABCD-2345", "abcd-2345", "abcd2345", " AbCd 2345 ", "ABCD\u20132345", "AB-CD-23-45",
+                    "ABCD\u200b2345"):
+            activation.activate(pin, self.folder, self.data)
+            self.assertEqual(self.service.requests[-1]["body"]["pin"], fakes.NEW_PIN)
+        self.assertEqual(activation.status(self.folder, self.data), "ok")
+
+    def test_an_old_6_digit_pin_still_activates_with_or_without_spaces(self):
+        for pin in (fakes.GOOD_PIN, "246 810", "246-810"):
+            activation.activate(pin, self.folder, self.data)
+            self.assertEqual(self.service.requests[-1]["body"]["pin"], fakes.GOOD_PIN)
+        self.assertEqual(activation.status(self.folder, self.data), "ok")
 
     def test_broken_policy_sends_nothing(self):
         self.policy(url="http://example.test/activate")
@@ -407,6 +428,14 @@ class TestActivateCommand(TempCase):
         self.assertIn("activated", p.stdout)
         self.assertEqual(self.service.pins(), ["000000", fakes.GOOD_PIN])
         self.assert_pins_not_kept(p, "000000", fakes.GOOD_PIN)
+
+    def test_a_new_pin_typed_with_a_hyphen_in_small_letters(self):
+        p = self.run_cli("abcd-234o\nabcd-2345\n")
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn("0, O, 1, I or L", p.stdout)
+        self.assertIn("activated", p.stdout)
+        self.assertEqual(self.service.pins(), [fakes.NEW_PIN])
+        self.assert_pins_not_kept(p, "abcd-2345", fakes.NEW_PIN)
 
     def test_three_wrong_pins_then_it_stops_and_creates_nothing(self):
         p = self.run_cli("000000\n111111\n222222\n" + fakes.GOOD_PIN + "\n")

@@ -57,7 +57,10 @@
   user-select: none;
   touch-action: none;
 }
+#relay-chip .relay-logo { flex: 0 0 auto; width: 14px; height: 14px; margin-right: -4px; display: block; pointer-events: none; }
 #relay-chip .relay-name { font: 11px/1 var(--sui-mono); text-transform: uppercase; letter-spacing: 0.06em; color: var(--sui-dim); }
+#relay-chip .relay-bar button.relay-memb { margin-left: auto; flex: 0 0 auto; padding: 2px 8px; font-size: 11px; }
+#relay-chip .relay-bar button.relay-memb + button.relay-x { margin-left: 0; }
 #relay-chip .relay-bar button.relay-x { margin-left: auto; flex: 0 0 auto; min-width: 24px; font-size: 16px; line-height: 1; text-align: center; cursor: pointer; }
 
 /* One panel, rows divided by hairlines (no stack of separate boxes). */
@@ -201,3 +204,91 @@
 #relay-rate.relay-compact .relay-rt { display: none; }
 #relay-rate.relay-compact .relay-ri { display: inline-block; }
 #relay-rate button { padding: 2px 8px; }
+
+/* Relay Memory search panel (J22): one overlay in the middle of the page, like a command palette. The chip's own dark
+   look, so it reads the same over claude.ai's light and dark themes. Modal: Esc or a click outside closes it. */
+#relay-memory {
+  --sui-black: #040509;
+  --sui-blue: #1e6cff;
+  --sui-white: #eef2fa;
+  --sui-text: #f4f6fc;
+  --sui-dim: #a3acc0;
+  --sui-line: #283450;
+  --sui-panel: #06080e;
+  --sui-panel-2: #0a0e18;
+  --sui-hair: #161d2e;
+  --ramp-1: #060f2d;
+  --ramp-3: #133e9c;
+  --sui-mono: Consolas, "Cascadia Mono", "Courier New", monospace;
+  position: fixed;
+  inset: 0;
+  z-index: 2147483600;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  box-sizing: border-box;
+  padding: 12vh 0 16px;
+  background: rgba(4, 5, 9, 0.5);
+  font: 400 13px/1.4 "Segoe UI", system-ui, sans-serif;
+  color: var(--sui-text);
+}
+#relay-memory *, #relay-memory *::before, #relay-memory *::after { box-sizing: border-box; }
+#relay-memory .relay-mem {
+  display: flex;
+  flex-direction: column;
+  width: min(720px, 92vw);
+  max-width: 92vw;
+  max-height: calc(88vh - 16px);
+  background-color: var(--sui-panel);
+  border: 1px solid var(--sui-line);
+  border-radius: 5px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+}
+#relay-memory .relay-mem-q {
+  flex: 0 0 auto;
+  width: 100%;
+  margin: 0;
+  padding: 12px 14px;
+  font: 400 16px/1.3 "Segoe UI", system-ui, sans-serif;
+  color: var(--sui-text);
+  background: var(--sui-black);
+  border: 0;
+  border-bottom: 1px solid var(--sui-line);
+  border-radius: 0;
+  outline: none;
+}
+#relay-memory .relay-mem-q::placeholder { color: var(--sui-dim); opacity: 1; }
+#relay-memory .relay-mem-q:focus { box-shadow: inset 0 0 0 2px var(--sui-blue); }
+#relay-memory .relay-mem-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; }
+#relay-memory .relay-mem-line { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 14px; color: var(--sui-dim); }
+#relay-memory .relay-mem-row { padding: 8px 14px; border-top: 1px solid var(--sui-hair); cursor: pointer; min-width: 0; }
+#relay-memory .relay-mem-line + .relay-mem-row, #relay-memory .relay-mem-row:first-child { border-top: 0; }
+#relay-memory .relay-mem-row:hover { background: var(--sui-panel-2); }
+#relay-memory .relay-mem-row.relay-mem-sel { background: var(--ramp-1); box-shadow: inset 3px 0 0 var(--sui-blue); }
+#relay-memory .relay-mem-title { font: 600 14px/1.35 "Segoe UI", system-ui, sans-serif; color: var(--sui-white); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#relay-memory .relay-mem-meta { margin-top: 1px; font: 400 11px/1.3 var(--sui-mono); color: var(--sui-dim); overflow-wrap: anywhere; }
+#relay-memory .relay-mem-snip { margin-top: 3px; font-size: 12.5px; color: #c9d0e0; overflow-wrap: anywhere; }
+#relay-memory .relay-mem-snip b { font-weight: 700; color: var(--sui-white); }
+#relay-memory .relay-mem-foot { flex: 0 0 auto; padding: 6px 14px; border-top: 1px solid var(--sui-line); background: var(--sui-black); }
+#relay-memory button {
+  max-width: 100%;
+  font: 400 12px/1.25 "Segoe UI", system-ui, sans-serif;
+  padding: 3px 9px;
+  border: 1px solid var(--sui-line);
+  border-radius: 5px;
+  background: var(--sui-panel-2);
+  color: var(--sui-text);
+  cursor: pointer;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+#relay-memory button:hover { background: var(--ramp-1); border-color: var(--ramp-3); }
+#relay-memory button:focus-visible { outline: 2px solid var(--sui-blue); outline-offset: 1px; }
+#relay-memory .relay-mem-copy { margin-top: 6px; font-size: 11px; padding: 2px 8px; }
+#relay-memory .relay-mem-open { color: var(--sui-dim); font: 400 11px/1.35 var(--sui-mono); }
+@media (max-width: 480px) { #relay-memory { padding-top: 8px; } #relay-memory .relay-mem { max-height: calc(100vh - 24px); } }
+@media (prefers-reduced-motion: reduce) {
+  #relay-memory, #relay-memory * { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
+}

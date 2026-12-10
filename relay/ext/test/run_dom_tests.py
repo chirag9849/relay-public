@@ -146,6 +146,17 @@ SCENARIOS = {
     "learn_signals": "", "learn_incognito": "",
     "learn_quick_follow_up": "",
     "learn_cheap": "",
+    # J22: the Relay Memory search panel
+    "mem_opens_on_button": "",
+    "mem_alt_m": "",
+    "mem_typing_rows": "",
+    "mem_old_answer_dropped": "",
+    "mem_keys": "",
+    "mem_escape": "",
+    "mem_not_running": "",
+    "mem_hidden_when_not_installed": "",
+    "mem_fits 390": "&w=390&h=800",
+    "mem_fits 1920": "&w=1920&h=1000",
 }
 # Nothing outside its box (28 Nov 2026): every chip state at these window widths and text scales. w and h set the
 # headless window; font scales every font in the chip.

@@ -14,9 +14,13 @@ param(
     [string]$StartupDir = '',
     [string]$PythonExe = '',
     [switch]$NoFix,
+    [string]$TaskName = '',        # the sign-in tasks (default: "Relay Server", "Relay Desk Helper", "Relay Game Watch"; none in a throwaway run)
+    [string]$DeskTaskName = '',
+    [string]$WatchTaskName = '',
     [string]$Json = '',
     [switch]$TestKey,
-    [ValidateSet('', 'key', 'activation', 'extension', 'profile')][string]$Only = ''
+    [ValidateSet('', 'key', 'activation', 'extension', 'profile', 'freekey')][string]$Only = '',
+    [ValidateSet('', 'groq', 'gemini', 'openrouter')][string]$Provider = ''   # with -Only freekey: the key for this free-model provider (the Relay window passes it in RELAY_FREE_KEY_IN, never on a command line)
 )
 
 $ErrorActionPreference = 'Stop'
@@ -26,6 +30,9 @@ if (-not $ProfileDir) { $ProfileDir = $env:USERPROFILE }
 $Target = [IO.Path]::GetFullPath($Target)
 $ClaudeDir = Join-Path $ProfileDir '.claude'
 $IsThrowaway = [IO.Path]::GetFullPath($ProfileDir).TrimEnd('\') -ne [IO.Path]::GetFullPath($env:USERPROFILE).TrimEnd('\')
+if (-not $TaskName -and -not $IsThrowaway) { $TaskName = 'Relay Server' }
+if (-not $DeskTaskName -and -not $IsThrowaway) { $DeskTaskName = 'Relay Desk Helper' }
+if (-not $WatchTaskName -and -not $IsThrowaway) { $WatchTaskName = 'Relay Game Watch' }
 $FakeBin = $env:RELAY_TEST_FAKE_BIN
 $MayInstall = (-not $IsThrowaway) -or [bool]$FakeBin
 $StartedAt = [double][DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - 5
@@ -45,7 +52,19 @@ if ($Json) {
     $k = @($checks | Where-Object { $_.Id -eq 'key' })[0]
     if ($TestKey -and $k.Status -ne 'NOT TESTED') { $State.key = $(if ($k.Status -eq 'OK') { 'ok' } else { '' }); Write-State $State }
     $rows = @($checks | ForEach-Object { [ordered]@{ id = $_.Id; label = $_.Label; status = $_.Status; note = $_.Note; fix = $_.Fix } })
-    [IO.File]::WriteAllText($Json, (ConvertTo-Json @{ checks = $rows } -Depth 4), (New-Object System.Text.UTF8Encoding($false)))
+    # The share of the last 7 days' messages with no recorded pick (pick_record.py, 4 Dec 2026): counts only, read only.
+    $picks = $null
+    try {
+        $pr = Join-Path $Target 'pick_record.py'; $db = Join-Path (Join-Path $Target 'data') 'learning.db'
+        if ((Test-Path -LiteralPath $pr) -and (Test-Path -LiteralPath $db)) {
+            $pyc = Find-Python
+            if ($pyc) {
+                $out = & $pyc.Exe -I $pr --health --db $db 2>$null
+                if ($LASTEXITCODE -eq 0 -and $out) { $picks = (@($out) -join '') | ConvertFrom-Json }
+            }
+        }
+    } catch { $picks = $null }
+    [IO.File]::WriteAllText($Json, (ConvertTo-Json @{ checks = $rows; picks = $picks } -Depth 4), (New-Object System.Text.UTF8Encoding($false)))
     exit 0
 }
 
@@ -57,6 +76,24 @@ if (-not (Test-Path -LiteralPath (Join-Path $Target 'server.py'))) {
     exit 1
 }
 $State = Read-State
+if ($Only -eq 'freekey') {
+    # Add or change one free-model key (Groq, Gemini or OpenRouter): one tiny free call, then the user variable the provider reads.
+    # Exit code: 0 saved (or kept), 2 no such provider, 3 the provider refused the key, 4 it could not be tested, 5 nothing given.
+    $pv = @($FreeProviders | Where-Object { $_.Id -eq $Provider })[0]
+    if (-not $pv) { Warn 'Give -Provider groq, gemini or openrouter.'; exit 2 }
+    $fromWindow = [string]$env:RELAY_FREE_KEY_IN
+    Remove-Item -LiteralPath 'Env:RELAY_FREE_KEY_IN' -ErrorAction SilentlyContinue
+    if (-not $fromWindow) {
+        $res = Invoke-FreeKeyEntry $pv
+        if ($res -in 'ok', 'kept') { exit 0 }
+        if ($res -eq 'bad') { exit 4 }
+        Say 'No key was given. Nothing changed.'; exit 5
+    }
+    $r = Test-FreeKey $pv.Id $fromWindow
+    if ($r.Kind -eq 'ok') { [void](Save-FreeKey $pv.Id $fromWindow); Say ('The ' + $pv.Label + ' key works and is saved (' + $pv.Var + ').'); exit 0 }
+    if ($r.Kind -eq 'refused') { Say ($pv.Label + ' does not accept this key. Nothing was saved.'); exit 3 }
+    Say ('Could not test the ' + $pv.Label + ' key now (no internet, or the provider is busy). Nothing was saved.'); exit 4
+}
 if ($Only) {
     Write-Host ''
     if ($Only -eq 'key') {
@@ -92,7 +129,7 @@ if (-not $NoFix) {
     }
     if ($by['activation'].Status -eq 'NOT YET' -and $by['activation'].Note -match 'not activated|cancelled|switched off') {
         Write-Host ''
-        $a = Read-Answer '  Activate this PC now with your 6-digit PIN? (Y/n) '
+        $a = Read-Answer '  Activate this PC now with your PIN? (Y/n) '
         if ($null -ne $a -and $a -match '^\s*(y|yes)?\s*$') {
             $pyc = Find-Python
             if (-not $pyc) { Warn 'Python was not found, so I cannot activate.' }
@@ -108,6 +145,20 @@ if (-not $NoFix) {
             $wait = $(if ($FakeBin -and $env:RELAY_TEST_WAIT) { [int]$env:RELAY_TEST_WAIT } else { 15 })
             $up = Test-ServerUp (Get-ServerPort) $wait
             if ($up) { Say 'The server answers now.' } else { Warn 'The server still does not answer. Sign out of Windows and in again.' }
+            $changed = $true
+        }
+    }
+    # Fix for the sign-in tasks that are missing or switched off (one that starts something else is left; the setup replaces it)
+    $fixIds = @($checks | Where-Object { $_.Id -like 'task_*' -and $_.Status -eq 'NOT YET' -and $_.Note -match 'is not there|is switched off' } | ForEach-Object { $_.Id })
+    if ($fixIds.Count) {
+        Write-Host ''
+        $a = Read-Answer '  Add the missing sign-in task(s) now, so Relay starts as soon as you sign in? (Y/n) '
+        if ($null -ne $a -and $a -match '^\s*(y|yes)?\s*$') {
+            foreach ($spec in @(Get-RelayTaskSpecs)) {
+                if ($fixIds -notcontains $spec.Id) { continue }
+                try { Register-RelayStartTask $spec.Name $spec.Vbs $spec.Description; Say ('Added the sign-in task "' + $spec.Name + '".') }
+                catch { Warn ('Could not add the sign-in task "' + $spec.Name + '" (' + $_.Exception.Message + '). It still starts from the Startup folder, a minute or two after you sign in.') }
+            }
             $changed = $true
         }
     }

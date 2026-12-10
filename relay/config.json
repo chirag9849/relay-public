@@ -128,6 +128,8 @@
     "fail_rate": 0.6,
     "_note": "Testing period (rule 32): until shadow_until, every routed task is also answered by Claude and compared. Set shadow to false to stop early.",
     "free_use_local": false,
+    "closed": true,
+    "_closed_note": "Close switch (owner, 5 Dec 2026): true closes Relay's paid learning for good. The judge, the picker shadow (first and later messages), msg_stats' checks and the nightly retrain stop spending (judge.learning_closed); routing keeps working on what it has learnt. Run eval/text_learning.py (the last round) before setting it: that script refuses to spend once it is true.",
     "_free_use_local_note": "False: in Claude chats free mode uses the free cloud, then Haiku, then Sonnet (design decision)."
   },
   "shared": {
@@ -165,7 +167,11 @@
     "_opus_floor": "Lowest effort v5 may give Opus. high (as before) or medium: medium on simple kinds only, high kept for hard, high-stakes, stuck, risk and serious medical messages (route_hook.opus_floor_for, 4 Dec 2026). This copy ships high; medium lowers Opus effort on simple kinds of work.",
     "code_followups": "chat",
     "risk": "balanced",
-    "first_effort": {"haiku": "high"}
+    "first_effort": {"haiku": "high"},
+    "fable_pick": false,
+    "_fable_pick": "Rule 221 (4 Dec 2026): Relay may suggest Fable over its own Opus pick, only from his own evidence: the chat's last Opus turn at high effort or above was marked bad by him (his own mark in that same chat, within 45 minutes; a mark written through the MCP feedback tool does not count), or 3 clean Fable turns of his in that kind of task. Never from the estimate, never over Haiku or Sonnet, never switched by itself. fable_pick.py. false gives the old behaviour exactly.",
+    "fable_top": false,
+    "_fable_top": "Rule 221, his choice 'Hardest messages too' (4 Dec 2026): with fable_pick also true, Fable is suggested when Relay's own pick is already Opus at high or above and the message is one of the hardest: Relay's own effort is xhigh or max, the message class is risk, the kind is a deck/assignment/case answer, long writing, finance or valuation, legal or medical, a judgement or analysis question, or advice on a decision or plan, or his words alone ask for the best (level.explicit, no call). Fable at Relay's own effort (max only when that was max). Never over Haiku or Sonnet, never for light, named, short or empty messages, never switched by itself. No API call. Anything but true gives the old behaviour exactly."
   },
   "smart_router": {
     "_note": "Haiku 5.5 classifies the first message of a chat and any message the rules are unsure about. Key: only the user environment variable RELAY_ANTHROPIC_API_KEY (never stored in a file). Relay never uses ANTHROPIC_API_KEY, even if key_env says so. Rules answer instantly when it is off, slow, or the budget is used up.",
@@ -218,6 +224,18 @@
     "privacy": "strict",
     "catalog": true,
     "answer_check": true,
+    "_repeats": "repeats_once true (owner's yes, 3 Dec 2026): in an explain-an-error or summary task, an exact repeat of repeats_min_chars characters or more is sent once, with a line naming where the earlier copy is. The privacy gate reads the whole text first. false = every task goes whole.",
+    "repeats_once": true,
+    "repeats_min_chars": 400,
+    "_plan": "Plan size (4 Dec 2026; the default max20 is exactly the behaviour before this setting). max20 = the offload note only for the usual pure-compute words. max5 = also for explaining an error and rewording given text, when the handoff hook's level reading says level 1 and not risky. pro = also for a small self-contained piece of code, up to level 2. The wider note needs that level reading, which exists only in an Opus chat where the reading worked. Without one (a Sonnet or Haiku chat, a named model, a sensitive message, no key, the budget used up, a timeout, helpers.handoff off) a smaller plan behaves exactly as max20. Work the reading calls risky or level 3 is never added, the privacy gate still reads everything first, and offload must still be switched on with a key. The one table is in offload_plan.py. Read on this PC only: a friend copy and the public edition ignore it.",
+    "plan": "max20",
+    "_reach": "Reach (4 Dec 2026, the owner's words: send a lot of stuff to these free models, without losing any quality of work). narrow = exactly the behaviour before this setting. wide = the offload note for every message that is not a slash command, a short reply or sensitive; the offload tool takes files (up to 8 text file paths under the server's working folder or file_roots, each at most max_file_chars characters; never .env, keys, .ssh, .aws, .gnupg or .git), which the server reads so Claude does not; and the limits become max_task_chars 200000, batch_max 16 and max_tokens_cap 16000 where this file still holds the old defaults. The privacy gate, the answer check and Claude's verdicts stay. privacy open (wide only) is loose, except that plain amounts of money and family wording may go.",
+    "reach": "narrow",
+    "file_roots": [],
+    "_code_piece": "code_piece (5 Dec 2026, the owner's words: offload real pieces of code with a clear spec and a cheap check). The offload tool takes kind code_piece: a spec, a language and expected_lines (code_min_lines or more), optional tests and files; the free model returns only the code. Relay parses it (never runs it), checks the spec's names, the length, that it is whole and that it makes no call from a fixed list (subprocess, os.system, eval, exec, network, file deletes, registry writes) the spec did not name; one retry on the same model, then the next free provider, then back to Claude. Read only on the owner's own copy (offload_plan.owners_copy): every pack keeps it off whatever this says.",
+    "code_piece": false,
+    "code_min_lines": 60,
+    "max_file_chars": 150000,
     "max_task_chars": 60000,
     "max_tokens": 2000,
     "max_tokens_cap": 8000,
@@ -283,6 +301,32 @@
             "reasoning_tokens": 512
           }
         ]
+      },
+      {
+        "name": "cerebras",
+        "label": "Cerebras (free tier)",
+        "base_url": "https://api.cerebras.ai/v1",
+        "key_env": "CEREBRAS_API_KEY",
+        "signup": "https://cloud.cerebras.ai",
+        "no_training": true,
+        "daily_limit": 500,
+        "_note": "Added 4 Dec 2026, not tried live. Skipped while CEREBRAS_API_KEY is not set. No pinned models: only the newest listed model the allow patterns name is used, after one tiny smoke call. Free tier limits change often; check them in the Cerebras console.",
+        "catalog": {
+          "free": "listed",
+          "allow": [
+            "^qwen",
+            "^llama",
+            "^gpt-oss"
+          ],
+          "deny": [
+            "guard",
+            "whisper",
+            "embed"
+          ],
+          "max_models": 2,
+          "daily_limit": 500
+        },
+        "models": []
       },
       {
         "name": "cloudflare",
@@ -389,7 +433,10 @@
             "^nvidia/nemotron",
             "^qwen/qwen",
             "^google/gemma",
-            "^meta-llama/llama"
+            "^meta-llama/llama",
+            "^moonshotai/kimi",
+            "^z-ai/glm",
+            "^mistralai/"
           ],
           "deny": [
             "vl",

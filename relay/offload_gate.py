@@ -1474,8 +1474,10 @@ def _person_named(raw: str, v: str) -> bool:
     return any(_unknown(m.group(1)) for m in _NAMED_PERSON.finditer(keep_case(raw)))
 
 
-def sensitive_kind(raw: str, v: str, privacy_kinds=frozenset()) -> str | None:
-    """Health or money details (whichever LOOSE_STILL_SENSITIVE holds), read with the strict gate's own patterns."""
+def sensitive_kind(raw: str, v: str, privacy_kinds=frozenset(), money: bool = True) -> str | None:
+    """Health or money details (whichever LOOSE_STILL_SENSITIVE holds), read with the strict gate's own patterns.
+    money False (privacy "open" only, 4 Dec 2026): amounts of money are not read here at all; card, bank, account
+    and id numbers are still refused by the never-leave detectors, which do not depend on this."""
     if "health" in LOOSE_STILL_SENSITIVE:
         if "health" in privacy_kinds or _HEALTH_STATEMENT.search(v) or _DOSE.search(v) or \
                 (_DEVA_HEALTH.search(v) and _DEVA.search(v)):
@@ -1483,7 +1485,7 @@ def sensitive_kind(raw: str, v: str, privacy_kinds=frozenset()) -> str | None:
         words = {m.group(0) for m in _HEALTH.finditer(v)} - _HEALTH_WEAK
         if words and _person_named(raw, v):
             return "health details"
-    if "money" in LOOSE_STILL_SENSITIVE:
+    if money and "money" in LOOSE_STILL_SENSITIVE:
         if "money" in privacy_kinds or _MONEY_WORD_AMOUNT.search(v):
             return "money details"
         amount = _MONEY.search(v) or _MONEY_INTL.search(v) or _AMOUNT_K.search(v)
@@ -1494,7 +1496,7 @@ def sensitive_kind(raw: str, v: str, privacy_kinds=frozenset()) -> str | None:
     return None
 
 
-def _extreme_in(raw: str, terms, privacy_scan) -> str | None:
+def _extreme_in(raw: str, terms, privacy_scan, open_level: bool = False) -> str | None:
     n = normalise(raw)
     variants = [n]
     for v in (collapse_spaced(n), normalise(unspace(keep_case(raw)))):
@@ -1520,7 +1522,7 @@ def _extreme_in(raw: str, terms, privacy_scan) -> str | None:
     if why:
         return why
     for v in variants:
-        why = sensitive_kind(raw, v, frozenset(still))
+        why = sensitive_kind(raw, v, frozenset(still), money=not open_level)
         if why:
             return why
     for v in variants:
@@ -1546,15 +1548,18 @@ def _extreme_in(raw: str, terms, privacy_scan) -> str | None:
     return None
 
 
-def extreme_problem(raw: str, terms=(), privacy_scan=None, decode_ok: bool = False) -> str | None:
+def extreme_problem(raw: str, terms=(), privacy_scan=None, decode_ok: bool = False,
+                    open_level: bool = False) -> str | None:
     """Why this text may not leave the PC under the loose rule (None = it may). Only the extreme kinds: passwords,
     API keys and tokens, one-time codes and PINs, card numbers and security codes, bank account numbers (IBAN too),
     government id numbers (Aadhaar, PAN, passport, voter id, driving licence, SSN, national insurance), wallet
     recovery phrases, and the owner's own private terms. Read on the same normalised, joined and decoded copies as
-    the strict gate (base64, hex, URL-encoded, rot13 and reversed text are decoded once)."""
+    the strict gate (base64, hex, URL-encoded, rot13 and reversed text are decoded once).
+    open_level True is privacy "open" (4 Dec 2026): the same, except that amounts of money are not refused (so
+    first-person or family wording next to an amount no longer refuses either). Health stays refused."""
     if not raw:
         return None
-    why = _extreme_in(raw, terms, privacy_scan)
+    why = _extreme_in(raw, terms, privacy_scan, open_level)
     if why:
         return why
     n = normalise(raw)
@@ -1565,7 +1570,7 @@ def extreme_problem(raw: str, terms=(), privacy_scan=None, decode_ok: bool = Fal
         hidden.append(raw[::-1])
         hidden.append(" ".join(w[::-1] for w in raw.split()))
     for h in hidden:
-        why = _extreme_in(h, terms, privacy_scan)
+        why = _extreme_in(h, terms, privacy_scan, open_level)
         if why:
             return why + " (inside encoded or reversed text)"
     return _high_entropy(raw, decode_ok)

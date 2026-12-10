@@ -13,6 +13,7 @@ for _name in [n for n in os.environ if n.upper().endswith("_API_KEY")]:
     del os.environ[_name]
 os.environ["RELAY_NO_KEYCHAIN"] = "1"           # no test reads a real macOS Keychain
 os.environ["RELAY_NO_USER_ENV"] = "1"           # no test reads a real key from the Windows user environment
+os.environ["CHATSEARCH_HOME"] = os.path.join(_DATA, "no-chatsearch")   # absent folder: nothing reaches the real Chat Search inbox
 os.environ["RELAY_NO_POPUP"] = "1"              # ext_version.popup never shows a real message box
 os.environ.setdefault("RELAY_NO_LEARNING", "1")
 os.environ.setdefault("RELAY_NO_SHARED", "1")        # learning_switch.refresh never reaches the real service

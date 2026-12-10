@@ -68,6 +68,53 @@ class FollowTests(unittest.TestCase):
         self.assertEqual(self.out.getvalue(), "")
 
 
+class EndTreeTests(unittest.TestCase):
+    """4 Dec 2026: the finally step lists the run's processes still alive, ends them by id and closes the job."""
+
+    def setUp(self):
+        self.out = io.StringIO()
+        self.calls = []
+
+    def kill(self, pid, tree):
+        self.calls.append(("kill", pid, tree))
+
+    def close(self):
+        self.calls.append(("close",))
+
+    def test_leftovers_are_named_ended_by_id_and_the_job_is_closed_last(self):
+        left = run_hidden.end_tree(0, lambda: [4410, 5120], self.kill, self.close, self.out)
+        self.assertEqual(left, [4410, 5120])
+        self.assertEqual(self.calls, [("kill", 4410, False), ("kill", 5120, False), ("close",)])
+        self.assertIn("4410, 5120", self.out.getvalue())
+
+    def test_a_stopped_run_ends_the_childs_tree_first_and_never_twice(self):
+        run_hidden.end_tree(77, lambda: [77, 90], self.kill, self.close, self.out)
+        self.assertEqual(self.calls, [("kill", 77, True), ("kill", 90, False), ("close",)])
+
+    def test_nothing_left_says_so_and_still_closes_the_job(self):
+        self.assertEqual(run_hidden.end_tree(0, lambda: [], self.kill, self.close, self.out), [])
+        self.assertEqual(self.calls, [("close",)])
+        self.assertIn("No test processes left", self.out.getvalue())
+
+    def test_each_step_goes_on_when_another_fails(self):
+        def broken_list():
+            raise OSError("access denied")
+
+        def broken_kill(pid, tree):
+            self.calls.append(("kill", pid, tree))
+            raise OSError("gone")
+        run_hidden.end_tree(12, broken_list, broken_kill, self.close, self.out)
+        self.assertEqual(self.calls, [("kill", 12, True), ("close",)])
+        self.assertIn("Could not list", self.out.getvalue())
+
+    def test_run_ends_the_tree_in_a_finally_block(self):
+        import inspect
+        src = inspect.getsource(run_hidden.run)
+        self.assertIn("finally:", src)
+        self.assertLess(src.index("finally:"), src.index("end_tree("))
+        self.assertIn("CREATE_SUSPENDED", src)       # in the job before it can start anything
+
+
 class ArgsTests(unittest.TestCase):
     def test_names_and_timeout(self):
         self.assertEqual(run_hidden.split_args([]), ([], run_hidden.TIMEOUT_MIN * 60))

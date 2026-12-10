@@ -8,7 +8,7 @@
   It guides you: what will happen, then numbered steps ("Step 3 of 13"), each with one plain line before it and
   one result line after it, and at the end a list of what works and what does not (OK, NOT YET, NOT TESTED).
   If Python 3.11 or newer is missing, it installs it with winget.
-  It first activates Relay on this PC with your 6-digit PIN (not asked again on an update).
+  It first activates Relay on this PC with your PIN (not asked again on an update).
   It then asks for your own Anthropic API key, which is required (kept only as the Windows user environment variable
   RELAY_ANTHROPIC_API_KEY) and tests it with one tiny call. It then sets up the Relay server, the hooks, the desk
   helper, the Startup shortcuts and the Claude Code settings. It lists the extra tools and plugins that are missing and
@@ -31,7 +31,10 @@ param(
     [switch]$NoTools,              # install no tools: Python, Git, Node.js, Bun, uv, Claude Code, MarkItDown
     [switch]$NoExtension,          # skip the two by-hand steps: the browser extension and the Profile text
     [switch]$NoShare,              # turn shared learning off (it is on by default)
-    [string]$TaskName = ''         # the sign-in task that starts the server (default: "Relay Server"; none in a throwaway run)
+    [ValidateSet('', 'yes', 'no')][string]$FreeModels = '',   # the free-models choice, asked on a first install; yes takes the keys from GROQ_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY in the environment
+    [string]$TaskName = '',        # the sign-in task that starts the server (default: "Relay Server"; none in a throwaway run)
+    [string]$DeskTaskName = '',    # the sign-in task that starts the desk helper (default: "Relay Desk Helper"; none in a throwaway run)
+    [string]$WatchTaskName = ''    # the sign-in task that starts the game watcher, where it is installed (default: "Relay Game Watch"; none in a throwaway run)
 )
 
 $ErrorActionPreference = 'Stop'
@@ -45,6 +48,8 @@ $Here = $PSScriptRoot
 # A -ProfileDir that is not your own profile means a throwaway test run: nothing real is installed or opened then.
 $IsThrowaway = [IO.Path]::GetFullPath($ProfileDir).TrimEnd('\') -ne [IO.Path]::GetFullPath($env:USERPROFILE).TrimEnd('\')
 if (-not $TaskName -and -not $IsThrowaway) { $TaskName = 'Relay Server' }
+if (-not $DeskTaskName -and -not $IsThrowaway) { $DeskTaskName = 'Relay Desk Helper' }
+if (-not $WatchTaskName -and -not $IsThrowaway) { $WatchTaskName = 'Relay Game Watch' }
 if (-not $StartMenuDir) {
     $StartMenuDir = $(if ($IsThrowaway) { Join-Path $ProfileDir 'StartMenu\Programs' } else { [Environment]::GetFolderPath('Programs') })
 }
@@ -66,6 +71,10 @@ $script:KeyResult = $(if (Get-SavedVar 'RELAY_ANTHROPIC_API_KEY') { 'saved' } el
 $script:ServerUp = $false
 $State = Read-State
 $isUpdate = Test-Path -LiteralPath (Join-Path $Target 'config.json')
+# The free-models step is on a first install only: an update has no such step, never asks again and never changes the choice.
+# -SkipKey means a run that is not a person's first install (updater.py, tests): it has the step only when -FreeModels is given.
+$askFree = (-not $isUpdate) -and ((-not $SkipKey) -or [bool]$FreeModels)
+if ($askFree) { $StepIds = @($StepIds[0..2]) + @('freemodels') + @($StepIds[3..($StepIds.Count - 1)]); $StepTotal = $StepIds.Count }
 # updater.py always passes -SkipKey -NoPlugins -NoExtension. That is an update, and it gets the plugins too.
 $fromUpdater = $isUpdate -and $SkipKey -and $NoPlugins -and $NoExtension
 $offerPlugins = (-not $NoPlugins) -or $fromUpdater
@@ -252,16 +261,7 @@ function New-StartupShortcut([string]$Path, [string]$Vbs, [string]$Description) 
     $lnk.Save()
 }
 
-function Register-RelayStartTask([string]$Name, [string]$Vbs) {
-    # Windows runs Startup shortcuts last (minutes after sign-in); a sign-in task starts the server at once (rule 205).
-    # A per-user task needs no administrator rights. -Force replaces the one an earlier install made.
-    $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-    $a = New-ScheduledTaskAction -Execute (Join-Path $env:WINDIR 'System32\wscript.exe') -Argument ('"' + $Vbs + '"') -WorkingDirectory (Split-Path $Vbs -Parent)
-    $t = New-ScheduledTaskTrigger -AtLogOn -User $me
-    $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
-    $p = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Limited
-    Register-ScheduledTask -TaskName $Name -Description 'Starts the Relay server (hidden) when you sign in to Windows.' -Action $a -Trigger $t -Settings $s -Principal $p -Force | Out-Null
-}
+# Register-RelayStartTask (the sign-in task, rule 205) is in Relay-Common.ps1, shared with Check-Relay.ps1.
 
 function Test-OwnShortcut([string]$Path, [string]$Folder) {
     # True when the shortcut is Relay's own: its target or its arguments point into the install folder.
@@ -312,7 +312,7 @@ if ($fromUpdater) {
         Say ("This installer has $StepTotal steps and takes about 10 minutes (longer if tools have to be downloaded).")
         Say 'Before each step I say what it does, and after it I say what happened.'
         Say 'Have ready:'
-        if (-not (Test-PublicEdition (Join-Path $Here 'Relay'))) { Say '  - Your 6-digit PIN (the one you used for the download). You type it once more here.' }
+        if (-not (Test-PublicEdition (Join-Path $Here 'Relay'))) { Say '  - Your PIN (the one you used for the download, like ABCD-2345; an older one has 6 digits). You type it once more here.' }
         Say '  - Your own Anthropic API key. It is required. Get it at https://console.anthropic.com/settings/keys'
         Say '    on an account that has credit (Plans and billing). I test it with one tiny call.'
         if (-not $NoExtension) { Say '  - Brave or Chrome, and a Claude account signed in on claude.ai, for the two steps you do by hand near the end.' }
@@ -371,7 +371,7 @@ try {
         # Not captured, so the questions show. The PIN is typed straight into Python: never on a command line or in a file.
         & $py.Exe -I (Join-Path $source 'activation.py') --data (Join-Path $Target 'data')
         if ($LASTEXITCODE -ne 0) {
-            Stop-Install 'Relay was not activated, so I stopped. Nothing was installed or changed.' 'Check the PIN (6 digits, from the person who invited you) and run the setup again.'
+            Stop-Install 'Relay was not activated, so I stopped. Nothing was installed or changed.' 'Check the PIN (8 characters like ABCD-2345, or 6 digits for an older PIN, from the person who invited you) and run the setup again.'
         }
         $script:ActivationOk = $true
         Result 'This PC is activated.'
@@ -387,6 +387,17 @@ try {
     $script:KeyResult = $keyResult
     if ($keyResult -in 'ok', 'untested') { $State.key = $keyResult }
     Result $(switch ($keyResult) { 'ok' { 'the key works.' } 'untested' { 'the key is saved but NOT TESTED.' } 'saved' { 'a key is saved.' } default { 'no key yet (see the list at the end).' } })
+
+    # ------------------------------------------------------------ 3b. Free AI models for side work (a first install only)
+    $fm = @{ Choice = 'skip'; Keys = 0 }
+    $isOwnerCopy = ((Get-CopyKind $source) -eq 'owner')   # no activation_policy.json: default yes; a friend copy: default no
+    if ($askFree) {
+        Step 'freemodels' $FreeTitle 'This is your choice. Nothing is changed unless you say yes.'
+        $fm = Invoke-FreeModelsChoice $FreeModels $isOwnerCopy
+        if ($fm.Choice -ne 'yes') { Result 'left off. You can switch it on any time in the Relay window.' }
+        elseif ($fm.Keys -gt 0) { Result ('' + $fm.Keys + ' free key(s) ready. It is switched on once Relay''s files are copied.') }
+        else { Result 'no working free key, so it stays off. Add a key any time in the Relay window.' }
+    }
 
     # ------------------------------------------------------------ 4. Copy files
     Step 'copy' ('Copying Relay to ' + $Target) 'Puts Relay''s program files in its own folder. Your own settings and your data are never overwritten.'
@@ -432,6 +443,20 @@ try {
         $out = & $py.Exe -I $helper config-init --config (Join-Path $Target 'config.json') --days 7 --shared $share
         foreach ($l in @($out)) { Say $l }
     }
+    # Free models, only when the person said yes and gave a working key: offload.reach "wide" in this copy's config.json (and
+    # offload.privacy "open" on the owner's copy only), then `relay offload on`. Never stops the install.
+    if ($fm.Choice -eq 'yes' -and $fm.Keys -gt 0) {
+        try {
+            $fmArgs = @('free-models-apply', '--relay', $Target)
+            if ($isOwnerCopy) { $fmArgs += '--owner' }
+            $out = & $py.Exe -I $helper @fmArgs
+            $fmRc = $LASTEXITCODE
+            foreach ($l in @($out)) { Say $l }
+            if ($fmRc -ne 0) { Warn 'Free models could not be switched on. Open the Relay window and press the Free models button, or run the setup again.' }
+        } catch { Warn 'Free models could not be switched on. Open the Relay window and press the Free models button.' }
+    } elseif ($fm.Choice -eq 'yes') {
+        Say 'No working free key was given, so free models stay off. Add a key any time in the Relay window ("Add or change a key").'
+    }
     # Last of all: the stamp the updater compares. Only now does this copy count as the new version.
     $stamp = Join-Path $source 'pack_version.json'
     if (Test-Path -LiteralPath $stamp) { Copy-Whole $stamp (Join-Path $Target 'pack_version.json') }
@@ -444,10 +469,13 @@ try {
     New-StartupShortcut (Join-Path $StartupDir 'Relay Server.lnk') (Join-Path $Target 'Start-RelayServer.vbs') 'Relay server (hidden)'
     New-StartupShortcut (Join-Path $StartupDir 'Relay Desk Helper.lnk') (Join-Path $Target 'Start-DeskHelper.vbs') 'Relay desk helper (click only, hidden)'
     Say 'Created "Relay Server" and "Relay Desk Helper" in your Startup folder. The desk helper only suggests; it never switches a model without your click.'
-    if ($TaskName) {
-        # the Startup shortcut stays as a backup: a second copy stops at once because the port is taken
-        try { Register-RelayStartTask $TaskName (Join-Path $Target 'Start-RelayServer.vbs'); Say 'Relay now starts as soon as you sign in to Windows.' }
-        catch { Warn ('Could not add the sign-in task (' + $_.Exception.Message + '). Relay still starts from the Startup folder, a minute or two later.') }
+    $watchVbs = Join-Path $Target 'Start-GameWatch.vbs'      # not in the pack: only where the game watcher is installed
+    if (Test-Path -LiteralPath $watchVbs) { New-StartupShortcut (Join-Path $StartupDir 'Relay Game Watch.lnk') $watchVbs 'Relay game watcher (hidden)' }
+    # the Startup shortcuts stay as the backup: a second copy stops at once (the server's port, the desk helper's and the
+    # watcher's single-instance mutex)
+    foreach ($spec in @(Get-RelayTaskSpecs)) {
+        try { Register-RelayStartTask $spec.Name $spec.Vbs $spec.Description; Say ($spec.Label.Replace(' starts at sign-in', '') + ' now starts as soon as you sign in to Windows.') }
+        catch { Warn ('Could not add the sign-in task "' + $spec.Name + '" (' + $_.Exception.Message + '). ' + $spec.Label.Replace(' starts at sign-in', '') + ' still starts from the Startup folder, a minute or two later.') }
     }
     # One icon, "Relay", opens the window: status, Pause or Start, Update (no new PIN) and the setup checks.
     $desktopLinkMade = $false
@@ -498,6 +526,10 @@ try {
     $rc2 = $LASTEXITCODE
     foreach ($l in @($out)) { Say $l }
     if ($rc2 -ne 0) { Warn '.claude.json was not changed. Fix the problem above and run this installer again.' }
+    # Terminal (4 Dec 2026): Relay's status line for the `claude` command, only where there is none (yours is kept).
+    if ($env:RELAY_NO_STATUSLINE -ne '1') {
+        foreach ($l in @(& $py.Exe -I $helper statusline-add --settings $settings --python $py.Exe --relay $Target)) { Say $l }
+    }
     if ($rc -eq 0 -and $rc2 -eq 0) { Result 'Relay is in your Claude Code settings.' } else { Warn 'Result: not everything was added. See the lines above.' }
     # Claude Code kept new enough for autoCompactWindow (2.1.288): `claude update` once per setup or Update Relay. It never stops the install.
     if ($MayInstall -and -not $FakeBin) {

@@ -22,12 +22,15 @@ Bottom strip (-Strip "<left>,<right>[,<below>]", tests of the dislike line): und
   that wide, centred in a row under it. cmd.txt "tall" makes the box higher, "move" moves the window, "cut" ends the window
   just under the strip. standin.json "controls" has every one's rectangle (left, top, right, bottom on the screen).
 Run with: powershell -STA -File standin.ps1 -Dir <dir> [-Missing Sonnet] [-Flat] [-KeepOpen] [-NoActivate] [-Invisible]
+          [-Fable (the menu also has Fable)] [-OnFable (and the chat starts on it)]
           [-Messages N -MessageChars C] [-Strip L,R[,B] -BoxWidth W] [-Chat [-Url <address>]]
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Dir,
     [string]$Missing = '',
     [switch]$Flat,
+    [switch]$Fable,          # the menu also offers Fable
+    [switch]$OnFable,        # with -Fable: the chat starts on Fable
     [switch]$KeepOpen,
     [switch]$NoActivate,
     [switch]$Invisible,      # tests: borderless, fully see-through, no taskbar button (still a real window for UI Automation)
@@ -186,6 +189,7 @@ public class StandIn
     public static string Strip = "";
     public static int BoxWidth = 600;
     public static bool Notice;
+    public static bool Fable, OnFable;
     static StackPanel stripRow;
     static System.Collections.Generic.List<Button> strip = new System.Collections.Generic.List<Button>();
     static DocBox doc;
@@ -415,12 +419,14 @@ public class StandIn
         effortPanel = new StackPanel(); effortPanel.Visibility = Visibility.Collapsed;
         Action<string> pickModel = delegate(string n)
         {
-            model = n == "Opus" ? "Opus 5.5" : n == "Sonnet" ? "Sonnet 5.5" : "Haiku 5.5";
+            model = n == "Opus" ? "Opus 5.5" : n == "Sonnet" ? "Sonnet 5.5" : n == "Fable" ? "Fable 5.5" : "Haiku 5.5";
             effort = n == "Opus" ? "High" : "Medium";
             AfterPick();
         };
         string[] list = new string[] { "Opus", "Sonnet", "Haiku" };
         string[] desc = new string[] { "For complex work and everyday tasks", "For everyday tasks", "Fastest for quick answers" };
+        if (Fable) { list = new string[] { "Opus", "Sonnet", "Haiku", "Fable" }; desc = new string[] { desc[0], desc[1], desc[2], "For the hardest problems" }; }
+        if (OnFable) model = "Fable 5.5";
         for (int i = 0; i < list.Length; i++)
         {
             if (missing != null && missing.Split(',').Length > 0 && Array.IndexOf(missing.Split(','), list[i]) >= 0) continue;
@@ -548,4 +554,5 @@ public class StandIn
 [StandIn]::WinLeft = $Left; [StandIn]::WinTop = $Top; [StandIn]::NoTabs = [bool]$NoTabs
 [StandIn]::Strip = $Strip; [StandIn]::BoxWidth = $BoxWidth; [StandIn]::Notice = [bool]$Notice
 [StandIn]::Chat = [bool]$Chat; [StandIn]::ChatUrl = $Url
+[StandIn]::Fable = [bool]($Fable -or $OnFable); [StandIn]::OnFable = [bool]$OnFable
 [StandIn]::Run($Dir, $Missing, [bool]$Flat, [bool]$KeepOpen, [bool]$NoActivate, [bool]$Invisible, $Messages, $MessageChars, $Attach, $Paste, [bool]$ReadOnlyBox)

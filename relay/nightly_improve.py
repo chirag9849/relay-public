@@ -26,7 +26,10 @@ One line per run goes to data/improve_log.jsonl (counts only, no message text). 
 Also run after each newly judged message (28 Nov 2026): judge.Retrainer in the server's judge thread starts
 "--if-new" as a separate low-priority process, so no request waits. --if-new trains only when the labels changed
 since the last logged run. data/improve.lock lets one run train at a time; a second one exits 3 and is tried again.
-The owner's remote switch (learning_switch.py) off: nothing is trained.
+The owner's remote switch (learning_switch.py) off: nothing is trained. config learning.closed true (5 Dec 2026): nothing
+is trained either, the live weights stay.
+The last learning round (eval/text_learning.py) leaves data/text_learning_labels.jsonl (task id and label, no text): its
+labels join the training rows for messages with no judged label (text_labels), through the same two gates.
 Needs numpy, like the trainer. Owner only, not in the friend pack: it trains and gates on his own labelled real
 prompts in eval/, which never leave his PC, so a friend's copy would have nothing to train on or to check a new
 model against. Friends still learn from each judged message through learning.confidence.
@@ -69,10 +72,11 @@ NEVER_TRAIN = ("DELETE FROM outcomes WHERE verdict='declined' "
                "OR task_id IN (SELECT id FROM tasks WHERE sensitive=1 OR source LIKE '%-test')")
 
 
-def read_labels(db_path, keep_sealed: bool = False) -> list[dict]:
+def read_labels(db_path, keep_sealed: bool = False, with_text: bool = False) -> list[dict]:
     """Judged messages as training rows. Works on a file copy: Learning() writes to the store it opens, and even a
     read-only SQLite connection creates -shm and -wal files beside it. Sealed messages (proof.py) are left out unless
-    keep_sealed (proof_weekly.py, which scores them)."""
+    keep_sealed (proof_weekly.py, which scores them). with_text (the nightly run): the last learning round's labels
+    (text_labels) are added for messages with no judged label."""
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         copy = Path(tmp) / "learning.db"
         shutil.copyfile(db_path, copy)             # a missing store raises FileNotFoundError here
@@ -93,6 +97,8 @@ def read_labels(db_path, keep_sealed: bool = False) -> list[dict]:
             first = not earlier
             rows.append({"id": x["task"], "text": text, "ideal": x["label"], "effort": None, "first": first,
                          "set": "judge", "ctx": {"first": first, "current": None if first else "sonnet"}})
+        if with_text:
+            rows += text_labels(copy, {r["id"] for r in rows}, Path(db_path).with_name(TEXT_LABELS_NAME))
     rows = sorted(rows, key=lambda r: r["id"])
     if not keep_sealed:
         try:                                       # sealed messages (proof.py) stay out of training; a no-op unless
@@ -101,6 +107,55 @@ def read_labels(db_path, keep_sealed: bool = False) -> list[dict]:
             rows = proof.training_rows(rows, config_file.load(ROOT, strict=False))
         except Exception:
             pass
+    return rows
+
+
+TEXT_LABELS_NAME = "text_learning_labels.jsonl"     # eval/text_learning.py's rows: task id and label, no text
+
+
+def closed(cfg: dict | None = None) -> bool:
+    """config learning.closed is true: nothing is trained, the live weights stay. A config that cannot be read counts
+    as closed (nothing is adopted on a guess)."""
+    if cfg is None:
+        try:
+            import config_file
+            cfg = config_file.load(ROOT, strict=False)
+        except Exception:
+            return True
+    return judge.learning_closed(cfg)
+
+
+def text_labels(db_copy, have: set, path) -> list[dict]:
+    """The last learning round's labels (`path`: data/text_learning_labels.jsonl beside learning.db: {task, ideal, ...},
+    no text) as training rows, for messages with no judged label (`have`: a judged label is evidence and wins). The text
+    is the store's own first 300 characters, as for the judged rows; a sensitive, test or unknown task is left out.
+    db_copy is read_labels' throwaway copy of the store."""
+    path = Path(path)
+    if not path.is_file():
+        return []
+    want = {}
+    for line in judge._read_lines(path):
+        try:
+            tid, ideal = int(line.get("task")), str(line.get("ideal"))
+        except (AttributeError, TypeError, ValueError):
+            continue
+        ideal = "opus" if ideal == "fable" else ideal       # router v5 knows three models
+        if ideal in judge.FAMILIES and tid not in have:
+            want[tid] = ideal
+    if not want:
+        return []
+    rows = []
+    with contextlib.closing(sqlite3.connect(db_copy)) as con:
+        for tid, ideal in sorted(want.items()):
+            got = con.execute("SELECT prompt_excerpt, session, sensitive, source FROM tasks WHERE id=?", (tid,)).fetchone()
+            if not got or got[2] or str(got[3] or "").endswith("-test"):
+                continue
+            text = got[0] or ""
+            if not text.strip() or L.MODE_RE.search(text):
+                continue
+            first = not con.execute("SELECT 1 FROM tasks WHERE session=? AND id<? LIMIT 1", (got[1], tid)).fetchone()
+            rows.append({"id": tid, "text": text, "ideal": ideal, "effort": None, "first": first, "set": "text",
+                         "ctx": {"first": first, "current": None if first else "sonnet"}})
     return rows
 
 
@@ -175,7 +230,7 @@ def run(weights_path, db_path, data_dir, dry_run: bool = False, base=None, haiku
     now = started if now is None else now
     weights_path, data_dir = Path(weights_path), Path(data_dir)
     current = json.loads(weights_path.read_text(encoding="utf-8"))
-    labels = read_labels(db_path)
+    labels = read_labels(db_path, with_text=True)
     used = {int(t): m for t, m in current.get("extra_labels", [])}
     row = {"ts": now, "result": "no_new_labels", "judged_labels": len(labels),
            "label_counts": dict(collections.Counter(r["ideal"] for r in labels)), "in_current_model": len(used),
@@ -236,12 +291,15 @@ def main(argv=None) -> int:
     if not learning_switch.is_on(data_dir):
         print(json.dumps({"result": "learning_off"}))
         return 0
+    if closed():
+        print(json.dumps({"result": "learning_closed"}))
+        return 0
     try:
         with only_one(data_dir) as free:
             if not free:
                 print(json.dumps({"result": "busy"}))
                 return judge.TRAIN_BUSY
-            if a.if_new and labels_sig(read_labels(data_dir / "learning.db")) == _last_sig(data_dir):
+            if a.if_new and labels_sig(read_labels(data_dir / "learning.db", with_text=True)) == _last_sig(data_dir):
                 print(json.dumps({"result": "unchanged"}))
                 return 0
             row = run(R5.WEIGHTS_PATH, data_dir / "learning.db", data_dir, dry_run=a.dry_run)

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Relay installer for macOS (bash 3.2 compatible). No sudo, no admin, nothing is sent to anyone.
-#   bash install.sh [--source DIR] [--target DIR] [--no-key] [--key-from-env] [--skip-key-test] [--no-start] [--no-link] [--pin NNNNNN] [--yes]
+#   bash install.sh [--source DIR] [--target DIR] [--no-key] [--key-from-env] [--skip-key-test] [--no-start] [--no-link] [--pin XXXX-XXXX] [--yes]
 # --source DIR       folder holding Relay's files (default: ../../relay in the repo, or ./Relay inside a built pack)
 # --target DIR       install folder (default "$HOME/Library/Application Support/Relay")
 # --no-key           do not ask for or store an API key
@@ -8,7 +8,7 @@
 # --skip-key-test    store the key without testing it online
 # --no-start         do not load the background server (the LaunchAgent file is still written)
 # --no-link          do not link the relay command into /usr/local/bin (if writable) or ~/.local/bin
-# --pin NNNNNN       the 6-digit invite PIN (only a copy from an invite asks for one; the public edition never does)
+# --pin XXXX-XXXX    the invite PIN (8 characters; one given before 4 Dec 2026 has 6 digits) (only a copy from an invite asks for one; the public edition never does)
 # --yes              no questions (assume yes)
 # --any-os           allow a test run on a system that is not macOS (most macOS steps are then skipped)
 # Safe to run again: an update keeps your data/ folder and config.json.
@@ -157,11 +157,12 @@ if [ -f "$SOURCE/activation_policy.json" ]; then
   else
     if [ -n "$PIN" ]; then printf '%s\n' "$PIN" | "$PY" -I "$SOURCE/activation.py" --data "$TARGET/data"
     elif [ "$YES" = 0 ] && [ -t 0 ]; then "$PY" -I "$SOURCE/activation.py" --data "$TARGET/data"
-    else say "No PIN was given (--pin NNNNNN) and there is no one to type it."; fi
+    else say "No PIN was given (--pin XXXX-XXXX) and there is no one to type it."; fi
     if [ "$(act_state)" = "ok" ]; then did "activated on this Mac with your PIN"
     else die "Relay was not activated, so I stopped. Nothing else was installed or changed." \
-"Check the PIN (6 digits, from the person who invited you) and run the installer again:
-  bash install.sh --pin NNNNNN"; fi
+"Check the PIN (8 characters like ABCD-2345, or 6 digits for an older PIN, from the person who invited you)
+and run the installer again:
+  bash install.sh --pin XXXX-XXXX"; fi
   fi
 fi
 
@@ -349,6 +350,8 @@ mkdir -p "$CLAUDE_DIR"
 "$PY" -I "$SETUP" settings-add --settings "$CLAUDE_DIR/settings.json" --python "$PY" --relay "$TARGET" --backup || die "Could not add Relay's hooks to Claude Code's settings.json (it was left as it was)."
 did "Claude Code hooks and the Code tab add-on added to ~/.claude/settings.json"
 "$PY" -I "$SETUP" mcp-add --file "$HOME/.claude.json" --python "$PY" --relay "$TARGET" || die "Could not add the Relay tools to ~/.claude.json (left as it was)."
+# Terminal (4 Dec 2026): Relay's status line for the `claude` command, only where there is none (yours is kept).
+[ "${RELAY_NO_STATUSLINE:-}" = 1 ] || "$PY" -I "$SETUP" statusline-add --settings "$CLAUDE_DIR/settings.json" --python "$PY" --relay "$TARGET" || true
 did "Relay tools (MCP server 'relay') added to ~/.claude.json"
 # each helper agent or skill Relay puts in ~/.claude is noted with a fingerprint; uninstall.sh removes it only if unchanged
 fingerprint() { (cd "$1" 2>/dev/null && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum 2>/dev/null) | shasum | cut -c1-40; }

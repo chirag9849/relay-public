@@ -82,11 +82,72 @@ def load_state(path: Path | None = None) -> dict:
     return {"sessions": {}, "default_mode": None}
 
 
+LOCK_WAIT_S = 0.5          # the longest a turn waits for another turn's write (then it writes anyway: fail open)
+
+
+class _held:
+    """One writer at a time for a state file, across processes (filelock: msvcrt on Windows, fcntl elsewhere). Waits at
+    most LOCK_WAIT_S; if the lock cannot be had (busy, no filelock, an odd file system) the write goes on without it,
+    as before 4 Dec 2026: a turn is never blocked or broken by the lock."""
+
+    def __init__(self, path: Path, wait_s: float | None = None):
+        self.lock_path = path.with_name(path.name + ".lock")
+        self.wait_s = LOCK_WAIT_S if wait_s is None else wait_s
+        self.handle = self.mod = None
+        self.locked = False
+
+    def __enter__(self):
+        try:
+            import filelock
+            self.mod = filelock
+            self.lock_path.parent.mkdir(parents=True, exist_ok=True)
+            self.handle = open(self.lock_path, "a+b")
+            end = time.monotonic() + self.wait_s
+            while True:
+                try:
+                    filelock.try_lock(self.handle)
+                    self.locked = True
+                    break
+                except OSError:
+                    if time.monotonic() >= end:
+                        break
+                    time.sleep(0.01)
+        except Exception:
+            pass
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            if self.locked:
+                self.mod.unlock(self.handle)
+        except Exception:
+            pass
+        try:
+            if self.handle is not None:
+                self.handle.close()
+        except Exception:
+            pass
+        return False
+
+
+def _tmp_for(path: Path) -> Path:
+    """A temp name no other process or thread uses at the same time."""
+    import threading
+    return path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+
+
 def save_state(state: dict, path: Path | None = None, keep: int = 300, session: str | None = None,
                default: bool = False) -> None:
     """session: only this chat's part is written (and the default mode, when default), so chats used at the same time
-    do not undo each other."""
+    do not undo each other. The read, merge and write happen under one lock (4 Dec 2026: two turns that overlapped
+    could each read the file, then the later write dropped the other chat's part)."""
     path = path or STATE_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _held(path):
+        _save_state(state, path, keep, session, default)
+
+
+def _save_state(state: dict, path: Path, keep: int, session: str | None, default: bool) -> None:
     if session is not None:
         disk = load_state(path)
         disk.setdefault("sessions", {})[session] = state["sessions"][session]
@@ -97,8 +158,7 @@ def save_state(state: dict, path: Path | None = None, keep: int = 300, session: 
     if len(sessions) > keep:  # forget the oldest chats
         for sid in sorted(sessions, key=lambda s: sessions[s].get("ts", 0))[: len(sessions) - keep]:
             sessions.pop(sid, None)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(f".{os.getpid()}.tmp")
+    tmp = _tmp_for(path)
     tmp.write_text(json.dumps(state, indent=1), encoding="utf-8")
     for left in (4, 3, 2, 1, 0):
         try:
@@ -263,8 +323,9 @@ CHIP_ALIVE_S = 30  # the desk helper writes data/deskhelper_alive.json every few
 def code_chip_active(config: dict, now: float | None = None) -> bool:
     """Phase 2 (rule 68): config code_tab.chip is on, the desk helper is running (fresh heartbeat) and it
     could read the Code tab's prompt box when it last looked (code_ok). Running is not enough: if it cannot
-    see the box it shows no chip, so the mod's dialog must stay on. The chip is drawn on the desktop app
-    only, so a terminal chat (CLAUDE_CODE_ENTRYPOINT cli) never counts on it."""
+    see the box it shows no chip, so this is False and the pick goes to the relay-router mod as it does
+    without a chip. The chip is drawn on the desktop app only, so a terminal chat (CLAUDE_CODE_ENTRYPOINT
+    cli) never counts on it."""
     if not bool((config.get("code_tab") or {}).get("chip", False)):
         return False
     if os.environ.get("CLAUDE_CODE_ENTRYPOINT", "claude-desktop") != "claude-desktop":
@@ -662,7 +723,27 @@ def write_turn_model(session: str, model, task, extra: dict | None = None) -> No
         (DATA_DIR / EVENTS_DIR_NAME).mkdir(parents=True, exist_ok=True)
         safe = re.sub(r"[^A-Za-z0-9_.-]", "_", session)[:120]
         body = {"model": model, "task": task, "ts": time.time(), **(extra or {})}
-        (d / f"{safe}.json").write_text(json.dumps(body), encoding="utf-8")
+        target = d / f"{safe}.json"
+        # 4 Dec 2026: written whole (temp file, then replace), so the mod never reads half a file, and under the
+        # folder's one lock (no lock file per chat): when two turns of one chat overlap, a file a later turn already
+        # wrote is never replaced.
+        with _held(d / "turns"):
+            try:
+                if json.loads(target.read_text(encoding="utf-8")).get("ts", 0) > body["ts"]:
+                    return
+            except (OSError, ValueError, AttributeError):
+                pass
+            tmp = _tmp_for(target)
+            tmp.write_text(json.dumps(body), encoding="utf-8")
+            for left in (4, 3, 2, 1, 0):
+                try:
+                    os.replace(tmp, target)
+                    break
+                except PermissionError:      # the mod is reading it
+                    if not left:
+                        tmp.unlink(missing_ok=True)
+                        raise
+                    time.sleep(0.02)
     except OSError:
         pass
 
@@ -726,6 +807,58 @@ def handle(payload: dict, now: float | None = None) -> str | None:
     return note
 
 
+def record_pick(learn, task, text, now, mode, turn_model, ask, plan_rec, options, config) -> None:
+    """The pick shown for this Code message (pick_record.py, 4 Dec 2026), on every path that logged a task: the chip's
+    answer when the chip serves the Code tab, else the mod's question, else a mode's own switch; a pick worked out but
+    not put on screen is kept as unseen with the reason. Never raises."""
+    try:
+        import pick_record
+
+        def eff(m):
+            return (options.get(m) or {}).get("effort") if isinstance(options, dict) and m else None
+        if mode not in MODES and code_chip_active(config):
+            row, how = pick_record.chip_answer(DATA_DIR, text, now)
+            if row and row.get("pick"):
+                pick_record.record(learn, task, "code", row["pick"], row.get("effort"), True, how,
+                                   pick_record.fable_why(row), now=now)
+            else:
+                pick_record.record(learn, task, "code", turn_model or plan_rec, eff(turn_model or plan_rec), False,
+                                   "unseen", "the chip had no answer for it" if (turn_model or plan_rec) else
+                                   "no pick worked out", now=now)
+        elif mode in MODES:
+            pick_record.record(learn, task, "code", turn_model, eff(turn_model), bool(turn_model), "mode",
+                               "" if turn_model else "the mode kept the chat's model", now=now)
+        else:
+            pick_record.record(learn, task, "code", turn_model or plan_rec, eff(turn_model or plan_rec),
+                               bool(ask and turn_model), "mod" if (ask and turn_model) else "unseen",
+                               "" if (ask and turn_model) else ("the mod did not ask" if (turn_model or plan_rec)
+                                                               else "no pick worked out"), now=now)
+    except Exception:
+        pass
+
+
+def record_terminal_pick(payload: dict) -> bool:
+    """A pick printed in the `claude` terminal counts as shown (pick_record.py, source "terminal"). Called right
+    after terminal.shown_line returned a line for this hook run: data/terminal/<session>.json then holds this
+    message's task with seen true. Only a named model counts: a "stay on your model" line names no pick, and a Fable
+    line is left out so the learning rows keep the router's own three-model pick (rule 221). Never raises."""
+    try:
+        import pick_record
+        import terminal
+        if "[relay-test]" in typed_text(payload.get("prompt") or ""):
+            return False
+        st = terminal.read_state(str(payload.get("session_id") or "unknown"), base=DATA_DIR)
+        if not st or st.get("seen") is not True or not st.get("task"):
+            return False
+        if st.get("model") not in ("haiku", "sonnet", "opus"):
+            return False
+        _, learn = _learning(_config())
+        return pick_record.record(learn, int(st["task"]), "terminal" if st.get("surface") == "terminal" else "code",
+                                  st["model"], st.get("effort"), True, "terminal")
+    except Exception:
+        return False
+
+
 def _handle(payload: dict, now: float | None = None) -> str | None:
     now = time.time() if now is None else now
     prompt = payload.get("prompt") or ""
@@ -778,8 +911,15 @@ def _handle(payload: dict, now: float | None = None) -> str | None:
                 f"({MODE_LABELS.get(mode, MODE_LABELS['ask'])}).")
 
     rating = parse_rating(text)
+    try:   # 4 Dec 2026 (terminal): the mod's hint says 'Send "bad"', so a bare "bad" / "relay bad" is his dislike
+        import terminal
+        disliked = terminal.dislike_word(text) and bool(sess.get("last_task"))
+    except Exception:
+        disliked = False
+    if disliked:
+        rating = "bad"
     # A bare "ok", "good" or "2" answers Claude's question unless Relay asked for a rating, which only the modes do.
-    if rating and (RATING_ASKED_RE.match(text) or (sess.get("mode") or state.get("default_mode")) in MODES):
+    if rating and (disliked or RATING_ASKED_RE.match(text) or (sess.get("mode") or state.get("default_mode")) in MODES):
         try:
             _, learn = _learning(config)
             task = sess.get("last_task") or learn.last_task(session=session)
@@ -821,7 +961,7 @@ def _handle(payload: dict, now: float | None = None) -> str | None:
     serious = is_serious_medical(text)
     if serious:  # never handed to a free model or a cheaper subagent
         rec = {"target": "claude", "reason": "serious medical message"}
-    task = None
+    task, prev_task = None, sess.get("last_task")
     if learn:
         try:
             task = learn.log_task("claude-code-test" if is_test else "claude-code", category, rec.get("target"), mode or "ask", text,
@@ -887,6 +1027,8 @@ def _handle(payload: dict, now: float | None = None) -> str | None:
         # The opus_floor "medium" measurement (effort_test.py): his message may be a redo of the last measured turn,
         # and this turn may be one. Recorded here for every Code turn, so the chip's /route call never records it again.
         effort_trial(text, session, task, turn_model or plan_rec, options, v5_info, category, config, now, "code")
+    if task and not is_test:
+        record_pick(learn, task, text, now, mode, turn_model, ask, plan_rec, options, config)
     if mode not in MODES and code_chip_active(config):
         # He already picked in the chip; the model he sends with is the one that runs. No dialog, no switch,
         # no rating question in the mod (the chip asks that after the reply, through /rating_due).
@@ -897,6 +1039,11 @@ def _handle(payload: dict, now: float | None = None) -> str | None:
             learn.update_task(task, routed_to=turn_model, model=turn_model)
         except Exception:
             pass
+    if (mode not in MODES and switching and not is_test and turn_model == "opus"
+            and (config.get("router_v5") or {}).get("fable_pick") is True):
+        turn_model, ask, options, why_ask = fable_for_hook(text, first, category, options, v5_info, session,
+                                                           payload.get("transcript_path"), prev_task, usage,
+                                                           config, now, (turn_model, ask, options, why_ask))
     lean = (options.get(turn_model, {}).get("lean", False) if mode not in MODES
             else lean_ok(category, text, nc, turn_model) and not (mode == "free" and rec.get("target") == "cloud"))
     write_turn_model(session, turn_model, task, {
@@ -923,6 +1070,64 @@ def _handle(payload: dict, now: float | None = None) -> str | None:
     return instructions(mode, task, category, rec, sensitive, shadow, session)
 
 
+def fable_for_hook(text, first, category, options, v5_info, session, transcript_path, prev_task, usage, config,
+                   now, keep):
+    """Rule 221 for the Code tab question (the mod; the chip asks the server instead): Fable as the asked pick when
+    fable_pick finds real evidence. keep (turn_model, ask, options, why_ask) is returned unchanged otherwise. The
+    learning row keeps the router's own pick, so the stats never see a Fable pick."""
+    try:
+        import fable_pick
+        last = fable_pick.transcript_turn(transcript_path) if transcript_path else None
+        if last is not None:
+            # the reply's own time (the transcript line, else the ledger's note of it), never now: the 45-minute
+            # window must apply (4 Dec 2026 fix). No time known: no stuck-on-Opus evidence.
+            ts = last.get("ts")
+            if ts is None:
+                ts = fable_pick.turn_time(DATA_DIR, session, prev_task)
+            last = {**last, "task": prev_task, "ts": ts}
+        effort = (options.get("opus") or {}).get("effort")
+        req = {"text": text, "typed": text, "first": first, "surface": "code", "session": session,
+               "current": last.get("model") if last else None, "effort": last.get("effort") if last else None}
+        ev = fable_pick.decide(req, "opus", effort, category, config, DATA_DIR, v5_class=(v5_info or {}).get("class"),
+                               now=now, last_turn=last)
+        if not ev:
+            return keep
+        costs = _costs(usage, text, config)
+        rate = float((config.get("api_budget") or {}).get("inr_per_usd", 88))
+        f, o = costs.get("fable"), costs.get("opus")
+        line = fable_pick.cost_line(f * rate if f else None, o * rate if o else None)
+        why = fable_pick.reason(ev, category) + (". " + line if line else "")
+        opts = dict(options)
+        opts["fable"] = {"conf": (options.get("opus") or {}).get("conf"), "effort": ev["effort"], "cost": f,
+                         "lean": False, "why": why}
+        return "fable", True, opts, keep[3]      # the reason goes with the Fable option (the mod shows it once)
+    except Exception:
+        return keep
+
+
+HOOK_ERRORS = "route_hook_errors.log"
+HOOK_ERRORS_MAX = 64_000     # bytes; the file is cut to its newer half when it grows past this
+
+
+def log_failure(exc: BaseException, data_dir: Path | None = None) -> None:
+    """Write one line to data/route_hook_errors.log: time, error type and the file:line where it was raised. No
+    message text, no error message (it may quote his words). Never raises."""
+    try:
+        import traceback
+        tb = traceback.extract_tb(exc.__traceback__)
+        where = f"{Path(tb[-1].filename).name}:{tb[-1].lineno}" if tb else "?"
+        line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {type(exc).__name__} at {where}\n"
+        p = Path(data_dir or DATA_DIR) / HOOK_ERRORS
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if p.exists() and p.stat().st_size > HOOK_ERRORS_MAX:
+            keep = p.read_bytes()[-HOOK_ERRORS_MAX // 2:]
+            p.write_bytes(keep[keep.find(b"\n") + 1:])
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(line)
+    except Exception:
+        pass
+
+
 def main() -> int:
     try:
         raw = sys.stdin.buffer.read().decode("utf-8", "replace")
@@ -930,11 +1135,25 @@ def main() -> int:
         import activation   # inside the try: if the check cannot run, the hook stays quiet
         if activation.block_message(detached=True):   # never waits; a due check runs in its own process
             return 0
+        started = time.time()
         note = handle(payload)
-    except Exception:
+    except Exception as exc:
+        log_failure(exc)   # one line: the kind of error and where, never his message
         return 0  # fail open: never block or break his message
-    if note:
-        out = {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": note}}
+    line = None
+    try:   # 4 Dec 2026 (terminal): the one line he can see in the `claude` terminal (systemMessage)
+        import terminal
+        line = terminal.shown_line(payload, _config(), started, base=DATA_DIR)
+    except Exception:
+        line = None
+    if line:
+        record_terminal_pick(payload)      # the line is on his screen: the pick counts as shown
+    if note or line:
+        out = {}
+        if note:
+            out["hookSpecificOutput"] = {"hookEventName": "UserPromptSubmit", "additionalContext": note}
+        if line:
+            out["systemMessage"] = line
         sys.stdout.write(json.dumps(out))
     return 0
 

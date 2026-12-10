@@ -1,8 +1,8 @@
 // Tests for worker.js with a fake D1 (two of them: its own and the invite service's) and real WebCrypto keys.
 // No network. Run: node test_worker.mjs
 import assert from "node:assert/strict";
-import worker, { validateBatch, validateSavings, validateMessages, aggregate, recompute, purgeMessages, installIdFor, MAX_ROWS,
-  MAX_INSTALLS, MSG_PER_DAY } from "./worker.js";
+import worker, { validateBatch, validateSavings, validateMessages, validateFriendStats, aggregate, recompute, purgeMessages,
+  installIdFor, MAX_ROWS, MAX_INSTALLS, MSG_PER_DAY } from "./worker.js";
 
 let passed = 0;
 const tests = [];
@@ -19,7 +19,7 @@ const batch = (o = {}) => ({ install_id: UUID(1), version: "1", day: today, rows
 // ---- fakes
 
 function fakeD1() {
-  const db = { batches: new Map(), savings: new Map(), messages: new Map(), writes: 0, reads: 0, calls: 0 };
+  const db = { batches: new Map(), savings: new Map(), messages: new Map(), stats: new Map(), writes: 0, reads: 0, calls: 0 };
   const stmt = (sql) => {
     const s = { sql, args: [] };
     s.bind = (...a) => ((s.args = a), s);
@@ -57,6 +57,20 @@ function fakeD1() {
         helpers_usd, window_usd, effort_usd, t });
       db.writes++;
       return { success: true };
+    }
+    if (q.startsWith("INSERT OR REPLACE INTO friend_stats")) {
+      const [install_id, date, version, messages, shown, followed, followed_of, haiku, sonnet, opus, fable, t] = s.args;
+      db.stats.set(install_id + "|" + date, { install_id, date, version, messages, shown, followed, followed_of, haiku, sonnet,
+        opus, fable, t });
+      db.writes++;
+      return { success: true };
+    }
+    if (q.startsWith("SELECT DISTINCT install_id FROM friend_stats")) {
+      return { results: [...new Set([...db.stats.values()].map((r) => r.install_id))].map((install_id) => ({ install_id })) };
+    }
+    if (q.startsWith("SELECT install_id, date, version, messages")) return { results: [...db.stats.values()] };
+    if (q.startsWith("SELECT install_id, date, requests, base_usd, actual_usd, t FROM savings")) {
+      return { results: [...db.savings.values()] };
     }
     if (q.startsWith("SELECT DISTINCT install_id FROM savings")) {
       return { results: [...new Set([...db.savings.values()].map((r) => r.install_id))].map((install_id) => ({ install_id })) };
@@ -103,7 +117,7 @@ function fakeD1() {
 
 // The invite service's database. An invite id made by INVITE(n) belongs to PC(n), unless a list says otherwise.
 // It can only be read: prepare() refuses anything but a SELECT and nothing else is offered.
-function fakeInvites({ cancelled = [], missing = [], wrongPc = [], notActivated = [] } = {}) {
+function fakeInvites({ cancelled = [], missing = [], wrongPc = [], notActivated = [], labels = {} } = {}) {
   const db = { queries: [], setting: null, settingFails: false };   // setting: {v, changed} of the key 'messages', or none
   db.prepare = (sql) => {
     db.queries.push(sql);
@@ -113,6 +127,11 @@ function fakeInvites({ cancelled = [], missing = [], wrongPc = [], notActivated 
     if (/FROM settings/.test(sql)) {
       assert.equal(sql, "SELECT v, changed FROM settings WHERE k = 'messages'");
       s.first = async () => { if (db.settingFails) throw new Error("down"); return db.setting; };
+      return s;
+    }
+    if (/FROM pins WHERE invite_id IS NOT NULL/.test(sql)) {     // the owner's labels: every activated invite in labels
+      s.all = async () => ({ results: Object.entries(labels).map(([n, label]) => ({ invite_id: INVITE(Number(n)), label,
+        activated_at: 1_790_000_000_000, cancelled_at: cancelled.includes(Number(n)) ? 1_700_000_000_000 : null })) });
       return s;
     }
     s.first = async () => {
@@ -590,6 +609,108 @@ test("savings: more than 60 installs are refused, known ones carry on; GET is 40
 test("savings: a failing database gives 500", async () => {
   const env = mkenv({ DB: { prepare: () => { throw new Error("down"); } } });
   assert.equal((await sendSavings(sbody(), env)).status, 500);
+});
+
+// ---- /v1/friend_stats: a friend's daily use counts (4 Dec 2026, rule 117)
+const fday = (o = {}) => ({ date: today, messages: 20, shown: 15, followed: 9, followed_of: 12, haiku: 5, sonnet: 10, opus: 4,
+  fable: 0, ...o });
+const fbody = (days = [fday()], version = "5.2") => ({ version, days });
+const sendStats = async (body, env, { i = 1, proof, headers = {}, raw } = {}) => {
+  const p = proof === undefined ? await tokenFor(i) : proof;
+  const b = p === null ? body : { ...body, proof: p };
+  return worker.fetch(new Request("https://x.test/v1/friend_stats", { method: "POST", body: raw ?? JSON.stringify(b),
+    headers: { "content-type": "application/json", ...headers } }), env, {});
+};
+const readStats = (env, headers = owner.headers) => worker.fetch(new Request("https://x.test/v1/friend_stats",
+  { headers }), env, {});
+
+test("friend stats: a friend's days are stored under the invite's id, and a repeat replaces them", async () => {
+  const env = mkenv();
+  assert.equal((await sendStats(fbody([fday(), fday({ date: dayAgo(1), messages: 3, shown: 1, followed: 0,
+    followed_of: 1, haiku: 1, sonnet: 1, opus: 0 })]), env)).status, 200);
+  assert.equal(env.DB.stats.size, 2);
+  const id = await installIdFor("invite:" + INVITE(1));
+  assert.ok([...env.DB.stats.values()].every((r) => r.install_id === id && r.version === "5.2"));
+  assert.equal((await sendStats(fbody([fday({ messages: 25 })]), env)).status, 200);
+  assert.equal(env.DB.stats.size, 2, "same install and date: replaced, never doubled");
+  assert.equal(env.DB.stats.get(id + "|" + today).messages, 25);
+  assert.equal(env.DB.batches.size + env.DB.savings.size + env.DB.messages.size, 0, "the other tables are not touched");
+});
+test("friend stats: the owner's key gets 403, no proof or a cancelled invite 401, nothing stored", async () => {
+  const env = mkenv();
+  assert.equal((await sendStats(fbody(), env, owner)).status, 403);
+  assert.equal((await sendStats(fbody(), env, { proof: null })).status, 401);
+  assert.equal((await sendStats(fbody(), env, { proof: await sign(activation(1), otherKeys) })).status, 401);
+  assert.equal((await sendStats(fbody(), mkenv({}, { cancelled: [1] }))).status, 401);
+  assert.equal((await sendStats(fbody(), mkenv({}, { wrongPc: [1] }))).status, 401);
+  assert.equal(env.DB.stats.size, 0);
+  assert.equal(env.DB.writes, 0);
+});
+test("friend stats: unknown fields, text, counts that do not fit and bad dates are refused", async () => {
+  const bad = [
+    { ...fbody(), install_id: UUID(1) }, { ...fbody(), note: "hi" }, { version: "5.2" }, { days: [fday()] }, fbody([]),
+    fbody([{ ...fday(), prompt: "hello" }]), fbody([(({ fable, ...r }) => r)(fday())]), fbody([null]), fbody("x"),
+    fbody([fday({ date: "2026-02-30" })]), fbody([fday({ date: dayAgo(46) })]), fbody([fday({ date: dayAgo(-2) })]),
+    fbody([fday(), fday()]), fbody([fday({ messages: -1 })]), fbody([fday({ messages: 20001 })]),
+    fbody([fday({ messages: 1.5 })]), fbody([fday({ messages: "20" })]), fbody([fday({ shown: 21 })]),
+    fbody([fday({ followed_of: 16 })]), fbody([fday({ followed: 13 })]), fbody([fday({ opus: 6 })]),
+    fbody([fday()], "a b"), fbody([fday()], 5), fbody(Array.from({ length: 41 }, (_, k) => fday({ date: dayAgo(k) }))),
+  ];
+  for (const body of bad) {
+    const env = mkenv();
+    assert.equal((await sendStats(body, env)).status, 400, JSON.stringify(body).slice(0, 120));
+    assert.equal(env.DB.stats.size, 0);
+  }
+  assert.equal(validateFriendStats(fbody([fday({ messages: 0, shown: 0, followed: 0, followed_of: 0, haiku: 0, sonnet: 0,
+    opus: 0 })]), today).ok, true, "a day with nothing is fine");
+});
+test("friend stats: more than 60 installs are refused, known ones carry on; PUT is 405; large bodies 413", async () => {
+  const env = mkenv();
+  for (let k = 1; k <= MAX_INSTALLS; k++) env.DB.stats.set(UUID(k) + "|" + today, { install_id: UUID(k), date: today });
+  assert.equal((await sendStats(fbody(), env, { i: 3 })).status, 429);
+  const id = await installIdFor("invite:" + INVITE(4));
+  env.DB.stats.set(id + "|" + dayAgo(1), { install_id: id, date: dayAgo(1) });
+  env.DB.stats.delete(UUID(1) + "|" + today);
+  assert.equal((await sendStats(fbody(), env, { i: 4 })).status, 200);
+  assert.equal((await worker.fetch(new Request("https://x.test/v1/friend_stats", { method: "PUT" }), env, {})).status, 405);
+  assert.equal((await sendStats(fbody(), env, { raw: " ".repeat(70 * 1024) })).status, 413);
+});
+test("friend stats: the owner reads them per invite, by his label, with savings; others get 401", async () => {
+  const env = mkenv({}, { labels: { 1: "Rahul laptop", 2: "", 3: "Old one" }, cancelled: [3] });
+  assert.equal((await sendStats(fbody([fday(), fday({ date: dayAgo(1), messages: 0, shown: 0, followed: 0, followed_of: 0,
+    haiku: 0, sonnet: 0, opus: 0 })]), env, { i: 1 })).status, 200);
+  assert.equal((await sendStats(fbody([fday({ date: dayAgo(2) })], "5.1"), env, { i: 1 })).status, 200);
+  assert.equal((await sendSavings(sbody([sday(), sday({ date: dayAgo(1), requests: 7 })]), env, { i: 1 })).status, 200);
+  for (const h of [{}, { authorization: "Bearer nope" }]) assert.equal((await readStats(env, h)).status, 401);
+  const proofOnly = await worker.fetch(new Request("https://x.test/v1/friend_stats", { method: "GET" }), env, {});
+  assert.equal(proofOnly.status, 401);
+  const r = await readStats(env);
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get("cache-control"), "no-store");
+  const { friends } = await r.json();
+  assert.equal(friends.length, 3);
+  const one = friends.find((f) => f.label === "Rahul laptop");
+  assert.equal(one.invite, INVITE(1).slice(0, 8));
+  assert.equal(friends.filter((f) => f.label === null).length, 1);
+  assert.deepEqual([one.active_days, one.messages, one.shown, one.followed, one.followed_of, one.followed_share],
+    [2, 40, 30, 18, 24, 0.75]);
+  assert.deepEqual(one.picks, { haiku: 10, sonnet: 20, opus: 8, fable: 0 });
+  assert.equal(one.version, "5.2", "the newest day's version");
+  assert.deepEqual([one.first_day, one.last_day], [dayAgo(2), today]);
+  assert.deepEqual(one.savings, { days: 2, requests: 127, base_usd: 20, actual_usd: 12, saved_usd: 8 });
+  assert.ok(one.last_seen > 0);
+  const quiet = friends.find((f) => f.label === null);              // invite 2: an empty label, nothing sent yet
+  assert.deepEqual([quiet.label, quiet.messages, quiet.last_seen, quiet.followed_share], [null, 0, null, null]);
+  assert.equal(friends.find((f) => f.label === "Old one").cancelled, true);
+  assert.ok(env.INVITES.queries.every((q) => /^SELECT /.test(q)), "the invite database is only read");
+  assert.ok(!JSON.stringify(friends).includes(INVITE(1)), "only the first 8 characters of an invite id");
+});
+test("friend stats: counts from an install whose invite is gone are listed without a label", async () => {
+  const env = mkenv();
+  assert.equal((await sendStats(fbody(), env, { i: 1 })).status, 200);
+  const env2 = { ...env, INVITES: fakeInvites({ labels: {} }) };
+  const { friends } = await (await readStats(env2)).json();
+  assert.deepEqual([friends.length, friends[0].label, friends[0].messages], [1, null, 20]);
 });
 
 // ---- /v1/messages: friends' messages, only while the owner's switch is on

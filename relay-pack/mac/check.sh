@@ -72,6 +72,15 @@ fi
 S="$HOME/.claude/settings.json"
 if [ -f "$S" ] && grep -qF "$TARGET/hooks/route_hook.py" "$S" && grep -qF "$TARGET/hooks/turn_done_hook.py" "$S"; then row PASS "Claude Code hooks" "Relay's hooks are in ~/.claude/settings.json"
 else row FAIL "Claude Code hooks" "Relay's hooks are not in ~/.claude/settings.json; run the installer again"; fi
+# Terminal status line (4 Dec 2026): information only. Yours is never replaced.
+if [ -n "$PY" ] && [ -f "$TARGET/relay_setup.py" ]; then
+  case "$("$PY" -I "$TARGET/relay_setup.py" statusline-check --settings "$S" --relay "$TARGET" 2>/dev/null)" in
+    "STATUSLINE: relay") row PASS "Terminal" "the status line shows Relay's pick" ;;
+    "STATUSLINE: relay-wrapped") row PASS "Terminal" "your status line first, Relay's pick under it" ;;
+    "STATUSLINE: other") row PASS "Terminal" "your own status line is kept; each message still shows Relay's line" ;;
+    "STATUSLINE: none") row PASS "Terminal" "status line off; each message still shows Relay's line" ;;
+  esac
+fi
 
 if command -v security >/dev/null 2>&1; then
   [ -s "$TARGET/macos_ca.pem" ] && row PASS "Certificates" "macos_ca.pem present" || row FAIL "Certificates" "macos_ca.pem missing (HTTPS may fail with python.org Python)"

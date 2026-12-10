@@ -6,8 +6,9 @@ or chat-desktop, no prompt text there), and when it can be judged its text waits
 judge.run_once, which checks it like a Code turn that used no tools. The text never leaves this PC except in the
 judge's own API call (and, only once the sharing notice was shown, message_share.py), is deleted right after that, and after MAX_AGE_S at the latest.
 
-Nothing at all is kept (no text, no task) while Relay is paused or judging is off, for text privacy.py flags, and
-for a chat someone else is using (/asha-mode, /meera-mode: the whole chat from then on).
+Nothing at all is kept here (no text, no task) while Relay is paused or judging is off, for text privacy.py flags, and
+for a chat someone else is using (/asha-mode, /meera-mode: the whole chat from then on). Separately, every turn that is not from a
+temporary chat or a chat someone else uses is appended to Chat Search's inbox (chatsearch_bridge.py), judged or not.
 Counted but not judged (a task, no text): a short acknowledgement, an unknown model or fable, a turn with a file
 whose contents could not be read (a replay without the file would not be fair, so it must not move any pick), and a
 reply that was stopped (the sender says unfinished) or ends in an error. A turn whose attachments were read must
@@ -172,7 +173,7 @@ def _read_body(body) -> dict:
     shown, tokens = body.get("shown"), body.get("chat_tokens")       # both optional
     return {"shown": shown if shown == "none" or shown in judge.FAMILIES else None,
             "chat_tokens": tokens if type(tokens) is int and tokens >= 0 else None,
-            "unfinished": body.get("unfinished") is True,
+            "unfinished": body.get("unfinished") is True, "temporary": body.get("temporary") is True,
             "surface": body["surface"], "chat": body["chat"], "turn": body["turn"],
             "prompt": body["prompt"].strip(), "reply": body["reply"].strip(), "context": body["context"],
             "attachments": [n[:200] for n in names], "unread": body["unread_attachments"],
@@ -255,6 +256,11 @@ def _record(t: dict, data_dir, cfg: dict, now: float, learn, pick_fn) -> dict:
                     if (_read_json(p) or {}).get("chat") == chat_key:
                         p.unlink(missing_ok=True)
             return reply(False, "someone else's chat: nothing kept")
+        try:      # owner decision 4 Dec: every other turn also goes to Chat Search, whatever judging or pause says
+            import chatsearch_bridge
+            chatsearch_bridge.hand_over(t, now)
+        except Exception:
+            pass
         # after the check above: someone else's chat is remembered also while judging is off or Relay is paused
         if not o["enabled"]:
             return reply(False, "judging is off")
@@ -306,6 +312,12 @@ def _record(t: dict, data_dir, cfg: dict, now: float, learn, pick_fn) -> dict:
         noted = judge.shown_row(data_dir, t["prompt"], route_names, now) or {}
         shown = (noted.get("pick") if t["shown"] is None
                  else None if t["shown"] == "none" else t["shown"])
+        # A Fable suggestion (rule 221) is no pick the senders know, so both say "none" for it. The server's own shown
+        # row is then the record: it keeps the router's Opus pick and names Fable in a field of its own.
+        fable_on_chip = bool(t["shown"] == "none" and noted.get("fable") and noted.get("pick")
+                             and (cfg.get("router_v5") or {}).get("fable_pick") is True)
+        if fable_on_chip:
+            shown = noted["pick"]
         # the context here is cut to a few thousand characters, so only the sender knows how long the chat is
         tokens = len(t["context"]) // 4 if t["chat_tokens"] is None else t["chat_tokens"]
         try:
@@ -321,6 +333,28 @@ def _record(t: dict, data_dir, cfg: dict, now: float, learn, pick_fn) -> dict:
                               effort=str(t["effort"]).lower() if t["effort"] else None,
                               words=len(t["prompt"].split()), has_attachment=bool(t["attachments"] or t["unread"]))
         learn.update_task(task, routed_to=shown, model=used)
+        if (cfg.get("router_v5") or {}).get("fable_pick") is True:
+            try:        # rule 221: the chat's last reply (Fable too, which judge.family leaves out); no text
+                import fable_pick
+                fable_pick.note_turn(data_dir, f"chat:{chat_key}", t["model"], t["effort"], task,
+                                     surface=t["surface"], category=learning.categorize(t["prompt"]), now=now)
+            except Exception:
+                pass
+        try:        # pick_record.py (4 Dec 2026): the pick on screen for this turn, or the one worked out here
+            import pick_record
+            if shown:
+                # a Fable suggestion on the chip (rule 221): the row keeps the router's own pick and names Fable in why
+                on_chip = noted.get("pick") == shown
+                pick_record.record(learn, task, t["surface"], shown, noted.get("effort") if on_chip else None, True,
+                                   "sender" if t["shown"] not in (None, "none") else "chip",
+                                   pick_record.fable_why(noted) if on_chip else "", now=now)
+            else:
+                pick_record.record(learn, task, t["surface"], computed, None, False, "computed",
+                                   "the sender said no pick was shown" if t["shown"] == "none"
+                                   else "no chip answer for these words" if computed else "no pick worked out",
+                                   now=now)
+        except Exception:
+            pass
         # a Retry of the same first message is no second first message; a pasted block the shadow cannot see is not shadowed
         again = any(v.get("key") == prompt_key and v.get("first") for v in state["seen"].values())
         picked_by = noted.get("picker") if noted.get("first") and shown and not again else None

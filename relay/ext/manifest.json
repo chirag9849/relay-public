@@ -1,10 +1,17 @@
 {
   "manifest_version": 3,
   "name": "Relay model picker",
-  "version": "1.0.0",
+  "version": "5.2",
+  "version_name": "5.2",
   "description": "Suggests the right Claude model while you type on claude.ai and switches the page's own picker. Never sends, never touches Enter.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1DFtlJpE1em1WbnCViO/o+HkAVKBscB02d0QMramE0bWruUX19iMV6HH+t8zryFZ32SrapcycxLkWPuOtFVXVG5U/pcOnbYRK1LGLmZMx0Y5KpxW8RJcAWRHJuy9SGsmwW1bUi7IiArgbOC7YKwT67pYz0lEGE6ODC8DOL8E9E3JsSX+COdddmUpAndcpiU2WiUp49F1pDNRqKMskrI7t/IlMdNSMlTJVwNzxg5Uh+QLIU7urx2+v9ZBV7u7e3cpvpWj8WSwt5iGVSmSWy1IKovHZbMq3bCfVksMqcbJNs+6IYkma7UqkrNhYBUMSwdRoxaTMdbK2MNW9Nffkq8D8wIDAQAB",
   "minimum_chrome_version": "110",
+  "icons": {
+    "16": "icon16.png",
+    "32": "icon32.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  },
   "permissions": [
     "storage",
     "alarms",

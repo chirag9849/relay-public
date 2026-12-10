@@ -1348,6 +1348,13 @@ def _cli_run(argv=None) -> int:
             print(json.dumps(st, indent=2))
         else:
             print(status_text(st))
+            try:                               # Chat Search: the desktop chat capture line
+                import chatsearch_bridge
+                cs = chatsearch_bridge.status_line()
+                if cs:
+                    print(cs)
+            except Exception:
+                pass
             try:                               # free offload: one line, only when switched on
                 import offload
                 line = offload.status_line()

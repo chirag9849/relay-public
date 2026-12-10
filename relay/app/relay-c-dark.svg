@@ -1,0 +1,166 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+<title>Relay C: Exchange</title>
+<rect x="2.5" y="2.5" width="59" height="59" rx="12.5" fill="#040509" stroke="#283450" stroke-width="0.75"/>
+<g id="dots" fill="#eef2fa" opacity="0.15">
+<circle cx="10" cy="10" r="0.4"/>
+<circle cx="14" cy="10" r="0.4"/>
+<circle cx="18" cy="10" r="0.4"/>
+<circle cx="22" cy="10" r="0.4"/>
+<circle cx="26" cy="10" r="0.4"/>
+<circle cx="30" cy="10" r="0.4"/>
+<circle cx="34" cy="10" r="0.4"/>
+<circle cx="38" cy="10" r="0.4"/>
+<circle cx="42" cy="10" r="0.4"/>
+<circle cx="46" cy="10" r="0.4"/>
+<circle cx="50" cy="10" r="0.4"/>
+<circle cx="54" cy="10" r="0.4"/>
+<circle cx="10" cy="14" r="0.4"/>
+<circle cx="14" cy="14" r="0.4"/>
+<circle cx="18" cy="14" r="0.4"/>
+<circle cx="22" cy="14" r="0.4"/>
+<circle cx="26" cy="14" r="0.4"/>
+<circle cx="30" cy="14" r="0.4"/>
+<circle cx="34" cy="14" r="0.4"/>
+<circle cx="38" cy="14" r="0.4"/>
+<circle cx="42" cy="14" r="0.4"/>
+<circle cx="46" cy="14" r="0.4"/>
+<circle cx="50" cy="14" r="0.4"/>
+<circle cx="54" cy="14" r="0.4"/>
+<circle cx="10" cy="18" r="0.4"/>
+<circle cx="14" cy="18" r="0.4"/>
+<circle cx="18" cy="18" r="0.4"/>
+<circle cx="22" cy="18" r="0.4"/>
+<circle cx="26" cy="18" r="0.4"/>
+<circle cx="30" cy="18" r="0.4"/>
+<circle cx="34" cy="18" r="0.4"/>
+<circle cx="38" cy="18" r="0.4"/>
+<circle cx="42" cy="18" r="0.4"/>
+<circle cx="46" cy="18" r="0.4"/>
+<circle cx="50" cy="18" r="0.4"/>
+<circle cx="54" cy="18" r="0.4"/>
+<circle cx="10" cy="22" r="0.4"/>
+<circle cx="14" cy="22" r="0.4"/>
+<circle cx="18" cy="22" r="0.4"/>
+<circle cx="22" cy="22" r="0.4"/>
+<circle cx="26" cy="22" r="0.4"/>
+<circle cx="30" cy="22" r="0.4"/>
+<circle cx="34" cy="22" r="0.4"/>
+<circle cx="38" cy="22" r="0.4"/>
+<circle cx="42" cy="22" r="0.4"/>
+<circle cx="46" cy="22" r="0.4"/>
+<circle cx="50" cy="22" r="0.4"/>
+<circle cx="54" cy="22" r="0.4"/>
+<circle cx="10" cy="26" r="0.4"/>
+<circle cx="14" cy="26" r="0.4"/>
+<circle cx="18" cy="26" r="0.4"/>
+<circle cx="22" cy="26" r="0.4"/>
+<circle cx="26" cy="26" r="0.4"/>
+<circle cx="30" cy="26" r="0.4"/>
+<circle cx="34" cy="26" r="0.4"/>
+<circle cx="38" cy="26" r="0.4"/>
+<circle cx="42" cy="26" r="0.4"/>
+<circle cx="46" cy="26" r="0.4"/>
+<circle cx="50" cy="26" r="0.4"/>
+<circle cx="54" cy="26" r="0.4"/>
+<circle cx="10" cy="30" r="0.4"/>
+<circle cx="14" cy="30" r="0.4"/>
+<circle cx="18" cy="30" r="0.4"/>
+<circle cx="22" cy="30" r="0.4"/>
+<circle cx="26" cy="30" r="0.4"/>
+<circle cx="30" cy="30" r="0.4"/>
+<circle cx="34" cy="30" r="0.4"/>
+<circle cx="38" cy="30" r="0.4"/>
+<circle cx="42" cy="30" r="0.4"/>
+<circle cx="46" cy="30" r="0.4"/>
+<circle cx="50" cy="30" r="0.4"/>
+<circle cx="54" cy="30" r="0.4"/>
+<circle cx="10" cy="34" r="0.4"/>
+<circle cx="14" cy="34" r="0.4"/>
+<circle cx="18" cy="34" r="0.4"/>
+<circle cx="22" cy="34" r="0.4"/>
+<circle cx="26" cy="34" r="0.4"/>
+<circle cx="30" cy="34" r="0.4"/>
+<circle cx="34" cy="34" r="0.4"/>
+<circle cx="38" cy="34" r="0.4"/>
+<circle cx="42" cy="34" r="0.4"/>
+<circle cx="46" cy="34" r="0.4"/>
+<circle cx="50" cy="34" r="0.4"/>
+<circle cx="54" cy="34" r="0.4"/>
+<circle cx="10" cy="38" r="0.4"/>
+<circle cx="14" cy="38" r="0.4"/>
+<circle cx="18" cy="38" r="0.4"/>
+<circle cx="22" cy="38" r="0.4"/>
+<circle cx="26" cy="38" r="0.4"/>
+<circle cx="30" cy="38" r="0.4"/>
+<circle cx="34" cy="38" r="0.4"/>
+<circle cx="38" cy="38" r="0.4"/>
+<circle cx="42" cy="38" r="0.4"/>
+<circle cx="46" cy="38" r="0.4"/>
+<circle cx="50" cy="38" r="0.4"/>
+<circle cx="54" cy="38" r="0.4"/>
+<circle cx="10" cy="42" r="0.4"/>
+<circle cx="14" cy="42" r="0.4"/>
+<circle cx="18" cy="42" r="0.4"/>
+<circle cx="22" cy="42" r="0.4"/>
+<circle cx="26" cy="42" r="0.4"/>
+<circle cx="30" cy="42" r="0.4"/>
+<circle cx="34" cy="42" r="0.4"/>
+<circle cx="38" cy="42" r="0.4"/>
+<circle cx="42" cy="42" r="0.4"/>
+<circle cx="46" cy="42" r="0.4"/>
+<circle cx="50" cy="42" r="0.4"/>
+<circle cx="54" cy="42" r="0.4"/>
+<circle cx="10" cy="46" r="0.4"/>
+<circle cx="14" cy="46" r="0.4"/>
+<circle cx="18" cy="46" r="0.4"/>
+<circle cx="22" cy="46" r="0.4"/>
+<circle cx="26" cy="46" r="0.4"/>
+<circle cx="30" cy="46" r="0.4"/>
+<circle cx="34" cy="46" r="0.4"/>
+<circle cx="38" cy="46" r="0.4"/>
+<circle cx="42" cy="46" r="0.4"/>
+<circle cx="46" cy="46" r="0.4"/>
+<circle cx="50" cy="46" r="0.4"/>
+<circle cx="54" cy="46" r="0.4"/>
+<circle cx="10" cy="50" r="0.4"/>
+<circle cx="14" cy="50" r="0.4"/>
+<circle cx="18" cy="50" r="0.4"/>
+<circle cx="22" cy="50" r="0.4"/>
+<circle cx="26" cy="50" r="0.4"/>
+<circle cx="30" cy="50" r="0.4"/>
+<circle cx="34" cy="50" r="0.4"/>
+<circle cx="38" cy="50" r="0.4"/>
+<circle cx="42" cy="50" r="0.4"/>
+<circle cx="46" cy="50" r="0.4"/>
+<circle cx="50" cy="50" r="0.4"/>
+<circle cx="54" cy="50" r="0.4"/>
+<circle cx="10" cy="54" r="0.4"/>
+<circle cx="14" cy="54" r="0.4"/>
+<circle cx="18" cy="54" r="0.4"/>
+<circle cx="22" cy="54" r="0.4"/>
+<circle cx="26" cy="54" r="0.4"/>
+<circle cx="30" cy="54" r="0.4"/>
+<circle cx="34" cy="54" r="0.4"/>
+<circle cx="38" cy="54" r="0.4"/>
+<circle cx="42" cy="54" r="0.4"/>
+<circle cx="46" cy="54" r="0.4"/>
+<circle cx="50" cy="54" r="0.4"/>
+<circle cx="54" cy="54" r="0.4"/>
+</g>
+<rect x="12.875" y="16.125" width="5.75" height="5.75" fill="#1b62ea"/>
+<rect x="19.375" y="16.125" width="5.75" height="5.75" fill="#164fc0"/>
+<rect x="25.875" y="16.125" width="5.75" height="5.75" fill="#164fc0"/>
+<rect x="32.375" y="16.125" width="5.75" height="5.75" fill="#113b95"/>
+<rect x="12.875" y="22.625" width="5.75" height="5.75" fill="#1b62ea"/>
+<rect x="19.375" y="22.625" width="5.75" height="5.75" fill="#164fc0"/>
+<rect x="25.875" y="22.625" width="5.75" height="5.75" fill="#164fc0"/>
+<rect x="32.375" y="22.625" width="5.75" height="5.75" fill="#113b95"/>
+<rect x="25.875" y="35.625" width="5.75" height="5.75" fill="#3a7efe"/>
+<rect x="32.375" y="35.625" width="5.75" height="5.75" fill="#7fabfd"/>
+<rect x="38.875" y="35.625" width="5.75" height="5.75" fill="#d9e5fa"/>
+<rect x="45.375" y="35.625" width="5.75" height="5.75" fill="#d9e5fa"/>
+<rect x="25.875" y="42.125" width="5.75" height="5.75" fill="#3a7efe"/>
+<rect x="32.375" y="42.125" width="5.75" height="5.75" fill="#7fabfd"/>
+<rect x="38.875" y="42.125" width="5.75" height="5.75" fill="#d9e5fa"/>
+<rect x="45.375" y="42.125" width="5.75" height="5.75" fill="#d9e5fa"/>
+</svg>

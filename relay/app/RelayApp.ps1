@@ -4,6 +4,9 @@
   Check-Relay.ps1. Every check runs in a hidden process, so the window never freezes. Opening it never tests the
   Anthropic key; "Check again" does. Without activation_policy.json there is no version card. The key row's Change
   button opens Check-Relay.ps1 -Only key: the new key is tested, then saved, and Relay uses it at once.
+  The Free models card shows On or Off and what went today (`relay offload status`, run hidden), switches it with
+  `relay offload on|off`, and "Add or change a key" tests one key with one tiny free call and keeps it (Check-Relay.ps1 -Only freekey).
+  The Memory button (only where chatsearch_bridge.py is) runs `chatsearch page open` hidden and shows one plain line.
   -Shot <png> is for tests: no window; it waits for the checks, presses -Press (button names), writes the picture and
   <png>.json, and ends.
 #>
@@ -94,10 +97,35 @@ if (-not $Shot) {
                    Foreground="#c8d0e4" BorderBrush="#283450" Padding="8" FontFamily="Consolas" FontSize="12" VerticalScrollBarVisibility="Auto"/>
         </StackPanel>
       </Border>
+      <Border x:Name="FreeCard" Style="{StaticResource Card}">
+        <StackPanel>
+          <DockPanel>
+            <Button x:Name="FreeToggle" DockPanel.Dock="Right" Content="Switch on" Margin="12,0,0,0" IsEnabled="False"/>
+            <StackPanel VerticalAlignment="Center">
+              <TextBlock Text="Free models" FontSize="15" FontWeight="SemiBold"/>
+              <TextBlock x:Name="FreeState" Text="Checking..." FontSize="13" TextWrapping="Wrap"/>
+              <TextBlock x:Name="FreeNote" Foreground="#96a0b6" FontSize="13" TextWrapping="Wrap" Visibility="Collapsed"/>
+            </StackPanel>
+          </DockPanel>
+          <Button x:Name="FreeKeyOpen" Content="Add or change a key" HorizontalAlignment="Left" Margin="0,10,0,0"/>
+          <StackPanel x:Name="FreeKeyBox" Visibility="Collapsed" Margin="0,10,0,0">
+            <StackPanel Orientation="Horizontal">
+              <RadioButton x:Name="FreeGroq" GroupName="FreeProvider" IsChecked="True" Margin="0,0,14,0"><TextBlock Text="Groq"/></RadioButton>
+              <RadioButton x:Name="FreeGemini" GroupName="FreeProvider" Margin="0,0,14,0"><TextBlock Text="Gemini"/></RadioButton>
+              <RadioButton x:Name="FreeOpenRouter" GroupName="FreeProvider"><TextBlock Text="OpenRouter"/></RadioButton>
+            </StackPanel>
+            <PasswordBox x:Name="FreeKey" Margin="0,8,0,0" Background="#06080e" Foreground="#f4f6fc" BorderBrush="#283450" Padding="6"/>
+            <Button x:Name="FreeKeySave" Content="Test and save" HorizontalAlignment="Left" Margin="0,8,0,0"/>
+            <TextBlock x:Name="FreeKeyNote" Foreground="#96a0b6" FontSize="13" TextWrapping="Wrap" Margin="0,6,0,0" Visibility="Collapsed"/>
+          </StackPanel>
+        </StackPanel>
+      </Border>
       <DockPanel Margin="2,6,0,8">
         <Button x:Name="Again" DockPanel.Dock="Right" Content="Check again" IsEnabled="False"/>
+        <Button x:Name="Memory" DockPanel.Dock="Right" Content="Memory" Margin="0,0,8,0" Visibility="Collapsed"/>
         <TextBlock Text="Setup" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center"/>
       </DockPanel>
+      <TextBlock x:Name="MemoryNote" Foreground="#96a0b6" FontSize="13" TextWrapping="Wrap" Margin="2,0,0,8" Visibility="Collapsed"/>
       <TextBlock x:Name="SetupNote" Foreground="#96a0b6" FontSize="13" TextWrapping="Wrap" Margin="2,0,0,8"/>
       <StackPanel x:Name="Rows"/>
     </StackPanel>
@@ -106,7 +134,8 @@ if (-not $Shot) {
 '@
 $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
 $ui = @{}
-foreach ($n in 'Body', 'Dot', 'Status', 'StatusNote', 'Power', 'VersionCard', 'Version', 'VersionNote', 'Update', 'Lines', 'Again', 'SetupNote', 'Rows') { $ui[$n] = $win.FindName($n) }
+foreach ($n in 'Body', 'Dot', 'Status', 'StatusNote', 'Power', 'VersionCard', 'Version', 'VersionNote', 'Update', 'Lines', 'Again', 'Memory', 'MemoryNote', 'SetupNote', 'Rows',
+    'FreeCard', 'FreeToggle', 'FreeState', 'FreeNote', 'FreeKeyOpen', 'FreeKeyBox', 'FreeGroq', 'FreeGemini', 'FreeOpenRouter', 'FreeKey', 'FreeKeySave', 'FreeKeyNote') { $ui[$n] = $win.FindName($n) }
 $ico = Join-Path $PSScriptRoot 'relay.ico'
 if (Test-Path -LiteralPath $ico) {
     try { $win.Icon = [Windows.Media.Imaging.BitmapFrame]::Create([Uri]$ico, 'None', 'OnLoad') } catch { }   # OnLoad: an update can replace the file
@@ -116,6 +145,9 @@ $win.Add_SourceInitialized({
     try { [void][RelayApp.Win]::DwmSetWindowAttribute((New-Object Windows.Interop.WindowInteropHelper $win).Handle, 20, [ref]$dark, 4) } catch { }
 })
 if (-not $HasUpdates) { $ui.VersionCard.Visibility = 'Collapsed' }
+# Memory (Relay Memory, the owner's Chat Search) shows only where chatsearch_bridge.py is: a friend pack does not carry it
+$Bridge = Join-Path $Root 'chatsearch_bridge.py'
+if (Test-Path -LiteralPath $Bridge) { $ui.Memory.Visibility = 'Visible' }
 
 $brush = New-Object Windows.Media.BrushConverter
 function Get-Brush([string]$hex) { return $brush.ConvertFromString($hex) }
@@ -175,7 +207,7 @@ function Show-Status {
     }
     if ($script:updating) { & $set 'Relay is updating' 'Leave this window open.' $Dim '' '' }
     elseif (Test-Paused) { & $set 'Relay is paused' 'It does nothing until you start it.' $Dim 'Start' 'toggle' }
-    elseif ($script:state -eq 'not_activated') { & $set 'Not activated on this PC' 'Type the 6-digit PIN you were given.' $Warn 'Activate' 'activate' }
+    elseif ($script:state -eq 'not_activated') { & $set 'Not activated on this PC' 'Type the PIN you were given (like ABCD-2345).' $Warn 'Activate' 'activate' }
     elseif ($script:state -eq 'cancelled') { & $set 'Your access was switched off' 'Ask the person who invited you for a new PIN.' $Warn 'Activate' 'activate' }
     elseif ($script:state -eq 'lapsed') { & $set 'Relay is off' 'It could not confirm your access for 3 days. Connect to the internet and press Check again.' $Warn '' '' }
     elseif (-not $script:checks) { & $set 'Checking Relay...' '' $Dim '' '' }
@@ -222,6 +254,7 @@ function Show-Rows {
     if (-not $script:checks) { return }
     foreach ($c in $script:checks) {
         if (-not $HasUpdates -and $c.id -in 'activation', 'profile') { continue }
+        if ($c.id -eq 'freemodels') { continue }      # the Free models card above shows it
         $label = $names[[string]$c.id]; if (-not $label) { $label = [string]$c.label }
         if ($c.status -eq 'OK') { Add-Row $c.id $label $good[[string]$c.id] $Green '' $(if ($c.id -eq 'key') { 'Change' } else { '' }); continue }
         $note = ([string]$c.note); if ($note) { $note = $note.Substring(0, 1).ToUpper() + $note.Substring(1) }
@@ -346,7 +379,108 @@ function Invoke-Update {
         Start-Checks $false
     }
 }
-$ui.Again.Add_Click({ Start-Checks $true; Start-Version })
+function Open-Memory {
+    # chatsearch_bridge._command() finds Chat Search (exit 3 here: not installed); `page open` starts the read-only page
+    # 'Relay Memory' if needed and opens the browser. Exit 0 prints its address, exit 1 means it did not start.
+    # Output goes straight to the job's file (no pipe), so a page server left running cannot hold this process.
+    if ($script:jobs.ContainsKey('memory') -or -not (Test-Path -LiteralPath $Bridge)) { return }
+    $ui.Memory.IsEnabled = $false
+    Show-Text $ui.MemoryNote 'Opening Relay Memory...'
+    # no spaces and no double quotes in the snippet: ConvertTo-Args would not protect them
+    $py = "import sys,subprocess as s;sys.path.insert(0,sys.argv[1]);import chatsearch_bridge as b;c=b._command();c or sys.exit(3);" +
+        "sys.stdout.flush();sys.exit(s.run(c+['page','open'],stdin=s.DEVNULL,creationflags=0x08000000).returncode)"
+    $done = {
+        param($Text, $Code)
+        $ui.Memory.IsEnabled = $true
+        $line = @($Text -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -Last 1)[0]
+        if ($Code -eq 0) { Show-Text $ui.MemoryNote $(if ($line) { ([string]$line).Trim() } else { 'Relay Memory is open' }) }
+        elseif ($Code -eq 3) { Show-Text $ui.MemoryNote 'Relay Memory is not installed on this PC yet' }
+        else { Show-Text $ui.MemoryNote 'Relay Memory did not start' }
+    }
+    try { Start-Job2 'memory' (Get-Python) @('-c', $py, $Root) $done }
+    catch { & $done '' 1 }
+}
+# ---- Free models (the offload): the card shows On or Off and what went today (from `relay offload status`, run hidden);
+# the button runs `relay offload on` or `relay offload off`; "Add or change a key" tests the key with one tiny free call and
+# keeps it in the user variable its provider reads (Check-Relay.ps1 -Only freekey). The key goes to that hidden process in the
+# environment variable RELAY_FREE_KEY_IN for the moment it starts: never on a command line, in a file or in a log.
+$script:freeOn = $null
+$FreeProv = @{ FreeGroq = 'groq'; FreeGemini = 'gemini'; FreeOpenRouter = 'openrouter' }
+$FreeSnippet = 'import sys;sys.path.insert(0,sys.argv[1]);import relay;sys.exit(relay._cli(sys.argv[2:]))'   # no spaces, no double quotes: ConvertTo-Args would not protect them
+function Show-Free([string]$Text) {
+    $m = [regex]::Match($Text, '(?im)^\s*Free offload:\s*(ON|off)\b')
+    if (-not $m.Success) {
+        $script:freeOn = $null
+        $ui.FreeState.Text = 'Not available'; $ui.FreeState.Foreground = Get-Brush $Dim
+        Show-Text $ui.FreeNote 'Could not read the state. Press Check again.'
+        $ui.FreeToggle.IsEnabled = $false
+        return
+    }
+    $script:freeOn = ($m.Groups[1].Value -ceq 'ON')
+    $keys = ([regex]::Matches($Text, '(?im)key present')).Count
+    $today = [regex]::Match($Text, '(?i)Today (\d+) tasks?, ([\d,]+) tokens kept off Claude')
+    $ui.FreeState.Text = $(if ($script:freeOn) { 'On' } else { 'Off' })
+    $ui.FreeState.Foreground = Get-Brush $(if ($script:freeOn) { $Green } else { $Dim })
+    if (-not $script:freeOn) { $note = 'Claude does side tasks itself.' }
+    elseif ($today.Success) { $note = 'Today: ' + $today.Groups[1].Value + ' tasks, ' + $today.Groups[2].Value + ' tokens kept off Claude' }
+    elseif ($keys -eq 0) { $note = 'It needs one free key to work. Press Add or change a key.' }
+    else { $note = 'Today: no count yet' }
+    Show-Text $ui.FreeNote $note
+    $ui.FreeToggle.Content = $(if ($script:freeOn) { 'Switch off' } else { 'Switch on' })
+    $ui.FreeToggle.IsEnabled = $true
+}
+function Start-Free {
+    if ($script:jobs.ContainsKey('free')) { return }
+    try {
+        Start-Job2 'free' (Get-Python) @('-I', '-c', $FreeSnippet, $Root, 'offload', 'status') {
+            param($Text, $Code)
+            Show-Free $(if ($Code -eq 0) { $Text } else { '' })
+        }
+    } catch { Show-Free '' }
+}
+function Invoke-FreeToggle {
+    if ($null -eq $script:freeOn -or $script:jobs.ContainsKey('free') -or $script:jobs.ContainsKey('freetoggle')) { return }
+    $word = $(if ($script:freeOn) { 'off' } else { 'on' })
+    $ui.FreeToggle.IsEnabled = $false
+    try {
+        Start-Job2 'freetoggle' (Get-Python) @('-I', '-c', $FreeSnippet, $Root, 'offload', $word) {
+            param($Text, $Code)
+            Start-Free        # the card shows what the state really is now
+        }
+    } catch { Start-Free }
+}
+function Invoke-FreeKeySave {
+    if ($script:jobs.ContainsKey('freekey')) { return }
+    $k = $ui.FreeKey.Password.Trim()
+    if (-not $k) { Show-Text $ui.FreeKeyNote 'Paste a key first.'; return }
+    $prov = 'groq'
+    foreach ($n in 'FreeGroq', 'FreeGemini', 'FreeOpenRouter') { if ($ui[$n].IsChecked) { $prov = $FreeProv[$n] } }
+    $ui.FreeKey.Password = ''
+    $ui.FreeKeySave.IsEnabled = $false
+    Show-Text $ui.FreeKeyNote 'Testing the key with one tiny free call...'
+    $env:RELAY_FREE_KEY_IN = $k
+    try {
+        Start-PowerShellFile 'freekey' @($Checker, '-Target', $Root, '-Only', 'freekey', '-Provider', $prov) {
+            param($Text, $Code)
+            $ui.FreeKeySave.IsEnabled = $true
+            $msg = switch ($Code) {
+                0 { 'Saved. Relay uses it at once.' }
+                3 { 'That provider does not accept this key. Nothing was saved.' }
+                4 { 'Could not test the key now (no internet, or the provider is busy). Nothing was saved.' }
+                default { 'The key was not saved.' }
+            }
+            Show-Text $ui.FreeKeyNote $msg
+            Start-Free
+        }
+    } catch { $ui.FreeKeySave.IsEnabled = $true; Show-Text $ui.FreeKeyNote 'The key was not saved.' }
+    finally { Remove-Item -LiteralPath 'Env:RELAY_FREE_KEY_IN' -ErrorAction SilentlyContinue; $k = $null }
+}
+foreach ($n in 'FreeGroq', 'FreeGemini', 'FreeOpenRouter') { $ui[$n].Add_Click({ param($s) $s.IsChecked = $true }) }
+$ui.FreeToggle.Add_Click({ Invoke-FreeToggle })
+$ui.FreeKeyOpen.Add_Click({ $ui.FreeKeyBox.Visibility = $(if ($ui.FreeKeyBox.Visibility -eq 'Visible') { 'Collapsed' } else { 'Visible' }) })
+$ui.FreeKeySave.Add_Click({ Invoke-FreeKeySave })
+$ui.Memory.Add_Click({ Open-Memory })
+$ui.Again.Add_Click({ Start-Checks $true; Start-Version; Start-Free })
 $ui.Power.Add_Click({ Invoke-Power })
 $ui.Update.Add_Click({ Invoke-Update })
 $win.Add_Closing({ param($s, $e) if ($script:updating) { $e.Cancel = $true; $ui.VersionNote.Text = 'Please wait until the update has finished.' } })
@@ -377,6 +511,7 @@ $timer.Add_Tick({ try { Invoke-Tick } catch { $ui.SetupNote.Text = 'Something we
 Show-Status
 Start-Version
 Start-Checks $false
+Start-Free
 if (-not $Shot) {
     $timer.Start()
     [void]$win.ShowDialog()
@@ -388,6 +523,7 @@ if (-not $Shot) {
 # ---- tests: no window on the screen
 function Wait-Jobs { $end = [DateTime]::Now.AddSeconds(60); while (($script:jobs.Count -or $script:later) -and [DateTime]::Now -lt $end) { Invoke-Tick; Start-Sleep -Milliseconds 100 } }
 Wait-Jobs
+if ($env:RELAY_TEST_FREE_KEY) { $ui.FreeKey.Password = $env:RELAY_TEST_FREE_KEY }    # tests only: what would be typed in the masked box
 foreach ($b in @($Press -split ',' | Where-Object { $_ })) {
     if ($b -like 'Fix:*') { Invoke-Fix $b.Substring(4) } else { $ui[$b].RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Primitives.ButtonBase]::ClickEvent))) }
     Wait-Jobs

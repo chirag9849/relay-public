@@ -46,6 +46,7 @@ from pathlib import Path
 
 import budget
 import judge
+import pick_record
 import turn_cost
 
 RANK = {"haiku": 0, "sonnet": 1, "opus": 2}
@@ -214,6 +215,11 @@ def _chat_rows(data_dir, learn, since: float, pending: dict) -> tuple[list[dict]
     for task, ts, pick, used in reversed([g for g in got if g[0] >= floor or g[0] in pending]):
         pick = pick if pick in RANK else None
         used = used if used in RANK else None
+        seen = True
+        if pick is None:        # pick_record.py (4 Dec 2026): the pick worked out for it, marked as never seen
+            rec = pick_record.get(learn, task) or {}
+            if rec.get("pick") in RANK:
+                pick, seen = rec["pick"], bool(rec.get("shown"))
         if pick is None:
             verdict = "pick unknown"
         elif used is None:
@@ -224,6 +230,8 @@ def _chat_rows(data_dir, learn, since: float, pending: dict) -> tuple[list[dict]
             verdict = _verdict(learn, [task], pick) or ("pending" if task in waiting else "unknown")
         row = {"task": task, "ts": float(ts), "pick": pick, "used": used, "verdict": verdict,
                "used_cost": 0.0, "pick_cost": 0.0, "surface": "chat"}
+        if not seen:
+            row["seen"] = False
         _note_basis(row)
         _note_used(learn, row, [task])
         rows.append(row)
@@ -366,9 +374,13 @@ def _build(data_dir, learn, cfg, projects: Path = PROJECTS, post=None, now: floa
     wanted = {t["task"] for t in newest} | set(stale)
     sessions = {t["session"] for t in every if t["task"] in wanted}
     for t in (x for x in every if x["session"] in sessions):
-        pick = judge.code_pick(data_dir, t["routed_to"], "", t["ts"])[0]       # before the turn is found: shown only
+        # before the turn is found: by the task id (4 Dec 2026: this lookup used no task id, so a message whose turn
+        # was not found stayed "pick unknown" even when its pick was recorded)
+        pick, source = judge.code_pick(data_dir, t["routed_to"], "", t["ts"], t["task"], learn)
         row = {"task": t["task"], "ts": t["ts"], "pick": pick, "used": None,
                "verdict": "unknown" if pick else "pick unknown", "used_cost": 0.0, "pick_cost": 0.0}
+        if source in ("route", "unseen"):
+            row["seen"] = False
         if t["task"] in stale:                          # as it was, in case its turn is gone
             row = {**stale[t["task"]], "verdict": "unknown"}
             pick = pick or row.get("pick")
@@ -387,9 +399,9 @@ def _build(data_dir, learn, cfg, projects: Path = PROJECTS, post=None, now: floa
             continue
         c["cursor"] = hit + 1
         if pick is None or row.get("seen") is False:     # the chip's answer is looked up by the message itself
-            pick, source = judge.code_pick(data_dir, t["routed_to"], c["flat"][hit][1], t["ts"], t["task"])
+            pick, source = judge.code_pick(data_dir, t["routed_to"], c["flat"][hit][1], t["ts"], t["task"], learn)
             row.pop("seen", None)
-            if source == "route":
+            if source in ("route", "unseen"):
                 row["seen"] = False
         row["pick"] = t["pick"] = pick
         row["verdict"] = "unknown" if pick else "pick unknown"
@@ -408,6 +420,13 @@ def _build(data_dir, learn, cfg, projects: Path = PROJECTS, post=None, now: floa
         job = jobs[(t["session"], ti)]
         n = len(job)
         row.update(used=used, used_cost=round(price(used, turn["requests"]) / n, 6), used_effort=turn.get("effort"))
+        if used == "fable" and ((cfg or {}).get("router_v5") or {}).get("fable_pick") is True:
+            try:                                         # rule 221: a free evidence row for his own Fable use
+                import fable_pick
+                fable_pick.note_use(data_dir, t["task"], ts=t["ts"])
+                row["evidence"] = "fable"
+            except Exception:
+                pass
         if pick is None:
             continue
         row["pick_cost"] = round(price(pick, turn["requests"]) / n, 6)

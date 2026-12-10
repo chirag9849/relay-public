@@ -40,11 +40,12 @@ class RelayAppTests(unittest.TestCase):
             "Add-Content -LiteralPath (Join-Path $Target 'calls.txt') \"json=$([bool]$Json) key=$TestKey only=$Only\"\n"
             f"if ($Json) {{ [IO.File]::WriteAllText($Json, '{body}') }}\n", encoding="ascii")
 
-    def shot(self, press=""):
+    def shot(self, press="", env=None):
         png = self.dir / "shot.png"
         p = subprocess.run(["powershell.exe", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File",
                             str(self.dir / "app/RelayApp.ps1"), "-Shot", str(png), "-Press", press],
-                           capture_output=True, text=True, timeout=120, creationflags=0x08000000)
+                           capture_output=True, text=True, timeout=120, creationflags=0x08000000,
+                           env={**os.environ, **env} if env else None)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertGreater(png.stat().st_size, 5000)
         return json.loads(Path(str(png) + ".json").read_text(encoding="utf-8"))
@@ -130,6 +131,115 @@ class RelayAppTests(unittest.TestCase):
         self.assertIn("Relay is working", got)
         for t in ("Activated on this PC", "Activation", "Profile text in Claude", "Looking for updates..."):
             self.assertNotIn(t, got)
+
+    def bridge(self, exit_code=None, line=""):
+        """A stand-in chatsearch_bridge.py (never the real one: no browser, no real Chat Search). exit_code None = not installed."""
+        cmd = "None"
+        if exit_code is not None:
+            fake = self.dir / "fake_chatsearch.py"
+            fake.write_text("import sys\nprint(%r)\nraise SystemExit(%d)\n" % (line, exit_code), encoding="utf-8")
+            cmd = "[%r, %r]" % (sys.executable, str(fake))
+        (self.dir / "chatsearch_bridge.py").write_text("def _command():\n    return %s\n" % cmd, encoding="utf-8")
+
+    def test_the_memory_button_is_there_only_when_the_bridge_is(self):
+        self.assertNotIn("[Memory]", self.shot()["texts"])          # a friend pack: no chatsearch_bridge.py
+        self.bridge()
+        self.assertIn("[Memory]", self.shot()["texts"])
+        self.assertIn("[Check again]", self.shot()["texts"])
+
+    def test_the_memory_button_shows_one_plain_line(self):
+        self.bridge(0, "Relay Memory is at http://127.0.0.1:8765/")
+        self.assertIn("Relay Memory is at http://127.0.0.1:8765/", self.shot("Memory")["texts"])
+        self.bridge(1)
+        self.assertIn("Relay Memory did not start", self.shot("Memory")["texts"])
+        self.bridge(None)
+        self.assertIn("Relay Memory is not installed on this PC yet", self.shot("Memory")["texts"])
+
+    # ---- the Free models card: a thin relay.py that logs each call, then runs Relay's REAL command (relay._cli ->
+    # offload.cli) on this folder's own data. No network, no real key: the one key is a made-up value.
+    FAKE_RELAY = (
+        "import importlib.util, os, sys\n"
+        "HERE = os.path.dirname(os.path.abspath(__file__))\n"
+        "REAL = %(real)r\n"
+        "def _cli(argv):\n"
+        "    with open(os.path.join(HERE, 'relay_calls.txt'), 'a') as f:\n"
+        "        f.write(' '.join(argv) + '\\n')\n"
+        "    os.environ['RELAY_DATA_DIR'] = os.path.join(HERE, 'data')\n"
+        "    os.environ['RELAY_NO_USER_ENV'] = '1'\n"
+        "    os.environ['GROQ_API_KEY'] = 'not-a-real-key'\n"
+        "    sys.path.insert(0, REAL)\n"
+        "    spec = importlib.util.spec_from_file_location('relay', os.path.join(REAL, 'relay.py'))\n"
+        "    real = importlib.util.module_from_spec(spec)\n"
+        "    sys.modules['relay'] = real\n"
+        "    spec.loader.exec_module(real)\n"
+        "    return real._cli(argv)\n")
+
+    def free(self, on=False):
+        (self.dir / "relay.py").write_text(self.FAKE_RELAY % {"real": str(RELAY)}, encoding="ascii")
+        if on:
+            (self.dir / "data" / "offload.json").write_text('{"enabled": true}', encoding="ascii")
+        if str(RELAY) not in sys.path:
+            sys.path.insert(0, str(RELAY))
+        import offload                                   # three tasks done today, 1,200 answer tokens, in this folder's data
+        store = offload.Store(self.dir / "data" / "offload.db")
+        for _ in range(3):
+            store.add(status="done", answer_tokens=400)
+        # a stand-in Check-Relay.ps1 that takes the free-key arguments; it notes what it was given, never the key itself
+        (self.dir / "Check-Relay.ps1").write_text(
+            "param($Target,$Json,[switch]$TestKey,$Only,$Provider)\n"
+            "Add-Content -LiteralPath (Join-Path $Target 'calls.txt') \"json=$([bool]$Json) only=$Only provider=$Provider "
+            "keylen=$($env:RELAY_FREE_KEY_IN.Length)\"\n"
+            "if ($Json) { [IO.File]::WriteAllText($Json, '{\"checks\": []}') }\n"
+            "if ($Only -eq 'freekey') { exit ([int]$(if ($env:FAKE_FREE_EXIT) { $env:FAKE_FREE_EXIT } else { 0 })) }\n", encoding="ascii")
+
+    def relay_calls(self):
+        p = self.dir / "relay_calls.txt"
+        return p.read_text().splitlines() if p.exists() else []
+
+    def test_the_free_models_card_shows_off_and_what_it_can_do(self):
+        self.free()
+        got = self.shot()["texts"]
+        for t in ("Free models", "Off", "[Switch on]", "[Add or change a key]", "Claude does side tasks itself."):
+            self.assertIn(t, got)
+        self.assertNotIn("Free models: off (optional)", got)          # the check row is not repeated under the card
+        self.assertEqual(self.relay_calls(), ["offload status"])
+
+    def test_the_free_models_button_switches_it_on_and_shows_today(self):
+        self.free()
+        got = self.shot("FreeToggle")["texts"]
+        self.assertEqual(self.relay_calls(), ["offload status", "offload on", "offload status"])
+        for t in ("On", "[Switch off]", "Today: 3 tasks, 1,200 tokens kept off Claude"):
+            self.assertIn(t, got)
+
+    def test_the_free_models_button_switches_it_off(self):
+        self.free(on=True)
+        got = self.shot("FreeToggle")["texts"]
+        self.assertIn("offload off", self.relay_calls())
+        self.assertIn("Off", got)
+        self.assertIn("[Switch on]", got)
+
+    def test_when_the_state_cannot_be_read_the_card_says_so_and_the_button_is_off(self):
+        got = self.shot()["texts"]                                    # no relay.py in this folder
+        self.assertIn("Not available", got)
+        self.assertIn("Could not read the state. Press Check again.", got)
+
+    def test_a_free_key_is_passed_in_the_environment_and_never_in_a_file_or_on_a_command_line(self):
+        self.free()
+        key = "gsk_" + "pretend-window-key"
+        got = self.shot("FreeKeyOpen,FreeGemini,FreeKeySave", {"RELAY_TEST_FREE_KEY": key})["texts"]
+        self.assertIn("Saved. Relay uses it at once.", got)
+        calls = self.calls()
+        self.assertIn("json=False only=freekey provider=gemini keylen=%d" % len(key), calls)
+        for p in self.dir.rglob("*"):
+            if p.is_file() and p.suffix in (".txt", ".json", ".py", ".ps1"):
+                self.assertNotIn(key, p.read_text(errors="replace"), str(p))
+
+    def test_a_refused_free_key_says_nothing_was_saved_and_an_empty_box_asks_for_a_key(self):
+        self.free()
+        got = self.shot("FreeKeyOpen,FreeKeySave", {"RELAY_TEST_FREE_KEY": "gsk_" + "pretend-bad", "FAKE_FREE_EXIT": "3"})["texts"]
+        self.assertIn("That provider does not accept this key. Nothing was saved.", got)
+        got = self.shot("FreeKeyOpen,FreeKeySave")["texts"]
+        self.assertIn("Paste a key first.", got)
 
     def test_the_starter_holds_no_folder_and_no_owner_path(self):
         t = (RELAY / "Start-RelayApp.vbs").read_text(encoding="ascii")

@@ -27,6 +27,11 @@ Test driver: talks to the chip window through UI Automation (no mouse, no keys).
                           (all of these are messages posted to the chip's own windows: the real mouse never moves)
   -Action captions     -> {"texts": [...]}: the text of the chip's visible controls, read without sending any message
                           (works while the helper's one thread is inside a /route call)
+  -Action post         -> -Name "<message>,<wParam>": PostMessage to the top-level window named -Window, hidden ones too
+                          (Relay Memory: 786,21069 = WM_HOTKEY id 0x524D to "<chip title> keys" opens the search window)
+  -Action type         -> -Name <text>: WM_CHAR for each character, posted to the first edit box inside -Window (the search box)
+  -Action key          -> -Name Up|Down|Enter|Escape: WM_KEYDOWN posted to that edit box
+                          (only ever to the helper's own search window; nothing is sent to the stand-in or any other window)
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Action,
@@ -124,6 +129,13 @@ if ($Action -eq 'captions') {
     @{ texts = $texts } | ConvertTo-Json -Compress
     exit 0
 }
+if ($Action -eq 'post') {
+    $top = [DrvNative]::FindWindow([NullString]::Value, $Window)
+    if ($top -eq [IntPtr]::Zero) { '{"error": "window not found"}'; exit 2 }
+    $n = @($Name.Split(',') | ForEach-Object { [int]$_ })
+    $ok = [DrvNative]::PostMessage($top, [uint32]$n[0], [IntPtr]$n[1], [IntPtr]::Zero)
+    ('{"posted": ' + $(if ($ok) { 'true' } else { 'false' }) + '}'); exit 0
+}
 if (@('colors', 'paint', 'ink', 'rect', 'shot') -contains $Action) {
     [void][DrvNative]::SetProcessDPIAware()      # the helper is DPI aware too: same pixels
     Add-Type -AssemblyName System.Drawing, System.Windows.Forms
@@ -160,6 +172,21 @@ if (@('drag', 'dragform', 'dragstart', 'dragend', 'doubleclick') -contains $Acti
         Send-Mouse 0x0203 1 $at $at; Send-Mouse 0x0202 0 $at $at      # 0x0203 WM_LBUTTONDBLCLK
     }
     ('{"posted": true, "hwnd": ' + [long]$hwnd + '}'); exit 0
+}
+if ($Action -eq 'type' -or $Action -eq 'key') {
+    $edit = [IntPtr]::Zero
+    foreach ($e in $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) {
+        if ($e.Current.ClassName -like '*EDIT*') { $edit = [IntPtr]$e.Current.NativeWindowHandle; break }
+    }
+    if ($edit -eq [IntPtr]::Zero) { '{"error": "no edit box"}'; exit 3 }
+    if ($Action -eq 'type') {
+        foreach ($ch in $Name.ToCharArray()) { [void][DrvNative]::PostMessage($edit, 0x0102, [IntPtr][int]$ch, [IntPtr]1) }   # WM_CHAR
+    } else {
+        $vk = @{ Up = 0x26; Down = 0x28; Enter = 0x0D; Escape = 0x1B }[$Name]
+        if (-not $vk) { '{"error": "unknown key"}'; exit 3 }
+        [void][DrvNative]::PostMessage($edit, 0x0100, [IntPtr][int]$vk, [IntPtr]1)                                            # WM_KEYDOWN
+    }
+    '{"posted": true}'; exit 0
 }
 switch ($Action) {
     'exists' { '{"exists": true}' }

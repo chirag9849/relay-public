@@ -34,7 +34,7 @@
   var stuck = q.get('stuck') === '1';
   var missing = q.get('missing'), moreOnly = q.get('moreOnly');
   var picker = null, menu = null, sub = null;
-  window.pageStats = { sends: 0, enterSeen: 0, enterPrevented: 0, keydowns: 0, extraUsage: 0 };
+  window.pageStats = { sends: 0, enterSeen: 0, enterPrevented: 0, keydowns: 0, extraUsage: 0, docKeys: 0, docEnter: 0 };
 
   function label() { return 'Model: ' + VERSIONS[model] + ' ' + effort; }
   function setLabel() { if (picker) { picker.setAttribute('aria-label', label()); picker.textContent = label(); } }
@@ -108,7 +108,12 @@
     if (e.key === 'Enter') { window.pageStats.enterSeen++; setTimeout(function () { if (e.defaultPrevented) window.pageStats.enterPrevented++; }, 0); }
   });
   document.getElementById('send').addEventListener('click', function () { window.pageStats.sends++; });
-  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeAll(); });
+  // The page's own document key handler (claude.ai has some): keys typed in Relay's search panel must never reach it.
+  document.addEventListener('keydown', function (e) {
+    window.pageStats.docKeys++;
+    if (e.key === 'Enter') window.pageStats.docEnter++;
+    if (e.key === 'Escape') closeAll();
+  });
   // A fake reply, the way the page does it: the user message appears, a stop button shows while the answer streams
   // in pieces, then the stop button goes and the message action buttons (Copy, Retry) appear under the reply.
   // It never touches the composer or the send button; the model shown in the picker is whatever it is at the start.

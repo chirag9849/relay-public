@@ -19,7 +19,11 @@ function Test-PublicEdition([string]$RelayDir) {
 
 # ---- tests only: what would have been opened or copied
 function Write-Action([string]$line) {
-    if ($FakeBin -and $env:RELAY_TEST_ACTIONS) { Add-Content -LiteralPath $env:RELAY_TEST_ACTIONS -Value $line -Encoding ASCII }
+    if (-not ($FakeBin -and $env:RELAY_TEST_ACTIONS)) { return }
+    for ($i = 1; ; $i++) {      # the test reads this file while it is written: try again for up to about 2.5 s
+        try { Add-Content -LiteralPath $env:RELAY_TEST_ACTIONS -Value $line -Encoding ASCII -ErrorAction Stop; return }
+        catch { if ($i -ge 50) { throw }; Start-Sleep -Milliseconds 50 }
+    }
 }
 function Open-Thing([string]$What, [string]$Args2 = '') {
     # Opens a folder, a page or a program. In a test it only writes down what it would have opened.
@@ -339,6 +343,155 @@ function Invoke-KeyStep([bool]$Skip) {
     return (Invoke-KeyEntry)
 }
 
+# ---- free AI models for side work (the offload): a choice at install time, for everyone (4 Dec 2026)
+# A provider key goes only into the user environment variable its provider reads, through the one function Set-UserVar:
+# never a file, never a log, never shown. Relay itself never calls a paid model. An update never asks and never changes the choice.
+$FreeTitle = 'Use free AI models for side work (optional)'
+$FreeWords = @(
+    'What it does: Claude hands small side tasks, such as summaries, rewording and boilerplate, to free AI models and checks the result. This saves your Claude usage.',
+    'What is sent: the side task, and text files from this PC that Claude passes along for it (inside your working folder only). Passwords, keys, codes, card, bank and ID numbers and health details are never sent, in a file or anywhere else.',
+    'What you need: one free key. Get it at console.groq.com (Groq: free, no card). A Gemini key and an OpenRouter key can be added too, and each can be skipped.',
+    'You can switch it off any time in the Relay window.'
+)
+$FreeProviders = @(
+    @{ Id = 'groq';       Var = 'GROQ_API_KEY';       Label = 'Groq';          Base = 'https://api.groq.com/openai/v1';                        Path = '/models';   Where = 'console.groq.com, free, no card' },
+    @{ Id = 'gemini';     Var = 'GEMINI_API_KEY';     Label = 'Google Gemini'; Base = 'https://generativelanguage.googleapis.com/v1beta/openai'; Path = '/models';   Where = 'aistudio.google.com/apikey, free' },
+    @{ Id = 'openrouter'; Var = 'OPENROUTER_API_KEY'; Label = 'OpenRouter';    Base = 'https://openrouter.ai/api/v1';                           Path = '/auth/key'; Where = 'openrouter.ai/keys, free models only' }
+)
+
+function Get-CopyKind([string]$RelayDir) {
+    # 'friend' = a copy with activation_policy.json (or the public edition, which is nobody's own copy); 'owner' = no policy file.
+    if (Test-Path -LiteralPath (Join-Path $RelayDir 'activation_policy.json')) { return 'friend' }
+    if (Test-PublicEdition $RelayDir) { return 'friend' }
+    return 'owner'
+}
+
+function Test-FreeKey([string]$ProviderId, [string]$Secret) {
+    # ONE tiny free call (the provider's own list or key check: no tokens used). Returns @{ Kind; Code }:
+    #   ok | refused (wrong key) | busy (429 or 5xx) | offline | unknown
+    $p = @($FreeProviders | Where-Object { $_.Id -eq $ProviderId })[0]
+    if (-not $p) { return @{ Kind = 'unknown'; Code = 0 } }
+    $base = $p.Base
+    if ($FakeBin -and $env:RELAY_TEST_FREE_URL) { $base = $env:RELAY_TEST_FREE_URL.TrimEnd('/') + '/' + $p.Id }
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $r = Invoke-WebRequest -UseBasicParsing -Method Get -Uri ($base.TrimEnd('/') + $p.Path) `
+            -Headers @{ Authorization = ('Bearer ' + $Secret) } -UserAgent 'Relay-Setup/1' -TimeoutSec 20
+        return @{ Kind = 'ok'; Code = [int]$r.StatusCode }
+    } catch {
+        $code = 0
+        try { $resp = $_.Exception.Response; if ($resp) { $code = [int]$resp.StatusCode } } catch { }
+        if ($code -in 400, 401, 403) { return @{ Kind = 'refused'; Code = $code } }
+        if ($code -eq 429 -or $code -ge 500) { return @{ Kind = 'busy'; Code = $code } }
+        if ($code -eq 0) { return @{ Kind = 'offline'; Code = 0 } }
+        return @{ Kind = 'unknown'; Code = $code }
+    }
+}
+
+function Save-FreeKey([string]$ProviderId, [string]$Secret) {
+    # Only the variables the three providers read; any other name is refused here.
+    $p = @($FreeProviders | Where-Object { $_.Id -eq $ProviderId })[0]
+    if (-not $p) { return $false }
+    Set-UserVar $p.Var $Secret
+    Set-Item -LiteralPath ('Env:' + $p.Var) -Value $Secret
+    return $true
+}
+
+function Get-FreeKeyCount {
+    $n = 0
+    foreach ($p in $FreeProviders) { if (Get-SavedVar $p.Var) { $n++ } }
+    return $n
+}
+
+function Get-FreeModelsOn {
+    # data\offload.json is what "relay offload on" and "relay offload off" write; without it config.json decides.
+    try {
+        $j = Get-Content -Raw -LiteralPath (Join-Path (Join-Path $Target 'data') 'offload.json') | ConvertFrom-Json
+        if ($j.enabled -is [bool]) { return [bool]$j.enabled }
+    } catch { }
+    try { return ((Get-Content -Raw -LiteralPath (Join-Path $Target 'config.json') | ConvertFrom-Json).offload.enabled -eq $true) } catch { return $false }
+}
+
+function Read-YesNo([string]$Prompt, [bool]$Default) {
+    # $true or $false; $null when nobody can answer. Enter takes the default. Anything else is asked again, three times, then it is no.
+    for ($i = 0; $i -lt 3; $i++) {
+        $a = Read-Answer $Prompt
+        if ($null -eq $a) { return $null }
+        if ($a -match '^\s*$') { return $Default }
+        if ($a -match '^\s*(y|yes)\s*$') { return $true }
+        if ($a -match '^\s*(n|no)\s*$') { return $false }
+        Say 'Please type y or n, or press Enter for the default.'
+    }
+    return $false
+}
+
+function Invoke-FreeKeyEntry($Prov, [string]$Seed = '') {
+    # One provider's key. 'ok' (tested and saved), 'kept' (a saved key was kept), 'skipped', or 'bad' (not accepted, or could
+    # not be tested: nothing is saved). $Seed is a key from the environment (an unattended run).
+    $Secret = $Seed
+    $saved = [bool](Get-SavedVar $Prov.Var)
+    while ($true) {
+        if (-not $Secret) {
+            if ($saved) { $ask = '  A ' + $Prov.Label + ' key is already saved. Paste a new one (nothing shows) or press Enter to keep it: ' }
+            else { $ask = '  ' + $Prov.Label + ' key (' + $Prov.Where + '). Paste it (nothing shows) or press Enter to skip: ' }
+            $Secret = Read-Secret $ask
+            if (-not $Secret) { return $(if ($saved) { 'kept' } else { 'skipped' }) }
+        }
+        Say ('Testing the ' + $Prov.Label + ' key with one tiny free call...')
+        $r = Test-FreeKey $Prov.Id $Secret
+        if ($r.Kind -eq 'ok') {
+            [void](Save-FreeKey $Prov.Id $Secret)
+            $Secret = $null
+            Say ('The ' + $Prov.Label + ' key works. Saved for Relay as the user environment variable ' + $Prov.Var + ' (not written to any file).')
+            return 'ok'
+        }
+        if ($r.Kind -eq 'refused') {
+            Warn ($Prov.Label + ' does not accept this key: it is wrong, cut short or deleted. Nothing was saved.')
+            $a = Read-Answer '  Press Enter to paste it again, or type S to skip: '
+            if ($null -eq $a -or $a -match '^\s*s') { return 'bad' }
+            $Secret = ''
+            continue
+        }
+        if ($r.Kind -eq 'busy') { Warn ($Prov.Label + ' is busy right now (code ' + $r.Code + ').') }
+        elseif ($r.Kind -eq 'offline') { Warn ('Could not reach ' + $Prov.Label + '. Check this PC''s internet connection.') }
+        else { Warn ($Prov.Label + ' gave an answer I do not understand (code ' + $r.Code + ').') }
+        Warn 'The key was NOT saved, because it could not be tested. You can add it later in the Relay window ("Add or change a key").'
+        return 'bad'
+    }
+}
+
+function Invoke-FreeModelsKeys {
+    # Asks for the three keys (an unattended run takes them from the environment only). Returns how many are good (new or kept).
+    $good = 0
+    foreach ($p in $FreeProviders) {
+        $seed = ''
+        if (-not (Test-CanAsk)) { $seed = [string](Get-SavedVar $p.Var) }
+        elseif ($p.Id -eq 'gemini') { Say 'Google may use text sent through its free tier to improve its products.' }
+        $res = Invoke-FreeKeyEntry $p $seed
+        if ($res -in 'ok', 'kept') { $good++ }
+    }
+    return $good
+}
+
+function Invoke-FreeModelsChoice([string]$Switch, [bool]$IsOwner) {
+    # The question and the keys. $Switch is '', 'yes' or 'no' (-FreeModels). Returns @{ Choice = 'yes' | 'no'; Keys = n }.
+    # Nothing is written and nothing is asked for no.
+    if ($Switch -ne 'no') {
+        foreach ($l in $FreeWords) { Say $l }
+        if ($IsOwner) { Say 'On your own copy, plain money amounts (a price, a total) may also be sent. Card, bank and account numbers never are.' }
+    }
+    $choice = 'no'
+    if ($Switch -eq 'yes') { $choice = 'yes' }
+    elseif ($Switch -ne 'no') {
+        $prompt = $(if ($IsOwner) { '  Use free AI models for side work? (Y/n) ' } else { '  Use free AI models for side work? (y/N) ' })
+        $a = Read-YesNo $prompt $IsOwner
+        if ($null -eq $a) { Say 'This window cannot ask questions, so free models stay off. You can switch them on any time in the Relay window.' }
+        elseif ($a) { $choice = 'yes' }
+    }
+    if ($choice -ne 'yes') { return @{ Choice = 'no'; Keys = 0 } }
+    return @{ Choice = 'yes'; Keys = (Invoke-FreeModelsKeys) }
+}
+
 # ---- what is saved about this setup (no secrets): the by-hand steps and the key test
 function Read-State {
     $s = @{ key = ''; extension = ''; profile = '' }
@@ -488,6 +641,49 @@ function Invoke-ProfileStep($State) {
     else { $State.profile = 'later'; Say ('Left for later. The text is saved in ' + $chatText) }
 }
 
+# ---- the sign-in tasks (Windows runs Startup shortcuts last, minutes after sign-in; a task starts at once)
+# One code path makes every one of them: the server's, the desk helper's and the game watcher's. The Startup shortcuts stay
+# as the fallback; a second copy never runs (the server's port, the desk helper's and the watcher's mutex).
+function Register-RelayStartTask([string]$Name, [string]$Vbs, [string]$Description = 'Starts the Relay server (hidden) when you sign in to Windows.') {
+    # A per-user task needs no administrator rights. -Force replaces the one an earlier install made.
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $a = New-ScheduledTaskAction -Execute (Join-Path $env:WINDIR 'System32\wscript.exe') -Argument ('"' + $Vbs + '"') -WorkingDirectory (Split-Path $Vbs -Parent)
+    $t = New-ScheduledTaskTrigger -AtLogOn -User $me
+    $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
+    $p = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Limited
+    Register-ScheduledTask -TaskName $Name -Description $Description -Action $a -Trigger $t -Settings $s -Principal $p -Force | Out-Null
+}
+
+function Get-RelayTaskSpecs {
+    # The sign-in tasks this run is about. A task whose name is empty (a throwaway run) is left out. The game watcher is
+    # not in the pack: it has a task only where its Start-GameWatch.vbs is in the install folder.
+    $specs = @()
+    if ($TaskName) {
+        $specs += [pscustomobject]@{ Id = 'task_server'; Name = $TaskName; Vbs = (Join-Path $Target 'Start-RelayServer.vbs')
+            Label = 'Relay server starts at sign-in'; Description = 'Starts the Relay server (hidden) when you sign in to Windows.' }
+    }
+    if ($DeskTaskName) {
+        $specs += [pscustomobject]@{ Id = 'task_desk'; Name = $DeskTaskName; Vbs = (Join-Path $Target 'Start-DeskHelper.vbs')
+            Label = 'Desk helper starts at sign-in'; Description = 'Starts the Relay desk helper (hidden, click only) when you sign in to Windows.' }
+    }
+    if ($WatchTaskName -and (Test-Path -LiteralPath (Join-Path $Target 'Start-GameWatch.vbs'))) {
+        $specs += [pscustomobject]@{ Id = 'task_watch'; Name = $WatchTaskName; Vbs = (Join-Path $Target 'Start-GameWatch.vbs')
+            Label = 'Game watcher starts at sign-in'; Description = 'Starts the Relay game watcher (hidden) when you sign in to Windows.' }
+    }
+    return $specs     # callers wrap it in @()
+}
+
+function Get-RelayTaskState([string]$Name, [string]$Vbs) {
+    # 'ok' (there, starts this Relay's file, not switched off), 'off' (there but disabled), 'other' (the name is used for
+    # something else), 'missing', or 'unavailable' (this Windows has no Task Scheduler commands).
+    if (-not (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue)) { return 'unavailable' }
+    try { $t = Get-ScheduledTask -TaskName $Name -ErrorAction Stop } catch { return 'missing' }
+    $ours = @($t.Actions | Where-Object { $_.Arguments -and $_.Arguments.IndexOf($Vbs, [StringComparison]::OrdinalIgnoreCase) -ge 0 })
+    if (-not $ours.Count) { return 'other' }
+    if ([string]$t.State -eq 'Disabled') { return 'off' }
+    return 'ok'
+}
+
 # ---- the list of what is working
 function New-Check([string]$Id, [string]$Label, [string]$Status, [string]$Note, [string]$Fix = '', [bool]$Blocking = $false) {
     return [pscustomobject]@{ Id = $Id; Label = $Label; Status = $Status; Note = $Note; Fix = $Fix; Blocking = $Blocking }
@@ -544,6 +740,9 @@ function Get-RelayChecks($State, [string]$KeyResult = '', [bool]$KeyRequired = $
         'nocredit' { $list += New-Check 'key' $keyLabel 'NOT YET' 'the key is fine but the account has no credit.' 'Add credit at https://console.anthropic.com/settings/billing, then open Check Relay.' $KeyRequired }
         default    { $list += New-Check 'key' $keyLabel 'NOT YET' 'no key is saved. Relay needs one.' ('Create one at https://console.anthropic.com/settings/keys, then ' + $checkMenu + ' and paste it.') $KeyRequired }
     }
+    # Free models (the offload): information only, never a failure
+    if (Get-FreeModelsOn) { $fmKeys = Get-FreeKeyCount; $list += New-Check 'freemodels' 'Free models' 'OK' ('on, ' + $fmKeys + $(if ($fmKeys -eq 1) { ' key' } else { ' keys' })) }
+    else { $list += New-Check 'freemodels' 'Free models' 'OK' 'off (optional)' }
     # Activation
     $act = 'unknown'
     if (Test-PublicEdition $Target) { $act = 'public' }
@@ -559,7 +758,7 @@ function Get-RelayChecks($State, [string]$KeyResult = '', [bool]$KeyRequired = $
         { $_ -in 'ok', 'off' } { $list += New-Check 'activation' 'Activation of this PC' 'OK' 'activated.' }
         'cancelled' { $list += New-Check 'activation' 'Activation of this PC' 'NOT YET' 'your access was switched off.' 'Ask the person who invited you for a new PIN, then open Check Relay and type it.' $true }
         'lapsed'    { $list += New-Check 'activation' 'Activation of this PC' 'NOT YET' 'Relay could not confirm your access for 3 days.' 'Connect to the internet; Relay checks again by itself. Then open Check Relay.' $true }
-        'not_activated' { $list += New-Check 'activation' 'Activation of this PC' 'NOT YET' 'not activated.' ('Open Check Relay and type your 6-digit PIN, or double-click Activate-Relay.cmd in ' + $Target + '.') $true }
+        'not_activated' { $list += New-Check 'activation' 'Activation of this PC' 'NOT YET' 'not activated.' ('Open Check Relay and type your PIN, or double-click Activate-Relay.cmd in ' + $Target + '.') $true }
         default     { $list += New-Check 'activation' 'Activation of this PC' 'NOT TESTED' 'could not check it.' 'Open Check Relay once Python works.' }
     }
     # Server
@@ -567,11 +766,33 @@ function Get-RelayChecks($State, [string]$KeyResult = '', [bool]$KeyRequired = $
     if (-not $ServerExpected) { $list += New-Check 'server' 'Relay server' 'NOT YET' 'not started in this run (-NoStart). It starts when you sign in to Windows.' }
     elseif (Test-ServerUp $port 0) { $list += New-Check 'server' 'Relay server' 'OK' ('answers on port ' + $port + '.') }
     else { $list += New-Check 'server' 'Relay server' 'NOT YET' ('does not answer on port ' + $port + '.') ('Open Check Relay and say Y to start it, or sign out of Windows and in again, or double-click Start-RelayServer.vbs in ' + $Target + '.') $true }
+    # Sign-in tasks (never blocking: the Startup shortcuts start Relay too, only later)
+    foreach ($spec in @(Get-RelayTaskSpecs)) {
+        $ts = Get-RelayTaskState $spec.Name $spec.Vbs
+        $fixTask = 'Open "Check Relay" in the Start menu and say Y to add it, or run the setup again. Until then the Startup folder starts it, a minute or two after you sign in.'
+        switch ($ts) {
+            'ok'          { $list += New-Check $spec.Id $spec.Label 'OK' ('the task "' + $spec.Name + '" starts it when you sign in.') }
+            'missing'     { $list += New-Check $spec.Id $spec.Label 'NOT YET' ('the task "' + $spec.Name + '" is not there.') $fixTask }
+            'off'         { $list += New-Check $spec.Id $spec.Label 'NOT YET' ('the task "' + $spec.Name + '" is switched off.') $fixTask }
+            'other'       { $list += New-Check $spec.Id $spec.Label 'NOT YET' ('a task named "' + $spec.Name + '" exists but starts something else.') 'Run the setup again; it replaces that task. Until then the Startup folder starts it.' }
+            default       { $list += New-Check $spec.Id $spec.Label 'NOT TESTED' 'this Windows has no Task Scheduler commands. The Startup folder starts it.' }
+        }
+    }
     # Hooks
     $hooksOk = $false
     try { $hooksOk = ((Get-Content -Raw -LiteralPath (Join-Path $ClaudeDir 'settings.json')) -match 'route_hook\.py') } catch { }
     if ($hooksOk) { $list += New-Check 'hooks' 'Claude Code hooks' 'OK' 'Relay is in your Claude Code settings.' }
     else { $list += New-Check 'hooks' 'Claude Code hooks' 'NOT YET' 'Relay is not in your Claude Code settings.' 'Run the setup again; read what it says in step "Adding Relay to your Claude Code settings".' $true }
+    # Terminal status line (4 Dec 2026): information only, never blocking. Yours is never replaced.
+    $sl = ''
+    if ($Py -and $hooksOk) { try { $sl = ((& $Py.Exe -I (Join-Path $Here 'relay_setup.py') statusline-check --settings (Join-Path $ClaudeDir 'settings.json') --relay $Target) -join '') -replace '^STATUSLINE: ', '' } catch { } }
+    switch ($sl) {
+        'relay'         { $list += New-Check 'terminal' 'Relay in the terminal' 'OK' 'the status line shows Relay''s pick.' }
+        'relay-wrapped' { $list += New-Check 'terminal' 'Relay in the terminal' 'OK' 'your status line first, Relay''s pick under it.' }
+        'other'         { $list += New-Check 'terminal' 'Relay in the terminal' 'OK' 'your own status line is kept; each message still shows Relay''s line.' }
+        'none'          { $list += New-Check 'terminal' 'Relay in the terminal' 'OK' 'status line off; each message still shows Relay''s line.' }
+        default         { }
+    }
     # Claude Code version (autoCompactWindow needs 2.1.288 or later). Not run in test runs: it would call the real claude.
     if ($MayInstall -and -not $FakeBin) {
         $ccFile = Join-Path $Target 'claude_code_update.py'

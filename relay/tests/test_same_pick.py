@@ -26,7 +26,22 @@ LONG = ("Compare three ways to organise a community library catalogue. Cover how
         "them, how loans are recorded, and what it costs to run each year, then say which one you would choose and why.")
 
 
+def _fable_off(cfg: dict) -> dict:
+    """The live config with the Fable step (rule 221) off: these tests are about the router's own pick, and the owner's
+    config.json may switch router_v5.fable_pick / fable_top on, which would move an Opus pick to Fable."""
+    cfg = dict(cfg or {})
+    cfg["router_v5"] = {**(cfg.get("router_v5") or {}), "fable_pick": False, "fable_top": False}
+    return cfg
+
+
 class Same(V3Case):
+    def setUp(self):
+        super().setUp()
+        live = type(self.httpd)._v3_config
+        patcher = mock.patch.object(type(self.httpd), "_v3_config", lambda srv: _fable_off(live(srv)))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def _plan(self, req):
         self.plans.append(req)
         with mock.patch.object(sr, "classify", lambda *a, **k: self.classified(a[0])), \

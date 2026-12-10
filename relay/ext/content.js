@@ -4,8 +4,9 @@
  * While he types, a small chip above the message box shows Relay's pick. For a brand-new chat with at least 85%
  * confidence it switches the page's own model picker when he pauses (with Undo); otherwise one click on the chip.
  *
- * Hard rules: it never presses send, never listens to or blocks Enter (no key listeners at all, no preventDefault),
- * and writes into the box only the handover text, only after he clicks. No API key, no model call here: picks come
+ * Hard rules: it never presses send, never listens to or blocks Enter in the message box (one key listener only, for
+ * Alt+M and the keys typed in its own Relay Memory panel; no preventDefault anywhere else), and writes into the box
+ * only the handover text, only after he clicks. No API key, no model call here: picks come
  * from the local Relay server through the service worker, or from engine.js (rules) when it is unreachable.
  */
 (function () {
@@ -184,6 +185,18 @@
     seq: 0
   };
 
+  // Relay Memory search panel (J22). Its words and results live here only: never in storage, never in a draft, and
+  // never sent anywhere but the one /memory/search request through the service worker.
+  var mem = {
+    installed: null,     // what /memory/status last said (null: not asked yet or no answer)
+    chats: 0, page: '',
+    askedAt: 0, asking: null,
+    panel: null, box: null, list: null, foot: null,
+    words: '', rows: [], sel: -1, clear: true,
+    view: 'idle',        // idle | searching | rows | none | down | missing | noserver
+    seq: 0, timer: null
+  };
+
   // ------------------------------------------------------------------ small helpers
 
   function qs(sel, root) { return (root || document).querySelector(sel); }
@@ -275,7 +288,11 @@
 
   // ------------------------------------------------------------------ page access
 
-  function composerEl() { return qs(SEL.composer); }
+  // The Relay Memory panel's search box is never the message box, whatever the selector (J22): its words are never a draft.
+  function composerEl() {
+    var c = qs(SEL.composer);
+    return c && mem.panel && mem.panel.contains(c) ? null : c;
+  }
   function pickerEl() { return qs(SEL.picker); }
 
   function readDraft() {
@@ -638,6 +655,10 @@
     var req = { text: text, first: ctx.first, current: ctx.current, chat_tokens: ctx.chatTokens, attachments: ctx.attachments, surface: 'extension' };
     if (ctx.effort) req.effort = ctx.effort;
     if (fast) req.fast = true;
+    // Which chat this is (a hash of its id, as /chat_turn sends it), so the server can tell this chat's last reply
+    // from another chat's (the Fable suggestion, rule 221). Not on a new chat, never for a temporary one.
+    var cid = !ctx.first && !isTemporary() ? L.chatIdFromPath(path()) : null;
+    if (cid) { try { req.chat = await sha256(cid); } catch (e) { /* no hash: the server gets no chat, as before */ } }
     var att = ctx.att;
     if (att) {
       if (att.pasted_chars > 0) req.pasted_chars = att.pasted_chars;
@@ -925,6 +946,7 @@
     chip.setAttribute('data-relay-gen', GEN);
     chip.setAttribute('role', 'status');
     document.body.appendChild(chip);
+    memCheck(false);                   // is Relay Memory there? (the Search chats button)
     return chip;
   }
 
@@ -1240,16 +1262,48 @@
     return s;
   }
 
+  // The Relay mark (the icon he picked, 4 Dec 2026: two bars of blue squares, the lower one stepped right), drawn
+  // as shapes so the page's policy has nothing to load. No text and no title in it: it is decoration next to "Relay".
+  var MARK = [[0, 0, '#1b62ea'], [1, 0, '#164fc0'], [2, 0, '#164fc0'], [3, 0, '#113b95'],
+              [2, 3, '#3a7efe'], [3, 3, '#7fabfd'], [4, 3, '#d9e5fa'], [5, 3, '#d9e5fa']];
+  function logo() {
+    var NS = 'http://www.w3.org/2000/svg';
+    var svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('class', 'relay-logo');
+    svg.setAttribute('viewBox', '12 12 40 40');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('focusable', 'false');
+    for (var i = 0; i < MARK.length; i++) {
+      for (var row = 0; row < 2; row++) {
+        var r = document.createElementNS(NS, 'rect');
+        r.setAttribute('x', String(12.875 + 6.5 * MARK[i][0]));
+        r.setAttribute('y', String(16.125 + 6.5 * (MARK[i][1] + row)));
+        r.setAttribute('width', '5.75');
+        r.setAttribute('height', '5.75');
+        r.setAttribute('fill', MARK[i][2]);
+        svg.appendChild(r);
+      }
+    }
+    return svg;
+  }
+
   // The top line: drag handle, the loading words while an answer is on its way, and the close button.
   function barRow(loading) {
     var bar = el('div', null, 'relay-bar');
     bar.title = 'Drag to move. Double-click to put it back above the message box.';
+    bar.appendChild(logo());
     bar.appendChild(el('span', 'Relay', 'relay-name'));
     if (loading) {
       var wait = el('span', null, 'relay-spin');
       wait.appendChild(spinner());
       wait.appendChild(el('span', state.provisional ? 'Still checking, this may change' : 'Choosing a model...'));
       bar.appendChild(wait);
+    }
+    if (mem.installed === true) {
+      var ms = btn('Search chats', openMemory);
+      ms.className = 'relay-memb';
+      ms.title = 'Search your past chats with Relay Memory (Alt+M)';
+      bar.appendChild(ms);
     }
     var x = btn('×', closeChip);
     x.className = 'relay-x';
@@ -1312,6 +1366,7 @@
       if (plan.grid.length) {
         // Owner, 28 Nov 2026: the whole table of models and efforts, every time, with the best pick also said in words.
         root.appendChild(el('div', L.bestLine(plan), 'relay-row relay-best'));
+        if (plan.fableWhy) root.appendChild(el('div', plan.fableWhy, 'relay-row relay-best relay-should'));
         var should = L.switchLine(plan, state.pick.current);
         if (should) root.appendChild(el('div', should, 'relay-row relay-best relay-should'));
         var table = gridRow(plan);
@@ -1340,6 +1395,256 @@
     root.setAttribute('data-show', any ? '1' : '0');
     root.scrollTop = scrolled;
     place();
+  }
+
+  // ---- Relay Memory search panel (J22): search his past chats from claude.ai. One overlay in the middle of the page,
+  // like a command palette. Every piece of result text goes in with textContent or text nodes; the matched words are
+  // bold through L.markParts. It sends no chat text, so it works the same in a temporary chat.
+
+  var MEM_GAP_MS = 60000;          // /memory/status at most once a minute (first draw and window focus)
+  var MEM_TYPE_MS = T && T.memTypeMs != null ? T.memTypeMs : 180;   // quiet after the last key before a search
+  var MEM_LIMIT = 8;
+  var MEM_PAGE = 'http://127.0.0.1:8740/';
+
+  function memCheck(force) {
+    if (mem.asking) return mem.asking;
+    if (!force && mem.askedAt && Date.now() - mem.askedAt < MEM_GAP_MS) return Promise.resolve();
+    mem.askedAt = Date.now();
+    mem.asking = withTimeout(send('memory_status', {}), 7000).then(function (r) {
+      mem.asking = null;
+      if (dead || !r || !r.ok || !r.data || r.data.ok !== true) return;
+      var was = mem.installed;
+      mem.installed = r.data.installed === true;
+      mem.chats = typeof r.data.chats === 'number' && isFinite(r.data.chats) && r.data.chats >= 0 ? Math.floor(r.data.chats) : 0;
+      mem.page = L.memPageUrl(r.data.page) || MEM_PAGE;
+      if (was !== mem.installed && chip) render();
+      if (mem.panel) memFoot();
+    });
+    return mem.asking;
+  }
+
+  function memOpen() { return !!(mem.panel && mem.panel.isConnected); }
+
+  function openTab(href) {
+    if (T && T.openTab) { T.openTab(href); return; }
+    window.open(href, '_blank', 'noopener,noreferrer');
+  }
+
+  function openMemory() {
+    if (dead) return;
+    if (memOpen()) { mem.box.focus(); return; }
+    var wrap = el('div', null, 'relay-mem-wrap');
+    wrap.id = 'relay-memory';
+    wrap.setAttribute('data-relay-gen', GEN);
+    var panel = el('div', null, 'relay-mem');
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-modal', 'true');
+    panel.setAttribute('aria-label', 'Search your chats');
+    var box = document.createElement('input');
+    box.type = 'text';
+    box.className = 'relay-mem-q';
+    box.placeholder = 'Search your chats';
+    box.setAttribute('aria-label', 'Search your chats');
+    box.setAttribute('autocomplete', 'off');
+    box.setAttribute('spellcheck', 'false');
+    box.setAttribute('aria-controls', 'relay-mem-list');
+    box.addEventListener('input', memTyped);
+    var list = el('div', null, 'relay-mem-list');
+    list.id = 'relay-mem-list';
+    list.setAttribute('role', 'listbox');
+    list.setAttribute('aria-label', 'Chats found');
+    var foot = el('div', null, 'relay-mem-foot');
+    panel.appendChild(box); panel.appendChild(list); panel.appendChild(foot);
+    wrap.appendChild(panel);
+    wrap.addEventListener('click', function (e) { if (e.target === wrap) closeMemory(true); });   // a click outside
+    panel.addEventListener('click', function (e) {   // a click on a line or an empty spot keeps the typing in the box
+      if (!(e.target && e.target.closest && e.target.closest('button')) && mem.box) mem.box.focus();
+    });
+    mem.panel = wrap; mem.box = box; mem.list = list; mem.foot = foot;
+    mem.words = ''; mem.rows = []; mem.sel = -1; mem.clear = true; mem.view = 'idle';
+    document.body.appendChild(wrap);
+    box.focus();
+    memDraw();
+    memFoot();
+    memCheck(false);
+  }
+
+  // Esc, a click outside or opening a row: the panel goes, its words and results with it, and (rule 122) the cursor
+  // goes back into the message box with the same helper the model picker uses.
+  function closeMemory(toBox) {
+    clearTimeout(mem.timer);
+    mem.seq++;                         // an answer still on its way is dropped
+    if (mem.panel) mem.panel.remove();
+    mem.panel = mem.box = mem.list = mem.foot = null;
+    mem.words = ''; mem.rows = []; mem.sel = -1; mem.view = 'idle';
+    if (toBox) backToBox();
+  }
+
+  function memTyped() {
+    if (!memOpen()) return;
+    mem.words = mem.box.value;
+    mem.seq++;                         // an answer for older words is thrown away
+    clearTimeout(mem.timer);
+    if (mem.words.trim().length < 2) {
+      mem.rows = []; mem.sel = -1; mem.view = 'idle';
+      memDraw();
+      return;
+    }
+    var seq = mem.seq;
+    mem.timer = setTimeout(function () { memSearch(seq); }, MEM_TYPE_MS);
+  }
+
+  async function memSearch(seq) {
+    if (!memOpen() || seq !== mem.seq) return;
+    var words = mem.words.trim();
+    if (words.length < 2) return;
+    mem.view = 'searching';
+    memDraw();
+    var r = await send('memory_search', { q: words, limit: MEM_LIMIT });
+    if (dead || !memOpen() || seq !== mem.seq) return;   // closed, or he typed more meanwhile
+    var d = r && r.ok && r.data && typeof r.data === 'object' ? r.data : null;
+    if (!d) { mem.rows = []; mem.view = 'noserver'; }
+    else if (d.ok !== true) {
+      mem.rows = [];
+      mem.view = d.why === 'not_installed' ? 'missing' : 'down';
+    } else {
+      mem.rows = L.memoryRows(d);
+      mem.clear = d.clear_match !== false;
+      mem.view = mem.rows.length ? 'rows' : 'none';
+    }
+    mem.sel = mem.rows.length ? 0 : -1;
+    memDraw();
+    memCheck(false);                   // the count under the list, at most once a minute
+  }
+
+  function memLine(text, cls) { return el('div', text, 'relay-mem-line' + (cls ? ' ' + cls : '')); }
+
+  function memDraw() {
+    var list = mem.list;
+    if (!list) return;
+    while (list.firstChild) list.removeChild(list.firstChild);
+    mem.box.removeAttribute('aria-activedescendant');
+    var v = mem.view;
+    if (v === 'idle') list.appendChild(memLine('Type to search your chats'));
+    else if (v === 'searching') list.appendChild(memLine('Searching...'));
+    else if (v === 'none') list.appendChild(memLine('Nothing found'));
+    else if (v === 'missing') list.appendChild(memLine('Relay Memory is not installed'));
+    else if (v === 'noserver') list.appendChild(memLine('The Relay server did not answer'));
+    else if (v === 'down') {
+      var line = memLine('Relay Memory is not running', 'relay-mem-down');
+      var start = btn('Start it', function () {   // asks again; the server starts the page
+        mem.seq++; clearTimeout(mem.timer);
+        memSearch(mem.seq);
+        if (mem.box) mem.box.focus();
+      });
+      start.className = 'relay-mem-start';
+      line.appendChild(start);
+      list.appendChild(line);
+    }
+    if (v === 'rows' || (v === 'searching' && mem.rows.length)) {
+      if (!mem.clear) list.appendChild(memLine('No clear match. Closest chats:'));
+      mem.rows.forEach(function (row, i) { list.appendChild(memRow(row, i)); });
+      memMark();
+    }
+  }
+
+  function memRow(row, i) {
+    var item = el('div', null, 'relay-mem-row');
+    item.id = 'relay-mem-opt-' + i;
+    item.setAttribute('role', 'option');
+    item.appendChild(el('div', row.title, 'relay-mem-title'));
+    var meta = [row.label, row.date].filter(function (s) { return !!s; }).join(' · ');
+    if (meta) item.appendChild(el('div', meta, 'relay-mem-meta'));
+    if (row.snippet) {
+      var sn = el('div', null, 'relay-mem-snip');
+      L.markParts(row.snippet, row.marks).forEach(function (p) {
+        sn.appendChild(p.bold ? el('b', p.text) : document.createTextNode(p.text));
+      });
+      item.appendChild(sn);
+    }
+    if (!row.url && row.resume_cmd) {
+      var cp = btn('Copy resume command', function () {
+        copyText(row.resume_cmd).then(function (ok) { cp.textContent = ok ? 'Copied' : 'Could not copy'; });
+      });
+      cp.className = 'relay-mem-copy';
+      item.appendChild(cp);
+    }
+    item.addEventListener('click', function (e) { memGo(i, !!(e.ctrlKey || e.metaKey)); });
+    return item;
+  }
+
+  function memMark() {
+    if (!mem.list) return;
+    var items = mem.list.querySelectorAll('.relay-mem-row');
+    for (var i = 0; i < items.length; i++) {
+      var on = i === mem.sel;
+      items[i].classList.toggle('relay-mem-sel', on);
+      items[i].setAttribute('aria-selected', on ? 'true' : 'false');
+      if (on) {
+        mem.box.setAttribute('aria-activedescendant', items[i].id);
+        try { items[i].scrollIntoView({ block: 'nearest' }); } catch (e) { /* old browser */ }
+      }
+    }
+  }
+
+  function memMove(step) {
+    var n = mem.rows.length;
+    if (!n) return;
+    mem.sel = ((mem.sel < 0 ? (step > 0 ? -1 : 0) : mem.sel) + step + n) % n;
+    memMark();
+  }
+
+  // A claude.ai chat opens in this tab (a new one with Ctrl); a Claude Code session on Relay Memory's page, in a new tab.
+  function memGo(i, ctrl) {
+    var o = L.memoryOpen(mem.rows[i], ctrl);
+    if (!o) return;
+    if (o.newTab) { openTab(o.href); closeMemory(true); return; }
+    closeMemory(false);
+    go(o.href);
+  }
+
+  function memFoot() {
+    var foot = mem.foot;
+    if (!foot) return;
+    while (foot.firstChild) foot.removeChild(foot.firstChild);
+    var n = mem.chats;
+    var b = btn((n ? n + (n === 1 ? ' chat' : ' chats') + ' · ' : '') + 'Open Relay Memory', function () {
+      openTab(mem.page || MEM_PAGE);
+      closeMemory(true);
+    });
+    b.className = 'relay-mem-open';
+    foot.appendChild(b);
+  }
+
+  // The one key listener (on the window, before the page's own): it returns at once unless the key is exactly Alt+M
+  // or the key was pressed inside the panel. It never reads or changes the message box, and Enter in the message box
+  // is never handled (rule 122). Keys typed in the panel stop here, so the page (its Enter handler too) never sees them.
+  function onMemoryKey(e) {
+    if (dead || !e) return;
+    var t = e.target;
+    if (memOpen() && e.key === 'Escape') {   // wherever the focus is: the panel is modal
+      e.stopPropagation(); e.preventDefault(); closeMemory(true);
+      return;
+    }
+    if (memOpen() && t && t.nodeType === 1 && mem.panel.contains(t)) {
+      e.stopPropagation();
+      if (e.isComposing) return;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); memMove(e.key === 'ArrowDown' ? 1 : -1); }
+      else if (e.key === 'Enter' && t === mem.box) {
+        e.preventDefault();
+        if (mem.sel >= 0) memGo(mem.sel, !!(e.ctrlKey || e.metaKey));
+      }
+      return;
+    }
+    if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.repeat) return;
+    if (e.code !== 'KeyM' && String(e.key || '').toLowerCase() !== 'm') return;
+    if (mem.installed === true) {
+      e.preventDefault();              // on a Mac, Alt+M would otherwise type a letter into the box
+      e.stopPropagation();
+      openMemory();
+      return;
+    }
+    memCheck(false).then(function () { if (mem.installed === true) openMemory(); });
   }
 
   // ---- the dislike line (owner, 29 Nov 2026): its own small one-line element, always centred under the message box
@@ -1920,8 +2225,11 @@
 
   function start() {
     guardPage();
-    // Only passive input and click listeners: no key listeners, nothing that can delay or block typing or Enter.
+    // Passive input and click listeners, and one key listener that lets every key but Alt+M and the keys typed in the
+    // Relay Memory panel through untouched: nothing can delay or block typing or Enter in the message box.
     on(document, 'input', onInput, { capture: true, passive: true });
+    on(window, 'keydown', onMemoryKey, true);
+    on(window, 'focus', function () { memCheck(false); });
     on(document, 'click', noteStop, { capture: true, passive: true });
     on(window, 'resize', place, { passive: true });
     try {

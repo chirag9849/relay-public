@@ -22,6 +22,10 @@ Endpoints:
                    emptied, and this pick ("none" when no pick had appeared) was on the chip. It is linked only to
                    a Code message logged within a few seconds, so a draft he cleared records nothing.
   GET  /api/picker -> {picker, choices}; POST {picker: "7p"|"10p"|"17p"}: which reader picks first messages (picker.py).
+  GET  /memory/status, /memory/search?q=&limit=   Relay Memory (Chat Search) for the extension's search panel; read-only,
+                   also while paused; the words and results are never logged (chatsearch_bridge.py). Only the
+                   extension (its Origin) or a local helper sending "X-Relay-Client: deskhelper" (or "extension"),
+                   never a request marked Sec-Fetch-Site cross-site / same-site without the extension's Origin.
   The three v3 endpoints answer only requests from 127.0.0.1 whose Origin is absent (a local helper) or is
   chrome-extension://<config extension.ext_id> (the Brave extension); any other Origin gets 403. CORS headers
   are sent for that one origin only.
@@ -84,7 +88,19 @@ V3_PATHS = {"/route": "_route", "/handover": "_handover", "/event": "_event",
             "/turn_done": "_turn_done", "/chat_turn": "_chat_turn", "/sent": "_sent", "/api/picker": "_picker_post",
             "/profile_check": "_profile_check_post", "/ext_hello": "_ext_hello_post"}
 V3_GET_PATHS = {"/draft": "_draft_get", "/api/pause": "_pause_get", "/rating_due": "_rating_due",
-                "/api/picker": "_picker_get", "/api/profile_text": "_profile_text_get"}   # v4: same origin rule as the POSTs
+                "/api/picker": "_picker_get", "/api/profile_text": "_profile_text_get",   # v4: same origin rule as the POSTs
+                "/memory/status": "_memory_status", "/memory/search": "_memory_search"}   # J22: Relay Memory from the chip
+MEMORY_MISSING = {"ok": False, "why": "not_installed"}       # no chatsearch_bridge.py here (a friend pack)
+# The search words never reach a log line: everything after "?" up to the request line's " HTTP/" or its closing
+# quote is hidden, apostrophes and quotes inside the words included (the J22 review: it stopped at an apostrophe).
+_MEMORY_QUERY = re.compile(r"(/memory/[A-Za-z_]*)\?.*?(?=\sHTTP/|\"\s|\"$|$)")
+# Who may ask /memory/*: the extension (its Origin) or a local helper that says who it is in this header. A website
+# cannot send a custom header to another site without a preflight, and the preflight is refused for every Origin
+# but the extension's, so a page can no longer start a search or Chat Search's page with a plain GET (an <img>,
+# a link or a no-cors fetch). Browsers also mark such requests Sec-Fetch-Site cross-site / same-site: refused too.
+MEMORY_CLIENT_HEADER = "X-Relay-Client"
+MEMORY_CLIENTS = {"extension", "deskhelper"}
+CROSS_SITE = {"cross-site", "same-site"}
 CHAT_TURN_MAX_BODY = 512 * 1024     # one finished Chat tab turn
 # While paused these POSTs still get their own quiet answer; every other one is refused (rule 202).
 PAUSED_OK = {"/route", "/api/pause", "/api/resume", "/draft", "/sent", "/turn_done", "/chat_turn", "/ext_hello"}
@@ -364,7 +380,8 @@ class RelayHandler(BaseHTTPRequestHandler):
 
     def log_message(self, format, *args):  # noqa: A002 (name fixed by the base class)
         if getattr(self.server, "verbose", False):
-            sys.stderr.write("[relay] %s %s\n" % (self.address_string(), format % args))
+            line = _MEMORY_QUERY.sub(r"\1?(hidden)", format % args)
+            sys.stderr.write("[relay] %s %s\n" % (self.address_string(), line))
 
     def _send_json(self, status: int, obj) -> None:
         data = json.dumps(obj, ensure_ascii=False, default=str).encode("utf-8")
@@ -468,7 +485,7 @@ class RelayHandler(BaseHTTPRequestHandler):
         if origin:
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, " + MEMORY_CLIENT_HEADER)
             self.send_header("Access-Control-Allow-Private-Network", "true")
             self.send_header("Access-Control-Max-Age", "600")
             self.send_header("Vary", "Origin")
@@ -512,13 +529,17 @@ class RelayHandler(BaseHTTPRequestHandler):
         pick_text = (typed + ("\n\n" + pasted[:8000] if pasted.strip() else ""))[:20000]
         req = {"text": pick_text, "typed": typed, "first": first,
                "pasted_chars": _small_int(body.get("pasted_chars")) or len(pasted), "files": files,
-               "current": body.get("current") if body.get("current") in ("haiku", "sonnet", "opus") else None,
+               "current": body.get("current") if body.get("current") in ("haiku", "sonnet", "opus", "fable") else None,
                "chat_tokens": chat_tokens, "attachments": _small_int(body.get("attachments")),
                "log": body.get("log") is True, "session": str(body.get("session") or "")[:80] or None,
                "surface": surface,
                # v6: the effort he has set (the usage index baseline) and "fast" (rules and v5 offline only, no API call)
                "effort": body.get("effort") if body.get("effort") in usage_index.EFFORTS else None,
                "fast": body.get("fast") is True}
+        # Join 5.2: the extension names the chat (a 64-character hash of its id, the same one /chat_turn carries), so
+        # fable_pick can find this chat's own last reply. Anything else is dropped; the desk helper sends none.
+        if isinstance(body.get("chat"), str) and re.fullmatch(r"[0-9a-f]{64}", body["chat"]):
+            req["chat"] = body["chat"]
         sent_before = self.server.sent_seq
         kind = picker.current(self.server.data_dir)      # read once: the cache key, the pick and the note all use this one
         # a pasted block whose whole text is here is read, so it is no file the readers cannot see
@@ -529,14 +550,27 @@ class RelayHandler(BaseHTTPRequestHandler):
         try:
             import judge          # the pick he was shown (a hash of the typed text), so the judge can check it later
             import chat_capture
-            top = next((c["model"] for c in plan.get("grid") or [] if c.get("rec")), plan.get("rec"))
+            cell = next((c for c in plan.get("grid") or [] if c.get("rec")), None)
+            top = cell["model"] if cell else plan.get("rec")
+            top_effort = (cell or {}).get("effort") or ((plan.get("options") or {}).get(top) or {}).get("effort")
+            # A Fable suggestion on the chip (rule 221) is written too, or the sent message finds no shown row and its
+            # pick is recorded as never seen. The row keeps the router's own Opus pick, which Fable was shown in place
+            # of, and says Fable in a field of its own: the three-model figures read the row as with the switch off.
+            fable_effort = None
+            fb = plan.get("fable")
+            if (top == "fable" and isinstance(fb, dict)
+                    and (self.server._v3_config().get("router_v5") or {}).get("fable_pick") is True):
+                fable_effort = top_effort or fb.get("effort")
+                top = "opus"                     # fable_pick.apply only ever moves the pick from an Opus cell
+                top_effort = fb.get("opus_effort") or ((plan.get("options") or {}).get("opus") or {}).get("effort")
             # the note names the picker only when it answered: the 10p or 17p reader, or Haiku for 7p
             h = plan.get("haiku")
             label = (h.get("picker") if h.get("picker") in picker.KINDS else "7p") if isinstance(h, dict) else None
             # the whole text, as the hooks and the judge hash it; not when he sent it while this was worked out
             if not _failed(plan) and self.server.sent_keys.get(judge.prompt_key(body["text"]), 0) <= sent_before:
                 judge.note_shown(self.server.data_dir, body["text"], top, req["surface"], self.server.clock(),
-                                 picker=label, first=req["first"], pasted_chars=req["pasted_chars"])
+                                 picker=label, first=req["first"], pasted_chars=req["pasted_chars"],
+                                 effort=top_effort, fable=fable_effort)
                 chat_capture.note_read(judge.prompt_key(body["text"]), (plan.get("v5") or {}).get("read"))
         except Exception:
             pass
@@ -689,8 +723,13 @@ class RelayHandler(BaseHTTPRequestHandler):
         if pause_mod.is_paused(self.server.clock(), self.server.data_dir):
             self._send_json(200, {"due": False, "paused": True})
             return
+        cfg = self.server._v3_config()
         due = self.server.code_rating().turn_done(body.get("session"), body.get("model"), body.get("effort"),
-                                                  self.server._v3_config(), task=body.get("task"))
+                                                  cfg, task=body.get("task"))
+        if (cfg.get("router_v5") or {}).get("fable_pick") is True and isinstance(body.get("session"), str):
+            import fable_pick      # the chat's last reply, for the stuck-on-Opus check (rule 221)
+            fable_pick.note_turn(self.server.data_dir, "code:" + body["session"][:80], body.get("model"),
+                                 body.get("effort"), body.get("task"), surface="code", now=self.server.clock())
         self._send_json(200, {"due": due})
 
     def _rating_due(self):
@@ -698,6 +737,42 @@ class RelayHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"due": False})
             return
         self._send_json(200, self.server.code_rating().due())
+
+    # ---- Relay Memory (Chat Search) from the chip, J22. Read-only, so it also answers while Relay is paused (rule 202
+    # stops Relay's own work, not his own search). The words and the results are never logged, stored or kept.
+
+    def _memory_caller_ok(self) -> bool:
+        """After _v3_origin (peer, Host and an Origin that is absent or the extension's): the extension's own Origin
+        passes; with no Origin the request must name a known client in X-Relay-Client and must not be a browser's
+        cross-site request (Sec-Fetch-Site). Otherwise 403, and nothing is searched or started."""
+        origin = self.headers.get("Origin")
+        ext_id = (self.server.get_ext_id() or "").strip()
+        if origin is not None and ext_id and origin == f"chrome-extension://{ext_id}":
+            return True
+        client = (self.headers.get(MEMORY_CLIENT_HEADER) or "").strip().lower()
+        site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if origin is None and client in MEMORY_CLIENTS and site not in CROSS_SITE:
+            return True
+        self._error(403, "this request is not allowed (only the Relay extension and the desk helper)")
+        return False
+
+    def _memory_status(self):
+        b = _memory_bridge()
+        if not self._memory_caller_ok():
+            return
+        self._send_json(200, b.memory_status() if b else dict(MEMORY_MISSING))
+
+    def _memory_search(self):
+        if not self._memory_caller_ok():
+            return
+        b = _memory_bridge()
+        if not b:
+            self._send_json(200, dict(MEMORY_MISSING))
+            return
+        from urllib.parse import parse_qs
+        qs = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+        q, limit = (qs.get("q") or [""])[0], (qs.get("limit") or [""])[0]
+        self._send_json(200, b.page_search(q, limit if limit else b.LIMIT_DEFAULT))
 
     # ---- routes
 
@@ -1117,10 +1192,20 @@ class RelayHTTPServer(ThreadingHTTPServer):
         plan["paused"] = False
         if req.get("first") and req.get("surface") != "code" and not req.get("chat_tokens"):
             req = {**req, "chat_tokens": 1}   # a new normal chat: turn_cost's 99,500 token start is the Code tab's
+        real = self._code_chat_tokens(req)    # after the router's pick: only the costs and the switch line use it
+        if real:
+            req = {**req, "chat_tokens": real}
         plan["options"] = self._with_costs(plan.get("options"), req)
         try:
             import choices
             plan["grid"] = grid = self._grid(plan, req)
+            cfg = self._v3_config()
+            # The Fable step runs on every call, after the cached router plan (_pick) and never into it: a dislike
+            # pressed after a draft was routed shows on the next /route for that draft, with no second router call
+            # (tests/test_final52.py). Keep it out of the cache.
+            if (cfg.get("router_v5") or {}).get("fable_pick") is True:   # off: not even imported (rule 221)
+                import fable_pick
+                fable_pick.apply(plan, req, cfg, self.data_dir, now=self.clock())
             plan["choices"] = choices.pick_main(grid)
             plan["extra_tokens"] = choices.extra_tokens(req)
             plan["switch"] = choices.switch_advice(grid, req, self._v3_config(), self._inr_rate())
@@ -1137,6 +1222,24 @@ class RelayHTTPServer(ThreadingHTTPServer):
         except Exception:
             plan["split"] = None
         return plan
+
+    def _code_chat_tokens(self, req: dict) -> int:
+        """The real size of the Code chat the chip is on: what the last request in its transcript took. The chip only
+        counts the text on screen (characters / 4). The chat is the one that logged this message, else the one he
+        focused last. 0 (the chip's count stands) outside the Code tab, on a new or unread screen, for a chat
+        under turn_cost.MIN_FULL_REQUEST, or on any failure."""
+        try:
+            import followup
+            if req.get("surface") != "code" or (req.get("chat_tokens") or 0) < followup.NEW_SCREEN_TOKENS:
+                return 0
+            import msg_stats
+            import turn_cost
+            got = (followup.session_of(req.get("typed", req.get("text")) or "", self.data_dir)
+                   or followup.draft_session(self.data_dir))
+            path = msg_stats.find_transcript(got[0], msg_stats.PROJECTS) if got else None
+            return turn_cost.read_usage(str(path), self.clock())["context"] if path else 0
+        except Exception:
+            return 0
 
     def _grid(self, plan: dict, req: dict) -> list:
         import choices
@@ -1253,7 +1356,7 @@ class RelayHTTPServer(ThreadingHTTPServer):
         key = hashlib.sha1(json.dumps([req["text"], req["first"], req["current"], req["chat_tokens"] // 5000,
                                        req["attachments"], fast, req.get("surface"), req.get("files"),
                                        picker.current(self.data_dir),
-                                       req.get("effort")]).encode("utf-8")).hexdigest()
+                                       req.get("effort"), req.get("chat")]).encode("utf-8")).hexdigest()
         now = self.clock()
         with self._route_lock:
             hit = self.route_cache.get(key)
@@ -1353,6 +1456,19 @@ class RelayHTTPServer(ThreadingHTTPServer):
                 ev[k] = v[:40]
         if not ev:
             return
+        if (str(ev.get("value") or ev.get("event") or "").lower() in ("bad", "worst", "dislike")
+                and ev.get("surface") == "code"):
+            try:          # rule 221: a bad mark on a Code reply, for the stuck-on-Opus check (off: nothing)
+                cfg = self._v3_config()
+                if (cfg.get("router_v5") or {}).get("fable_pick") is True:
+                    import fable_pick
+                    due = self.code_rating().due()
+                    task = ev.get("task") if isinstance(ev.get("task"), int) else due.get("task")
+                    chat = ("code:" + str(due["session"])[:80]) if due.get("due") and due.get("session") else None
+                    fable_pick.note_bad(self.data_dir, task=task, chat=chat, model=ev.get("model"),
+                                        effort=ev.get("effort"), now=self.clock())
+            except Exception:
+                pass
         if ev.get("surface") == "code" and ev.get("event") in ("rating", "rating_dismissed", "dislike"):
             try:
                 self.code_rating().answered()
@@ -1416,15 +1532,37 @@ class RelayHTTPServer(ThreadingHTTPServer):
                     "AND ts>=? AND ts<=? ORDER BY ts, id",
                     (last_seen - SENT_BEFORE_S, last_seen + SENT_WINDOW_S), fetch=True)
                 hit = next((r for r in rows if _same_message(r[2], text)), None)
+                why = ""
+                if hit is None and _ == int(SENT_WAIT_S / SENT_POLL_S) and len(rows) == 1:
+                    # last try (4 Dec 2026): the one Code message logged in the window, when the hook saw its words
+                    # differently from the box (a pasted block, an app note); the record says so
+                    hit, why = rows[0], "matched by time only"
                 if hit:
                     if pick:
                         learning.update_task(hit[0], routed_to=pick)
                     self._note_sent(text, pick, hit[1])
+                    self._record_sent(learning, hit[0], text, pick, hit[1], why)
                     return True
             except Exception:
                 pass
             time.sleep(SENT_POLL_S)
         return False
+
+    def _record_sent(self, learning, task, text: str, pick: str | None, ts: float, why: str = "") -> None:
+        """pick_record.py: what was on the chip at the send, with the effort of the chip's answer for these words when
+        there was one. Never raises."""
+        try:
+            import judge
+            import pick_record
+            key = judge.prompt_key(text)
+            row = next((r for r in reversed(judge._shown_rows(self.data_dir)) if pick and isinstance(r, dict)
+                        and r.get("k") == key and not r.get("sent") and r.get("surface") == "code"
+                        and ts - judge.SHOWN_BEFORE_S <= float(r.get("ts") or 0) <= ts + judge.SHOWN_AFTER_S), None)
+            effort = row.get("effort") if row and row.get("pick") == pick else None
+            pick_record.record(learning, task, "code", pick, effort, bool(pick), "sent",
+                               why or ("" if pick else "no pick was on the chip at the send"), now=ts)
+        except Exception:
+            pass
 
     def _note_sent(self, text: str, pick: str | None, ts: float) -> None:
         """The same record judge.note_shown writes, which judge.shown_pick reads newest first; pick None says that
@@ -1538,6 +1676,25 @@ def start_claude_mem(data_dir, every_s: float = 6 * 3600):
     return t
 
 
+def _memory_bridge():
+    """chatsearch_bridge, or None where it is not shipped (a friend pack) or cannot load."""
+    try:
+        import chatsearch_bridge
+        return chatsearch_bridge
+    except Exception:
+        return None
+
+
+def start_chatsearch(data_dir):
+    """Every 5 minutes: Chat Search reads the desktop app cache, Relay's inbox, the Code tab and export zips
+    (chatsearch_bridge.py). Also while Relay is paused (owner decision 4 Dec); only a cancelled access stops it."""
+    try:
+        import chatsearch_bridge
+        return chatsearch_bridge.start(blocked=lambda: bool(activation.block_message()))
+    except Exception:
+        return None
+
+
 def start_picker_shadow(httpd, data_dir):
     """What the other two pickers would have picked (picker_shadow.py). Test runs never start it."""
     if os.environ.get("RELAY_NO_SHARED") or os.environ.get("RELAY_NO_SMART"):
@@ -1612,6 +1769,7 @@ def main(argv=None, relay_factory=None) -> int:
     start_shared_learning(DATA_DIR)     # it asks the activation gate before every round
     start_judge(DATA_DIR)
     start_claude_mem(DATA_DIR)
+    start_chatsearch(DATA_DIR)
     start_picker_shadow(httpd, DATA_DIR)
 
     real_port = httpd.server_address[1]

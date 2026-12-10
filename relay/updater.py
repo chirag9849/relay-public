@@ -320,7 +320,7 @@ def run_update(folder=None, data=None, *, again: bool = False, say=_say, install
                fetcher=fetch, timeout: float = TIMEOUT_S) -> int:
     """0 when Relay is now (or already was) on the newest version, 1 when nothing was changed or it did not finish."""
     folder, data = activation._places(folder, data)
-    if not os.path.lexists(folder / activation.POLICY_NAME):
+    if not os.path.lexists(folder / activation.POLICY_NAME) and not activation.is_friend_copy(folder):
         say("This copy of Relay does not use the invite service, so there is nothing to update from here.")
         return 1
     activation.refresh_if_lapsed(folder, data)

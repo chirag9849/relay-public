@@ -6,5 +6,6 @@
   "route_timeout_ms": 3500,
   "retry_after_down_ms": 5000,
   "settle_ms": 2000,
+  "memory_open": "app",
   "action_buttons": ["Copy", "Retry", "Give positive feedback", "Give negative feedback", "Edit"]
 }

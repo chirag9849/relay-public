@@ -435,7 +435,8 @@ def tool_relay_status(args: dict, relay_factory: Callable[[], Any]) -> dict:
         st = relay_factory().status()
         text = format_status(st)
         line = _offload_status_line()  # free offload (2 Dec 2026): one line, only when switched on
-        return _text_result(text + ("\n" + line if line else ""))
+        cs = _chatsearch_line()
+        return _text_result(text + ("\n" + line if line else "") + ("\n" + cs if cs else ""))
     except Exception as e:
         log.exception("relay_status failed")
         return _text_result(f"[Relay] status failed: {type(e).__name__}: {e}", True)
@@ -538,8 +539,10 @@ def tool_feedback(args: dict, relay_factory) -> dict:
         task = task or learn.last_task()
         if not task:
             return _text_result("No task to rate; pass task_id.", True)
+        # "[mcp]" (fable_pick.MCP_NOTE): this row came through a tool the model calls, so the Fable pick does not
+        # read it as the user's own bad mark (rule 221); typed rating words are recorded by the route hook instead
         learn.record_outcome(task, "user", rating, candidate=args.get("candidate") or None,
-                             note=str(args.get("note") or "")[:500])
+                             note=("[mcp] " + str(args.get("note") or "")).strip()[:500])
     except Exception as e:
         return _text_result(f"[Relay] could not record: {type(e).__name__}: {e}", True)
     return _text_result(f"[Relay] recorded the user's rating \"{rating}\" for task #{task}. Thank the user in a few words at most.")
@@ -684,6 +687,14 @@ def _offload_active() -> bool:
     except Exception as e:
         log.warning("offload check failed: %s", e)
         return False
+
+
+def _chatsearch_line() -> str | None:
+    try:
+        import chatsearch_bridge
+        return chatsearch_bridge.status_line()
+    except Exception:
+        return None
 
 
 def _offload_status_line() -> str | None:

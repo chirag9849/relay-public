@@ -717,14 +717,21 @@ class TestNoChangeWhenOff(Base):
         import datetime
         cfg, _ = build_pack.make_config(src, datetime.date.today(), public=True)
         self.assertIs(cfg["offload"]["enabled"], False)
-        # the owner's "loose" is his own waiver: every pack (friend and public) carries the strict gate
-        src["offload"]["privacy"] = "loose"           # his own setting; the public copy ships "strict"
+        # every pack (friend and public) carries privacy "strict" (rule 218), reach "narrow" and no file_roots, whatever the owner's own copy says
+        src["offload"]["privacy"] = "open"            # his own settings; a pack never carries them
+        src["offload"]["reach"] = "wide"
         src.setdefault("router_v5", {})["opus_floor"] = "medium"   # his own trial setting
         for public in (True, False):
             packed, _ = build_pack.make_config(json.loads(json.dumps(src)), datetime.date.today(), public=public)
             self.assertEqual(packed["offload"]["privacy"], "strict", public)
             self.assertEqual(offload.settings(packed)["privacy"], "strict", public)
+            self.assertEqual(packed["offload"]["reach"], "narrow", public)
+            self.assertEqual(offload.settings(packed)["reach"], "narrow", public)
             self.assertEqual(packed["router_v5"]["opus_floor"], "high", public)   # his "medium" is his own trial
+            # code_piece (5 Dec 2026): off in every pack; offload.code_piece_on also needs the owner's own folder
+            self.assertIsNot(packed["offload"].get("code_piece"), True, public)
+            with mock.patch("offload_plan.owners_copy", return_value=False):
+                self.assertFalse(offload.code_piece_on(offload.settings(packed)), public)
         self.assertIn("offload.py", build_pack.RELAY_MODULES)
         # The pack refuses he / his / him in strings: offload.py must pass that scan as it is.
         self.assertIn("offload_gate.py", build_pack.RELAY_MODULES)

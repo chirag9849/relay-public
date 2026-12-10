@@ -55,6 +55,14 @@ class FakeServer:
         self.rating_gets = 0
         self.status = {"learning": {"shadow_until": "2026-12-04"}}
         self.pause = {"paused": False, "until": None}
+        # Relay Memory (the two /memory routes J22 builds): None = HTTP 404, the same as a Relay without them
+        self.memory_status = None             # GET /memory/status answer
+        self.memory_search = None             # GET /memory/search: a function q -> answer dict, or None (404)
+        self.memory_delay = {}                # q -> seconds that answer is late
+        self.memory_queries = []              # the words of every search asked
+        self.memory_status_gets = 0
+        self.memory_status_delays = []        # seconds each next /memory/status answer is late (consumed in order)
+        self.memory_clients = []              # the X-Relay-Client header of every /memory/* request
         outer = self
 
         class H(BaseHTTPRequestHandler):
@@ -62,7 +70,25 @@ class FakeServer:
                 pass
 
             def do_GET(self):
-                if self.path == "/api/status":
+                from urllib.parse import urlsplit, parse_qs
+                parts = urlsplit(self.path)
+                if parts.path.startswith("/memory/"):
+                    outer.memory_clients.append(self.headers.get("X-Relay-Client"))
+                if parts.path == "/memory/status":
+                    outer.memory_status_gets += 1
+                    if outer.memory_status_delays:
+                        time.sleep(outer.memory_status_delays.pop(0))
+                    if outer.memory_status is None:
+                        self.send_response(404); self.end_headers(); return
+                    data = json.dumps(outer.memory_status).encode()
+                elif parts.path == "/memory/search":
+                    q = (parse_qs(parts.query).get("q") or [""])[0]
+                    outer.memory_queries.append(q)
+                    if outer.memory_search is None:
+                        self.send_response(404); self.end_headers(); return
+                    time.sleep(outer.memory_delay.get(q, 0))
+                    data = json.dumps(outer.memory_search(q)).encode()
+                elif self.path == "/api/status":
                     data = json.dumps(outer.status).encode()
                 elif self.path == "/api/pause":
                     data = json.dumps(outer.pause).encode()
@@ -301,7 +327,29 @@ class Base(unittest.TestCase):
             except Exception:
                 pass
             time.sleep(0.1)
-        self.fail(msg + "\nhelper=%s\nstandin=%s\nhelper log=%s" % (self.helper_state(), self.standin_state(), self.log()))
+        self.fail(msg + self.diag())
+
+    def diag(self):
+        """What a failed wait prints (4 Dec 2026: two switch failures came back from the PC with no detail): the chip's
+        own words and mode, the model button, the menu, the switch events with their detail, and the helper's log."""
+        h = self.helper_state() or {}
+        st = self.standin_state() or {}
+        ev = [{k: e.get(k) for k in ("event", "wanted", "to", "from", "how", "detail", "ms") if k in e}
+              for e in (self.server.events if self.server else [])]
+        try:
+            texts = self.driver("texts") if self.helper and self.helper.poll() is None else "helper not running"
+        except Exception as exc:
+            texts = "could not read: %s" % exc
+        return ("\nchip_text=%r\nmode=%r route=%r last_event=%r switch_ms=%r chip_visible=%r"
+                "\nchip buttons and labels=%s"
+                "\nmodel_button=%r menu_open=%r actions=%r keys=%r clicks=%r"
+                "\nevents=%s\nhelper alive=%s standin alive=%s"
+                "\nhelper=%s\nstandin=%s\nhelper log=%s"
+                % (h.get("chip_text"), h.get("mode"), h.get("route"), h.get("last_event"), h.get("switch_ms"),
+                   h.get("chip_visible"), texts, st.get("model_button"), st.get("menu_open"), st.get("actions"),
+                   st.get("keys"), st.get("clicks"), ev,
+                   bool(self.helper and self.helper.poll() is None), bool(self.standin and self.standin.poll() is None),
+                   h, st, self.log()))
 
     def log(self):
         try:
@@ -456,20 +504,30 @@ class DeskHelperTests(Base):
         self.assertEqual(self.model_button(), "Model: Opus 5.5 High")
         calls_before = self.standin_state()["actions"]
         self.assertTrue(self.press("Sonnet"))
-        self.wait(lambda: self.model_button() == "Model: Sonnet 5.5 Medium", 10, "model button did not change")
+        # SWITCH_WAIT, as every other switch test: this desktop holds each action call (see SWITCH_WAIT). The helper's own
+        # speed is checked below, from switch_ms minus the held calls.
+        self.wait(lambda: self.model_button() == "Model: Sonnet 5.5 Medium", SWITCH_WAIT, "model button did not change")
         self.wait(lambda: self.helper_state()["switch_ms"] > 0, 5)
         ms = self.helper_state()["switch_ms"]
         calls = self.standin_state()["actions"] - calls_before
-        print("  one-click switch took %d ms inside the helper: %d action calls, this desktop holds each about %d ms"
-              % (ms, calls, stall))
+        if calls != 2:
+            print("  the switch made %d action calls:%s" % (calls, self.diag()))
+        # The hold is the desktop's, not the helper's: driver.ps1 (another process) times one Collapse call. On a busy
+        # desktop it varies, so it is timed again after the switch and the larger of the two is taken off. A slower helper
+        # still fails: its own time must stay under 1.5 s (4 Dec 2026, on his PC: 4084 ms - 2 x 2018 ms = 48 ms).
+        stall2 = self.driver("stall", str(self.standin.pid)).get("ms") or stall
+        hold = max(stall, stall2)
+        print("  one-click switch took %d ms inside the helper: %d action calls, this desktop holds each about %d ms "
+              "(%d ms before, %d ms after): the helper's own time about %d ms"
+              % (ms, calls, hold, stall, stall2, ms - calls * hold))
         self.assertEqual(calls, 2, "open the model menu and pick: nothing else")
-        self.assertLess(ms - calls * stall, 1500)      # the helper's own time; where calls are not held, all of it
+        self.assertLess(ms - calls * hold, 1500, "the helper's own time (switch_ms minus the held calls)" + self.diag())
         self.wait(lambda: "Switched from Opus" in self.chip_text(), 5, "no switched notice")
         self.assertIn("Undo", self.driver("texts"))
         self.wait(lambda: not self.standin_state()["menu_open"], 5, "menu must be collapsed after the switch")
         self.wait(lambda: len(self.events("switched")) == 1, 5, "no switched event")
         self.assertTrue(self.press("Undo"))
-        self.wait(lambda: self.model_button() == "Model: Opus 5.5 High", 10, "undo did not restore the model")
+        self.wait(lambda: self.model_button() == "Model: Opus 5.5 High", SWITCH_WAIT, "undo did not restore the model")
         self.wait(lambda: len(self.events("undone")) == 1, 5, "no undone event")
         self.wait(lambda: not self.chip_visible(), 5, "chip should hide after undo")
         self.assertNoKeys()
@@ -522,15 +580,21 @@ class DeskHelperTests(Base):
         self.start_helper()
         self.set_draft("please summarise this paragraph for me")
         self.wait(lambda: self.chip_visible(), 20)
+        t_press = time.time()
         self.press("Sonnet")
         self.wait(lambda: "Could not switch, pick it yourself" in self.chip_text(), SWITCH_WAIT, "no failure message")
+        t0 = time.time()
         self.assertEqual(self.model_button(), "Model: Opus 5.5 High")
         self.wait(lambda: not self.standin_state()["menu_open"], 5, "menu must be closed again after a failure")
-        self.wait(lambda: len(self.events("failed")) == 1, 5)
-        # gone after about 4 seconds
-        t0 = time.time()
+        self.wait(lambda: len(self.events("failed")) == 1, 5, "no failed event")
+        ev = self.events("failed")[0]
+        print("  failed switch: %s after %d ms inside the helper, message seen %.1f s after the press"
+              % (ev.get("detail"), ev.get("ms") or 0, t0 - t_press))
+        # Send-Event does not forward 'detail', so the reason is read from the helper's log (Do-Switch writes it)
+        self.assertIn("(menu item not found)", self.log(), self.diag())
+        # gone after about 4 seconds (FailMs); the extra 2 s is for a busy desktop's slow ticks
         self.wait(lambda: "Could not switch" not in self.chip_text(), 10, "failure message never went away")
-        self.assertLess(time.time() - t0, 6)
+        self.assertLess(time.time() - t0, 6, self.diag())
         self.assertNoKeys()
 
     def test_code_tab_is_served_with_surface_code(self):
@@ -1368,9 +1432,8 @@ class V41Tests(Base):
         self.assertIn(CROSS, texts)
         self.assertIn(INFO_CLOSED, texts)
         for c in r["grid"]:                    # all 20 cells, with nothing pressed
-            offered = c["model"] != "fable"    # picker_models until the app's menu is read
-            self.assertHas(label(c, offered=offered), texts, "cell %s %s missing" % (c["model"], c["effort"]))
-        for head in ("Haiku", "Sonnet", "Opus", "Fable, not here"):
+            self.assertHas(label(c), texts, "cell %s %s missing" % (c["model"], c["effort"]))   # Fable too: menu not read yet
+        for head in ("Haiku", "Sonnet", "Opus", "Fable"):
             self.assertIn(head, texts, "a column per model")
         for e in WORD.values():
             self.assertIn(e, texts, "a row per effort")
@@ -1417,10 +1480,7 @@ class V41Tests(Base):
         self.start_helper()
         self.set_draft(LONG_DRAFT)
         self.wait(lambda: self.table_up(), 20)
-        fable = label(cell(r, "fable", "low"), offered=False)
-        self.press(fable)           # greyed from the start: does nothing, and does not open the menu
-        time.sleep(1)
-        self.assertEqual(self.model_button(), "Model: Opus 5.5 High")
+        fable = label(cell(r, "fable", "low"), offered=False)      # how it reads once the menu was read without it
         self.assertFalse(self.helper_state()["offered_read"])
         # his first cell click: after the switch the app's menu is read once (this stand-in has no Extra)
         self.press(label(cell(r, "sonnet", "low")))
@@ -1444,6 +1504,53 @@ class V41Tests(Base):
         self.assertEqual(self.model_button(), "Model: Opus 5.5 Max")
         self.assertNoKeys()
 
+    def test_a_fable_click_before_any_menu_read_reads_it_then_picks_fable_and_sends_it_as_current(self):
+        r = grid_reply()
+        self.server.reply = r
+        self.start_standin("-Messages", "2", "-Fable")
+        self.start_helper()
+        self.set_draft(LONG_DRAFT)
+        self.wait(lambda: self.table_up(), 20)
+        self.assertFalse(self.helper_state()["offered_read"], "the menu is not read without his click")
+        self.assertEqual(self.standin_state()["actions"], 0, "the app's menu was not touched")
+        self.press(label(cell(r, "fable", "low")))
+        self.wait(lambda: self.model_button() == "Model: Fable 5.5 Low", SWITCH_WAIT * 2, "Fable was not picked")
+        self.wait(lambda: len(self.events("switched")) == 1, SWITCH_WAIT, "no switched event")
+        # the state file is written on ticks, which wait until the click has ended
+        self.wait(lambda: self.helper_state()["offered_read"], SWITCH_WAIT, "the picker was not read")
+        self.set_draft(LONG_DRAFT + " once more")
+        self.wait(lambda: self.server.requests[-1]["text"].endswith("once more"), 20, "no second /route call")
+        self.assertEqual(self.server.requests[-1]["current"], "fable")
+        self.assertNoKeys()
+
+    def test_a_fable_click_says_when_the_app_does_not_offer_it(self):
+        r = grid_reply()
+        self.server.reply = r
+        self.start_standin("-Messages", "2")
+        self.start_helper()
+        self.set_draft(LONG_DRAFT)
+        self.wait(lambda: self.table_up(), 20)
+        self.press(label(cell(r, "fable", "low")))
+        self.wait(lambda: "Fable is not offered here" in self.chip_text(), SWITCH_WAIT, "he was not told")
+        self.assertTrue(self.helper_state()["offered_read"])
+        self.assertEqual(self.model_button(), "Model: Opus 5.5 High")
+        self.assertEqual(self.events("switched") + self.events("failed"), [], "nothing was switched or tried")
+        self.wait(lambda: label(cell(r, "fable", "low"), offered=False) in self.texts(), 15, "the cell was not greyed")
+        self.assertNoKeys()
+
+    def test_a_new_chat_on_fable_is_never_switched_away_by_itself(self):
+        self.auto = True
+        self.server.reply = plan("sonnet", 0.92, "medium")
+        self.start_standin("-OnFable")        # no conversation: a new chat
+        self.start_helper()
+        self.set_draft("write a short email to my landlord")
+        self.wait(lambda: self.chip_visible(), 20, "chip never appeared")
+        self.assertEqual(self.server.requests[-1]["current"], "fable")
+        time.sleep(3)
+        self.assertEqual(self.model_button(), "Model: Fable 5.5 High")
+        self.assertEqual(self.events("switched"), [])
+        self.assertNoKeys()
+
     def test_cells_are_painted_by_distance_from_the_pick_and_greyed_ones_stay_grey(self):
         r = grid_reply()
         self.server.reply = r
@@ -1453,7 +1560,7 @@ class V41Tests(Base):
         self.wait(lambda: self.table_up(), 20)
         expected = {}
         for c in r["grid"]:
-            offered = c["model"] != "fable"
+            offered = True                  # Fable too, until the app's menu is read
             current = (c["model"], c["effort"]) == ("opus", "high")
             expected[label(c, current=current, offered=offered)] = (
                 SHADES[distance(c["model"], c["effort"], ("sonnet", "medium"))] if offered else GREYED)
@@ -2768,6 +2875,261 @@ class PickerTests(Base):
         self.server.delay = 3.0
         self.show(grid_reply(), {"route_timeout_ms": 1000})
         self.assertEqual(self.helper_state()["route"], "ok")
+
+
+MEM_STATUS = {"ok": True, "installed": True, "running": True, "chats": 1234, "page": "http://127.0.0.1:8740/"}
+MEM_WORDS = "zebra lamp"          # made-up search words
+
+
+def mem_row(**kw):
+    r = {"id": "c1", "title": "Zebra lamp shopping", "source": "claude-web", "label": "Claude.ai",
+         "when": "2026-11-30T10:00:00Z", "snippet": "we compared the zebra lamp with others", "marks": [[16, 21], [22, 26]],
+         "url": CHAT_URL, "resume_cmd": "", "page_url": "http://127.0.0.1:8740/?chat=c1"}
+    r.update(kw)
+    return r
+
+
+CODE_ROW = mem_row(id="s-42", title="Lamp script", source="claude-code", label="Claude Code", snippet="lamp",
+                   marks=[[0, 4]], url="", resume_cmd="claude --resume s-42", page_url="http://127.0.0.1:8740/?chat=s-42")
+
+
+def mem_answer(rows, clear=True):
+    return {"ok": True, "clear_match": clear, "total": len(rows), "results": rows}
+
+
+class MemoryTests(Base):
+    """Relay Memory from the app (the 'Search chats' button, Alt+M, the search window). The real hot key is never taken
+    here (-AssumeFront): the window is opened by posting WM_HOTKEY to the helper's own key window. Nothing is ever opened:
+    -OpenFile receives the address the helper would start. Keys go only to the helper's own search box."""
+
+    HOTKEY = "786,21069"      # WM_HOTKEY, id 0x524D
+
+    def mem_start(self, status=MEM_STATUS, search=None, protocol="yes", config=None, draft=True):
+        if config:
+            cfg = self.tmp / "own_config.json"
+            c = json.loads((HERE / "config.json").read_text(encoding="utf-8"))
+            c.update(config)
+            cfg.write_text(json.dumps(c), encoding="utf-8")
+            self.config_file = cfg
+        self.server.memory_status = status
+        self.server.memory_search = search
+        self.server.reply = grid_reply()
+        self.opened = self.tmp / "opened.txt"
+        self.start_standin("-Messages", "2")
+        self.start_helper(None, "-OpenFile", str(self.opened), "-MemoryProtocol", protocol)
+        if draft:
+            self.set_draft(LONG_DRAFT)
+            self.wait(lambda: self.table_up(), 25, "no table")
+
+    def st(self, key):
+        return (self.helper_state() or {}).get(key)
+
+    def search_title(self):
+        return self.chip_title + " search"
+
+    def open_window(self):
+        self.wait(lambda: self.st("memory_installed") is True, 15, "status never said installed")
+        self.wait(lambda: self.driver("post", self.HOTKEY, window=self.chip_title + " keys").get("posted") and
+                  self.wait_open(), 15, "the search window did not open")
+
+    def wait_open(self, timeout=3):
+        end = time.time() + timeout
+        while time.time() < end:
+            if self.st("memory_open") is True:
+                return True
+            time.sleep(0.1)
+        return False
+
+    def type(self, text):
+        r = self.driver("type", text, window=self.search_title())
+        self.assertTrue(r.get("posted"), r)
+
+    def key(self, name):
+        r = self.driver("key", name, window=self.search_title())
+        self.assertTrue(r.get("posted"), r)
+        time.sleep(0.3)
+
+    def opened_lines(self):
+        try:
+            return self.opened.read_text(encoding="utf-8").split()
+        except OSError:
+            return []
+
+    def test_button_hidden_when_relay_memory_is_not_installed(self):
+        self.mem_start(status={"ok": True, "installed": False, "running": False, "chats": 0, "page": "http://127.0.0.1:8740/"})
+        self.wait(lambda: self.server.memory_status_gets >= 1, 15, "status never asked")
+        time.sleep(1.5)
+        self.assertNotIn("memory", self.layout())
+        self.assertFalse(self.st("memory_installed"))
+        self.assertNotIn("Search chats", self.driver("texts"))
+        self.driver("post", self.HOTKEY, window=self.chip_title + " keys")
+        time.sleep(1.5)
+        self.assertFalse(self.st("memory_open"), "not installed: the key opens nothing")
+        self.assertEqual(self.server.memory_queries, [])
+
+    def test_a_status_that_times_out_is_unknown_and_asked_again_soon(self):
+        # J22 review: a timeout used to count as "not installed" and the next look was a minute away.
+        self.server.memory_status_delays = [3.0]            # past the helper's 2 s limit, once
+        self.mem_start()
+        self.wait(lambda: self.server.memory_status_gets >= 1, 15, "status never asked")
+        self.wait(lambda: self.server.memory_status_gets >= 2, 25, "a timed-out status was not asked again soon")
+        self.wait(lambda: "memory" in self.layout() and self.st("memory_installed") is True, 15, "no Search chats button")
+        self.assertTrue(self.server.memory_clients)
+        self.assertEqual(set(self.server.memory_clients), {"deskhelper"}, "every /memory call names the helper")
+
+    def test_a_status_outside_the_contract_counts_as_not_installed(self):
+        self.mem_start(status={"ok": "true", "installed": "true"})       # strings, not true
+        self.wait(lambda: self.server.memory_status_gets >= 1, 15, "status never asked")
+        time.sleep(1.5)
+        self.assertNotIn("memory", self.layout())
+        self.assertNotIn("Search chats", self.driver("texts"))
+        self.assertEqual(self.st("memory_hotkey"), "off")
+
+    def test_button_shows_when_installed_and_opens_the_window(self):
+        self.mem_start()
+        self.wait(lambda: "memory" in self.layout() and "Search chats" in self.driver("texts"), 15, "no Search chats button")
+        self.assertEqual(self.layout()[-1], "memory", "the button is the chip's last line")
+        self.assertEqual(self.st("memory_hotkey"), "skipped", "tests never take the real Alt+M")
+        self.assertEqual(self.st("clipped"), [], "the button fits the chip and lies on nothing")
+        self.press("Search chats")
+        self.wait(lambda: self.st("memory_open") is True, 10, "the button did not open the window")
+        self.assertEqual(self.st("memory_state"), "type")
+        self.assertIn("Type to search your chats", self.driver("texts", window=self.search_title()))
+        self.assertIn("1234 chats · Open Relay Memory", self.driver("texts", window=self.search_title()))
+        self.assertNoKeys()
+
+    def test_posted_hot_key_opens_the_window_and_typed_words_draw_the_rows(self):
+        self.mem_start(search=lambda q: mem_answer([mem_row(), CODE_ROW]))
+        self.open_window()
+        rect, claude = self.st("memory_rect"), self.st("memory_claude_rect")
+        self.assertLessEqual(rect[2], claude[2], "never wider than the Claude window")
+        self.assertLessEqual(abs((rect[0] + rect[2] / 2) - (claude[0] + claude[2] / 2)), 2, "not centred across")
+        self.assertLessEqual(abs((rect[1] + rect[3] / 2) - (claude[1] + claude[3] / 2)), 2, "not centred down")
+        # rule 106: the search window is fully see-through and clicks pass through it
+        user32 = ctypes.windll.user32
+        user32.FindWindowW.restype = ctypes.c_void_p
+        hwnd = ctypes.c_void_p(user32.FindWindowW(None, self.search_title()))
+        self.assertTrue(hwnd.value, "search window not found")
+        key, alpha, flags = ctypes.c_uint(), ctypes.c_ubyte(255), ctypes.c_uint()
+        self.assertTrue(user32.GetLayeredWindowAttributes(hwnd, ctypes.byref(key), ctypes.byref(alpha), ctypes.byref(flags)))
+        self.assertEqual(alpha.value, 0, "the test search window can be seen")
+        self.assertTrue(user32.GetWindowLongW(hwnd, -20) & 0x20, "the test search window takes clicks")
+        self.type("z")
+        time.sleep(1.0)
+        self.assertEqual(self.server.memory_queries, [], "one character asks nothing")
+        self.type(MEM_WORDS[1:])
+        self.wait(lambda: self.st("memory_rows") == 2 and self.st("memory_state") == "results", 10, "no rows")
+        self.assertEqual(self.server.memory_queries[-1], MEM_WORDS)
+        self.wait(lambda: self.st("memory_drawn") == 2, 10, "the rows were not drawn")
+        self.assertGreaterEqual(self.st("memory_bold"), 2, "matched words not drawn in bold")
+        # the words are never in the composer, a file of the helper, the log or a /route or /draft call
+        self.assertNoKeys()
+        self.assertNotIn(MEM_WORDS, json.dumps(self.helper_state()))
+        self.assertNotIn(MEM_WORDS, self.log())
+        self.assertFalse(any(MEM_WORDS in json.dumps(b) for b in self.server.requests + self.server.drafts))
+        self.key("Escape")
+        self.wait(lambda: self.st("memory_open") is False, 5, "Esc did not close it")
+        self.assertEqual(self.opened_lines(), [])
+
+    def test_an_answer_for_older_words_is_thrown_away(self):
+        self.mem_start(search=lambda q: mem_answer([mem_row(id="x%d" % i) for i in range(5)] if q == "ab" else [mem_row()]))
+        self.server.memory_delay = {"ab": 2.0}
+        self.open_window()
+        self.type("ab")
+        self.wait(lambda: "ab" in self.server.memory_queries, 5, "first search not asked")
+        self.type("c")
+        self.wait(lambda: self.st("memory_rows") == 1, 10, "no rows for the newer words")
+        time.sleep(3)
+        self.assertEqual(self.st("memory_rows"), 1, "the late answer for older words replaced the newer one")
+
+    def test_enter_opens_a_claude_chat_in_the_app_and_a_code_session_on_the_page(self):
+        self.mem_start(search=lambda q: mem_answer([mem_row(), CODE_ROW], clear=False), protocol="yes")
+        self.open_window()
+        self.type(MEM_WORDS)
+        self.wait(lambda: self.st("memory_rows") == 2, 10, "no rows")
+        self.assertEqual(self.st("memory_state"), "unclear")
+        self.assertIn("No clear match. Closest chats:", self.driver("texts", window=self.search_title()))
+        self.key("Enter")
+        self.wait(lambda: self.opened_lines() == ["claude://claude.ai/chat/" + CHAT_ID], 5, "wrong address")
+        self.wait(lambda: self.st("memory_open") is False, 5, "the window stayed after opening")
+        self.open_window()
+        self.type(MEM_WORDS)
+        self.wait(lambda: self.st("memory_rows") == 2, 10, "no rows")
+        self.key("Down")
+        self.key("Enter")
+        self.wait(lambda: len(self.opened_lines()) == 2, 5, "the Code session opened nothing")
+        self.assertEqual(self.opened_lines()[1], "http://127.0.0.1:8740/?chat=s-42")
+        self.assertNoKeys()
+
+    def test_https_in_the_browser_without_the_protocol_or_when_config_says_browser(self):
+        self.mem_start(search=lambda q: mem_answer([mem_row()]), protocol="yes", config={"memory_open": "browser"})
+        self.open_window()
+        self.type(MEM_WORDS)
+        self.wait(lambda: self.st("memory_rows") == 1, 10, "no rows")
+        self.key("Enter")
+        self.wait(lambda: self.opened_lines() == [CHAT_URL], 5, "config browser must give the https address")
+
+    def test_https_when_the_claude_protocol_is_not_registered(self):
+        self.mem_start(search=lambda q: mem_answer([mem_row()]), protocol="no")
+        self.open_window()
+        self.type(MEM_WORDS)
+        self.wait(lambda: self.st("memory_rows") == 1, 10, "no rows")
+        self.key("Enter")
+        self.wait(lambda: self.opened_lines() == [CHAT_URL], 5, "no protocol must give the https address")
+
+    def test_a_hostile_answer_opens_nothing(self):
+        bad = [mem_row(url="file:///C:/Windows/System32/calc.exe"),
+               mem_row(url="javascript:alert(1)"),
+               mem_row(url=CHAT_URL + "x"),
+               mem_row(url=CHAT_URL + "\n"),
+               mem_row(url=CHAT_URL + "/../../evil"),
+               mem_row(url="https://claude.ai.evil.example/chat/" + CHAT_ID),
+               mem_row(url="HTTPS://CLAUDE.AI/chat/" + CHAT_ID),
+               mem_row(url="claude://claude.ai/chat/" + CHAT_ID)]
+        self.mem_start(search=lambda q: mem_answer(bad), protocol="yes")
+        self.open_window()
+        self.type(MEM_WORDS)
+        self.wait(lambda: self.st("memory_rows") == len(bad), 10, "no rows")
+        for i in range(len(bad)):
+            self.key("Enter")
+            if i < len(bad) - 1:
+                self.key("Down")
+        self.wait(lambda: self.st("memory_refused") == len(bad), 10, "not every hostile row was refused")
+        self.assertEqual(self.opened_lines(), [], "a hostile answer opened something")
+        self.assertTrue(self.st("memory_open"), "the window stays after a refused row")
+        self.assertNoKeys()
+
+    def test_not_running_says_so_and_start_it_asks_to_start(self):
+        self.mem_start(status=dict(MEM_STATUS, running=False), search=lambda q: {"ok": False, "why": "not_running"})
+        self.open_window()
+        self.assertEqual(self.st("memory_state"), "not_running")
+        texts = self.driver("texts", window=self.search_title())
+        self.assertIn("Relay Memory is not running", texts)
+        self.assertIn("Start it", texts)
+        self.press("Start it", window=self.search_title())
+        self.wait(lambda: self.opened_lines() == ["start"], 5, "Start it did nothing")
+
+    def test_nothing_found(self):
+        self.mem_start(search=lambda q: mem_answer([]))
+        self.open_window()
+        self.type(MEM_WORDS)
+        self.wait(lambda: self.st("memory_state") == "nothing", 10, "no 'Nothing found'")
+        self.assertIn("Nothing found", self.driver("texts", window=self.search_title()))
+
+    def test_search_works_while_relay_is_paused(self):
+        (self.tmp / "pause.json").write_text('{"paused": true, "until": null}', encoding="utf-8")
+        self.mem_start(search=lambda q: mem_answer([mem_row()]), draft=False)
+        self.open_window()
+        self.type(MEM_WORDS)
+        self.wait(lambda: self.st("memory_rows") == 1, 10, "no rows while paused")
+        self.assertTrue(self.st("paused"))
+        self.assertFalse(self.chip_visible(), "paused: still no chip")
+
+    def test_the_window_closes_when_the_app_window_goes(self):
+        self.mem_start(search=lambda q: mem_answer([mem_row()]))
+        self.open_window()
+        kill(self.standin)
+        self.wait(lambda: self.st("memory_open") is False, 10, "the window stayed after the app window closed")
 
 
 if __name__ == "__main__":

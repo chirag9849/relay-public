@@ -1,7 +1,7 @@
 # Relay for Mac
 
 Relay sends each request to the cheapest model that can do it well, and adds helpers to Claude Code.
-A copy from an invite asks once for your 6-digit PIN (the same PIN you downloaded it with, on Windows or Mac). The
+A copy from an invite asks once for your PIN (like ABCD-2345; the same PIN you downloaded it with, on Windows or Mac). The
 public edition needs no PIN and sends nothing to anyone (shared learning is off).
 
 ## What you need
@@ -31,7 +31,7 @@ Double-clicking **Install Relay.command** also works, but macOS blocks it the fi
 internet and is not signed by Apple. See "If macOS blocks it" below.
 
 The installer is safe to run again: an update keeps your `data` folder and `config.json`.
-Options: `--target DIR`, `--no-key`, `--key-from-env`, `--no-start`, `--pin NNNNNN`, `--yes`.
+Options: `--target DIR`, `--no-key`, `--key-from-env`, `--no-start`, `--pin XXXX-XXXX`, `--yes`.
 If Python 3.12 or newer is missing, the installer stops before it changes anything and says how to get it.
 
 Relay lives in `~/Library/Application Support/Relay`. The `relay` command is in `bin/` there; it is also linked into

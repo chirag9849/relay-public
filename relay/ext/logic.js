@@ -161,6 +161,10 @@
       out.recCell = findRec(out.grid) || findRec(out.choices);
       out.split = normalizeSplit(p.split);
       out.switchAdvice = normalizeSwitch(p['switch']);
+      // Rule 221: the server's reason when the pick is Fable (his own evidence), shown in words even when the
+      // page's picker does not list Fable. Only with a Fable cell marked as the pick.
+      out.fableWhy = (out.recCell && out.recCell.model === 'fable' && p.fable && typeof p.fable.why === 'string')
+        ? plainWords(p.fable.why).slice(0, 300) : null;
     }
     return out;
   }
@@ -497,6 +501,86 @@
     'Use these headings: Goal, Decisions made, Current state, Open items, Key facts and files. ' +
     'At most 600 words. Reply with only the note.';
 
+  // ---- Relay Memory search panel (J22). The server's /memory/search answer, checked field by field before anything is
+  // drawn. Nothing here touches the page; the text is put in with textContent by content.js.
+  var MEM_SNIPPET_MAX = 300;
+  var MEM_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  function memStr(v, max) { return typeof v === 'string' ? v.slice(0, max) : ''; }
+  function memClaudeUrl(u) { return typeof u === 'string' && u.indexOf('https://claude.ai/') === 0 && !/[\s"'<>\\]/.test(u) ? u : ''; }
+  function memPageUrl(u) { return typeof u === 'string' && /^http:\/\/127\.0\.0\.1:\d{2,5}\/[^\s"'<>\\]*$/.test(u) ? u : ''; }
+  // "2026-12-04T10:00:00Z" -> "4 Dec 2026"; anything else as given (short).
+  function memDate(when) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(typeof when === 'string' ? when : '');
+    if (!m || +m[2] < 1 || +m[2] > 12) return memStr(when, 40);
+    return (+m[3]) + ' ' + MEM_MONTHS[+m[2] - 1] + ' ' + m[1];
+  }
+  function memMarks(marks) {
+    var out = [];
+    if (!Array.isArray(marks)) return out;
+    for (var i = 0; i < marks.length && out.length < 100; i++) {
+      var m = marks[i];
+      if (Array.isArray(m) && typeof m[0] === 'number' && typeof m[1] === 'number' && isFinite(m[0]) && isFinite(m[1])) out.push([m[0], m[1]]);
+    }
+    return out;
+  }
+  // The rows to draw: at most 20, each with only checked strings; a row that cannot be opened is left out.
+  function memoryRows(answer) {
+    var list = answer && typeof answer === 'object' && Array.isArray(answer.results) ? answer.results : [];
+    var rows = [];
+    for (var i = 0; i < list.length && rows.length < 20; i++) {
+      var r = list[i];
+      if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
+      var row = {
+        id: memStr(r.id, 200),
+        title: memStr(r.title, 300).replace(/\s+/g, ' ').trim() || 'Untitled chat',
+        label: memStr(r.label, 40) || memStr(r.source, 40),
+        when: memStr(r.when, 40),
+        date: memDate(r.when),
+        snippet: memStr(r.snippet, MEM_SNIPPET_MAX),
+        marks: memMarks(r.marks),
+        url: memClaudeUrl(r.url),
+        page_url: memPageUrl(r.page_url),
+        resume_cmd: memStr(r.resume_cmd, 1000)
+      };
+      if (!row.url && !row.page_url) continue;
+      rows.push(row);
+    }
+    return rows;
+  }
+  // The snippet as {text, bold} parts. Ranges count characters (code points, as the server does); a range that runs
+  // backwards or is empty is dropped, one past the end is cut at the end, overlapping ones are joined.
+  function markParts(snippet, marks) {
+    var chars = Array.from(typeof snippet === 'string' ? snippet : '');
+    var n = chars.length, spans = [];
+    (Array.isArray(marks) ? marks : []).forEach(function (m) {
+      if (!Array.isArray(m) || typeof m[0] !== 'number' || typeof m[1] !== 'number' || !isFinite(m[0]) || !isFinite(m[1])) return;
+      var s = Math.max(0, Math.min(n, Math.floor(m[0]))), e = Math.max(0, Math.min(n, Math.floor(m[1])));
+      if (e > s) spans.push([s, e]);
+    });
+    spans.sort(function (a, b) { return a[0] - b[0] || a[1] - b[1]; });
+    var parts = [], at = 0;
+    for (var i = 0; i < spans.length; i++) {
+      var s = Math.max(spans[i][0], at), e = spans[i][1];
+      if (e <= at) continue;                       // inside a range already bold
+      if (s > at) parts.push({ text: chars.slice(at, s).join(''), bold: false });
+      var last = parts[parts.length - 1];
+      if (last && last.bold && s === at) last.text += chars.slice(s, e).join('');
+      else parts.push({ text: chars.slice(s, e).join(''), bold: true });
+      at = e;
+    }
+    if (at < n) parts.push({ text: chars.slice(at).join(''), bold: false });
+    return parts;
+  }
+  // Where a row opens: a claude.ai chat in this tab (a new one with Ctrl), a Claude Code session on Relay Memory's
+  // page in a new tab. null when there is nowhere safe to go.
+  function memoryOpen(row, ctrl) {
+    if (!row || typeof row !== 'object') return null;
+    var url = memClaudeUrl(row.url), page = memPageUrl(row.page_url);
+    if (url) return { href: url, newTab: !!ctrl };
+    if (page) return { href: page, newTab: true };
+    return null;
+  }
+
   var api = {
     PICKERS: PICKERS, PICKER_LINE: PICKER_LINE, MODELS: MODELS, NAMES: NAMES, LONG_TOKENS: LONG_TOKENS, AUTO_CONF: AUTO_CONF, HANDOVER_REQUEST: HANDOVER_REQUEST,
     parseLabel: parseLabel, effortRegex: effortRegex, modelRegex: modelRegex, isFirstPath: isFirstPath,
@@ -508,7 +592,8 @@
     heatLevels: heatLevels, heatColor: heatColor, countedNote: countedNote, bestLine: bestLine, switchLine: switchLine,
     truncName: truncName, parseSize: parseSize, parseCounts: parseCounts, parseThumb: parseThumb,
     idxPhrase: idxPhrase, routerLine: routerLine, indexLine: indexLine, optionLabel: optionLabel, ratingOn: ratingOn, RATING_UNTIL_FALLBACK: RATING_UNTIL_FALLBACK,
-    markedStrings: markedStrings, profileState: profileState
+    markedStrings: markedStrings, profileState: profileState,
+    memoryRows: memoryRows, markParts: markParts, memoryOpen: memoryOpen, memPageUrl: memPageUrl
   };
   root.RelayLogic = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

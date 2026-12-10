@@ -11,13 +11,19 @@ files (settings.json, .claude.json, CLAUDE.md, config.json) are done here. Every
     python relay_setup.py mcp-remove       --file <profile>\.claude.json --relay DIR
     python relay_setup.py config-init      --config F [--days 7]
     python relay_setup.py config-upgrade   --config F --defaults F
+    python relay_setup.py statusline-add    --settings F --python PY --relay DIR [--wrap]
+    python relay_setup.py statusline-remove --settings F --relay DIR
+    python relay_setup.py statusline-check  --settings F --relay DIR
+    python relay_setup.py free-models-apply --relay DIR [--owner]
 
 Exit codes: 0 done (or nothing to do), 2 a file could not be read or understood (nothing was changed).
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
+import io
 import json
 import os
 import re
@@ -490,7 +496,7 @@ def cmd_claude_md_remove(a) -> int:
 # ---- config.json
 
 # sections added after the first packs; an update keeps config.json, so an older one lacks them
-UPGRADE_SECTIONS = ("judge", "shared", "helpers")
+UPGRADE_SECTIONS = ("judge", "shared", "helpers", "switch")   # switch: real steps for the switch question (5.2, rule 219)
 # keys added later inside router_v5: added when missing, never changed (the values friends get from a new pack)
 ROUTER_V5_KEYS = {"send_private": False, "code_followups": "chat", "first_haiku_min": 0.92, "first_think": True,
                   "first_effort": {"haiku": "high"}}
@@ -567,6 +573,175 @@ def cmd_config_init(a) -> int:
     return 0
 
 
+# ---- settings.json statusLine: Relay's line in the `claude` terminal (rule 102, 4 Dec 2026). Added only when he
+# has no status line; an existing one is never overwritten. --wrap keeps his: its command is saved in
+# <relay>/data/statusline_next.json and hooks/statusline.py prints its output first, Relay's line under it.
+# statusline-remove puts his own back exactly as it was.
+
+STATUSLINE_SCRIPT = "statusline.py"
+STATUSLINE_NEXT = "statusline_next.json"
+
+
+def _short_path(path: str) -> str:
+    """Windows: the 8.3 form of a path with spaces, so the command needs no quotes in Git Bash or PowerShell."""
+    if os.name != "nt" or " " not in path:
+        return path
+    try:
+        import ctypes
+        buf = ctypes.create_unicode_buffer(1024)
+        n = ctypes.WinDLL("kernel32").GetShortPathNameW(path, buf, 1024)
+        return buf.value if 0 < n < 1024 and " " not in buf.value else path
+    except Exception:
+        return path
+
+
+def statusline_command(python_exe: str, relay_dir: str) -> str:
+    """Forward slashes (Git Bash eats backslashes, code.claude.com/docs/en/statusline.md, Windows configuration).
+    Quotes only when a space is left: PowerShell, used when Git Bash is absent, cannot run a quoted path."""
+    parts = []
+    for p in (python_exe, _hook_path(relay_dir, STATUSLINE_SCRIPT)):
+        p = _short_path(p).replace("\\", "/")
+        parts.append(f'"{p}"' if " " in p else p)
+    return " ".join(parts)
+
+
+def _is_ours(line, relay_dir: str) -> bool:
+    return isinstance(line, dict) and _command_mentions(line.get("command"), _hook_path(relay_dir, STATUSLINE_SCRIPT))
+
+
+def _next_path(relay_dir: str) -> str:
+    return os.path.join(relay_dir, "data", STATUSLINE_NEXT)
+
+
+def statusline_state(data: dict, relay_dir: str) -> str:
+    """none | relay | relay-wrapped | other | off (disableAllHooks turns every status line off)."""
+    if data.get("disableAllHooks") is True:
+        return "off"
+    line = data.get("statusLine")
+    if not line:
+        return "none"
+    if _is_ours(line, relay_dir):
+        return "relay-wrapped" if os.path.exists(_next_path(relay_dir)) else "relay"
+    return "other"
+
+
+def cmd_statusline_add(a) -> int:
+    data = load_settings(a.settings)
+    state = statusline_state(data, a.relay)
+    line = data.get("statusLine")
+    if state in ("relay", "relay-wrapped"):
+        print("Relay's status line is already set")
+        return 0
+    if state == "other" and not a.wrap:
+        print("STATUSLINE: kept yours (Relay never replaces a status line; run statusline-add --wrap to show Relay's "
+              "line under yours)")
+        return 0
+    ours = {"type": "command", "command": statusline_command(a.python, a.relay), "padding": 0}
+    if state == "other":
+        if not isinstance(line, dict) or line.get("type", "command") != "command" or not isinstance(line.get("command"), str):
+            print("STATUSLINE: kept yours (it is not a command Relay can wrap)")
+            return 0
+        os.makedirs(os.path.dirname(_next_path(a.relay)), exist_ok=True)
+        save_settings(_next_path(a.relay), {"command": line["command"], "statusLine": line})
+        for k in ("padding", "refreshInterval"):
+            if k in line:
+                ours[k] = line[k]
+        print("STATUSLINE: wrapped yours (yours first, Relay's line under it)")
+    else:
+        print("STATUSLINE: added Relay's line")
+    data["statusLine"] = ours
+    save_settings(a.settings, data)
+    return 0
+
+
+def cmd_statusline_remove(a) -> int:
+    if not os.path.exists(a.settings):
+        print("no settings.json, nothing to remove")
+        return 0
+    data = load_settings(a.settings)
+    nxt = _next_path(a.relay)
+    if not _is_ours(data.get("statusLine"), a.relay):
+        print("Relay's status line is not set; left the status line alone")
+        if os.path.exists(nxt):
+            os.remove(nxt)
+        return 0
+    saved = None
+    try:
+        with open(nxt, "r", encoding="utf-8") as f:
+            saved = json.load(f).get("statusLine")
+    except (OSError, ValueError, AttributeError):
+        saved = None
+    if isinstance(saved, dict):
+        data["statusLine"] = saved
+        print("STATUSLINE: put your own status line back")
+    else:
+        del data["statusLine"]
+        print("STATUSLINE: removed Relay's line")
+    save_settings(a.settings, data)
+    if os.path.exists(nxt):
+        os.remove(nxt)
+    return 0
+
+
+def cmd_statusline_check(a) -> int:
+    try:
+        data = load_settings(a.settings)
+    except SetupError:
+        print("STATUSLINE: unreadable")
+        return 0
+    print(f"STATUSLINE: {statusline_state(data, a.relay)}")
+    return 0
+
+
+# ---- free AI models for side work (the offload): a choice at install time, for everyone (4 Dec 2026).
+# Windows only for now: Install-Relay.ps1 asks (Relay-Common.ps1), tests and stores the keys (user environment variables), and
+# calls free-models-apply after the copy.
+
+FREE_REACH = "wide"          # offload.reach the installer's yes sets (a pack ships "narrow")
+FREE_OWNER_PRIVACY = "open"  # offload.privacy, the owner's copy only (a friend copy keeps the pack's "strict")
+
+
+def _relay_cli(relay_dir: str, argv: list[str]) -> int:
+    """relay._cli(argv) from the copy's own Relay folder, its output held back."""
+    sys.path.insert(0, relay_dir)
+    try:
+        import relay
+        with contextlib.redirect_stdout(io.StringIO()):
+            return int(relay._cli(argv))
+    finally:
+        if relay_dir in sys.path:
+            sys.path.remove(relay_dir)
+
+
+def free_models_apply(relay_dir: str, owner: bool, cli=None) -> list[str]:
+    """offload.reach "wide" (and offload.privacy "open" on the owner's copy only) in this copy's config.json, then
+    `relay offload on`. Raises SetupError when the config cannot be written (then it is not switched on)."""
+    path = os.path.join(relay_dir, "config.json")
+    cfg = _load_config(path)
+    if not isinstance(cfg, dict):
+        raise SetupError(f"{path} does not hold a JSON object; left untouched")
+    off = cfg.get("offload")
+    if not isinstance(off, dict):
+        off = cfg["offload"] = {}
+    off["reach"] = FREE_REACH
+    if owner:
+        off["privacy"] = FREE_OWNER_PRIVACY
+    _save_config(path, cfg)
+    try:
+        rc = (cli or _relay_cli)(relay_dir, ["offload", "on"])
+    except Exception as e:  # the config is written; only the switch failed
+        raise SetupError(f"relay offload on did not run ({type(e).__name__})")
+    if rc != 0:
+        raise SetupError(f"relay offload on answered with code {rc}")
+    return ["free models: switched on (reach " + FREE_REACH + (", privacy " + FREE_OWNER_PRIVACY if owner else "") + ")"]
+
+
+def cmd_free_models_apply(a) -> int:
+    for line in free_models_apply(a.relay, bool(a.owner)):
+        print(line)
+    return 0
+
+
 def main(argv=None) -> int:
     for s in (sys.stdout, sys.stderr):
         try:
@@ -610,6 +785,21 @@ def main(argv=None) -> int:
     p.add_argument("--config", required=True)
     p.add_argument("--defaults", required=True)
     p.set_defaults(fn=cmd_config_upgrade)
+    p = sub.add_parser("statusline-add")
+    p.add_argument("--settings", required=True)
+    p.add_argument("--python", required=True)
+    p.add_argument("--relay", required=True)
+    p.add_argument("--wrap", action="store_true")
+    p.set_defaults(fn=cmd_statusline_add)
+    p = sub.add_parser("free-models-apply")
+    p.add_argument("--relay", required=True)
+    p.add_argument("--owner", action="store_true")
+    p.set_defaults(fn=cmd_free_models_apply)
+    for name, fn in (("statusline-remove", cmd_statusline_remove), ("statusline-check", cmd_statusline_check)):
+        p = sub.add_parser(name)
+        p.add_argument("--settings", required=True)
+        p.add_argument("--relay", required=True)
+        p.set_defaults(fn=fn)
     a = ap.parse_args(argv)
     try:
         return a.fn(a)

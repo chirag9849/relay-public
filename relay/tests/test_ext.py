@@ -60,8 +60,17 @@ class ManifestTests(unittest.TestCase):
         src = (EXT / "content.js").read_text(encoding="utf-8")
         src = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
         src = re.sub(r"^\s*//.*$", "", src, flags=re.M)
+        # J22: exactly one key listener, onMemoryKey on the window (Alt+M and the keys typed in the Relay Memory
+        # panel); preventDefault only inside it, and it never reads or touches the message box.
+        key_fn = re.search(r"\n  function onMemoryKey\(e\) \{\n.*?\n  \}\n", src, flags=re.S)
+        self.assertIsNotNone(key_fn, "the one key listener")
+        hook = "on(window, 'keydown', onMemoryKey, true)"
+        self.assertEqual(src.count(hook), 1)
+        for bad in ("composerEl", "readDraft", "SEL.composer", "setComposerText", "SEL.send"):
+            self.assertNotIn(bad, key_fn.group(0), bad)
+        rest = src.replace(key_fn.group(0), "\n").replace(hook, "")
         for bad in ("'keydown'", '"keydown"', "'keyup'", '"keyup"', "'keypress'", '"keypress"', "preventDefault", ".submit("):
-            self.assertNotIn(bad, src.replace("new KeyboardEvent('keydown'", ""), bad)
+            self.assertNotIn(bad, rest.replace("new KeyboardEvent('keydown'", ""), bad)
         self.assertNotIn("SEL.send)." + "click", src)
         self.assertNotIn("sk-ant", src)
 
@@ -234,6 +243,44 @@ class LogicTests(unittest.TestCase):
             text = (EXT / name).read_text(encoding="utf-8").lower()
             for bad in ("used this month", "saving about", "rs 300", "relay: on the best pick"):
                 self.assertNotIn(bad, text, name)
+
+    def test_memory_rows_check_every_field(self):
+        ans = ("{ok:true,clear_match:false,results:[{id:'a1',title:'<img src=x onerror=alert(1)>',label:'Claude.ai',"
+               "when:'2026-12-04T10:00:00Z',snippet:'made up okapi text',marks:[[10,15]],url:'https://claude.ai/chat/a1',"
+               "page_url:'http://127.0.0.1:8740/?chat=a1',resume_cmd:''},"
+               "{id:5,title:7,url:'javascript:alert(1)',page_url:'https://evil.example/'},"
+               "{id:'c3',title:'Code run',label:'Claude Code',when:'yesterday',snippet:3,marks:'x',url:'',"
+               "page_url:'http://127.0.0.1:8741/?chat=c3',resume_cmd:'claude --resume c3'},null,'junk']}")
+        rows = self.run_node(f"L.memoryRows({ans})")
+        self.assertEqual(len(rows), 2)                     # the row with nowhere safe to go is left out
+        self.assertEqual(rows[0]["title"], "<img src=x onerror=alert(1)>")   # text, drawn with textContent
+        self.assertEqual(rows[0]["date"], "4 Dec 2026")
+        self.assertEqual(rows[1]["snippet"], "")
+        self.assertEqual(rows[1]["marks"], [])
+        self.assertEqual(rows[1]["date"], "yesterday")
+        self.assertEqual(self.run_node("L.memoryRows(null)"), [])
+        self.assertEqual(self.run_node("L.memoryRows({results:'x'})"), [])
+
+    def test_mark_parts_are_safe(self):
+        self.assertEqual(self.run_node("L.markParts('find the okapi and the zebra',[[9,14],[23,28]])"),
+                         [{"text": "find the ", "bold": False}, {"text": "okapi", "bold": True},
+                          {"text": " and the ", "bold": False}, {"text": "zebra", "bold": True}])
+        self.assertEqual(self.run_node("L.markParts('abcdef',[[1,4],[2,5]])"),
+                         [{"text": "a", "bold": False}, {"text": "bcde", "bold": True}, {"text": "f", "bold": False}])
+        self.assertEqual(self.run_node("L.markParts('abcdef',[[4,1],[3,99],[-5,1],['1',2],null])"),
+                         [{"text": "a", "bold": True}, {"text": "bc", "bold": False}, {"text": "def", "bold": True}])
+        self.assertEqual(self.run_node("L.markParts('no marks here',[])"), [{"text": "no marks here", "bold": False}])
+        self.assertEqual(self.run_node("L.markParts(null,[[0,3]])"), [])
+
+    def test_memory_open(self):
+        self.assertEqual(self.run_node("L.memoryOpen({url:'https://claude.ai/chat/a1',page_url:'http://127.0.0.1:8740/?chat=a1'},false)"),
+                         {"href": "https://claude.ai/chat/a1", "newTab": False})
+        self.assertEqual(self.run_node("L.memoryOpen({url:'https://claude.ai/chat/a1'},true)"),
+                         {"href": "https://claude.ai/chat/a1", "newTab": True})
+        self.assertEqual(self.run_node("L.memoryOpen({url:'',page_url:'http://127.0.0.1:8740/?chat=c3'},false)"),
+                         {"href": "http://127.0.0.1:8740/?chat=c3", "newTab": True})
+        self.assertIsNone(self.run_node("L.memoryOpen({url:'https://evil.example/',page_url:'javascript:x'},false)"))
+        self.assertIsNone(self.run_node("L.memoryOpen(null,false)"))
 
     def test_paused_plan_has_no_rec(self):
         r = self.run_node("L.normalizePlan({paused:true,rec:'sonnet',ask:false,options:{}})")

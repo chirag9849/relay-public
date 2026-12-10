@@ -8,7 +8,7 @@
   removes only the three Relay hook entries, the Code tab add-on's folder in CLAUDE_CODE_PLUGIN_DIRS, the env values
   Relay set that you have not changed, the "relay" tools entry in .claude.json (only if it points at this install) and
   the Relay block in CLAUDE.md, asks before removing Relay's API key (RELAY_ANTHROPIC_API_KEY; ANTHROPIC_API_KEY is
-  never removed), and deletes the install folder (not when settings.json could not be changed, so no hook is left
+  never removed) and the free-model keys it saved (GROQ_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY), and deletes the install folder (not when settings.json could not be changed, so no hook is left
   pointing at a missing file). Your autoCompactWindow, agents, skills and plugins stay (it prints
   how to remove them).
 #>
@@ -22,7 +22,9 @@ param(
     [string]$PythonExe = '',
     [switch]$KeepKey,              # do not ask about Relay's API key, keep it
     [switch]$RemoveKey,            # do not ask, remove Relay's API key (RELAY_ANTHROPIC_API_KEY)
-    [string]$TaskName = ''         # the sign-in task that starts the server (default: "Relay Server"; none in a throwaway run)
+    [string]$TaskName = '',        # the sign-in task that starts the server (default: "Relay Server"; none in a throwaway run)
+    [string]$DeskTaskName = '',    # the one that starts the desk helper (default: "Relay Desk Helper"; none in a throwaway run)
+    [string]$WatchTaskName = ''    # the one that starts the game watcher (default: "Relay Game Watch"; none in a throwaway run)
 )
 
 $ErrorActionPreference = 'Stop'
@@ -42,6 +44,8 @@ if (-not $StartMenuDir) {
 }
 $isOwn = [IO.Path]::GetFullPath($ProfileDir).TrimEnd('\') -eq [IO.Path]::GetFullPath($env:USERPROFILE).TrimEnd('\')
 if (-not $TaskName -and $isOwn) { $TaskName = 'Relay Server' }
+if (-not $DeskTaskName -and $isOwn) { $DeskTaskName = 'Relay Desk Helper' }
+if (-not $WatchTaskName -and $isOwn) { $WatchTaskName = 'Relay Game Watch' }
 $ClaudeDir = Join-Path $ProfileDir '.claude'
 $Here = $PSScriptRoot
 $script:StepNo = 0
@@ -131,6 +135,18 @@ function Invoke-UninstallKeyStep([bool]$Keep, [bool]$Remove) {
     }
 }
 
+# The free-model keys (Groq, Gemini, OpenRouter): the install step and the Relay window save each in the user variable its
+# provider reads. They are Relay's to remove: -KeepKey keeps them, -RemoveKey removes them without asking.
+$FreeKeyVars = @('GROQ_API_KEY', 'GEMINI_API_KEY', 'OPENROUTER_API_KEY')
+function Invoke-UninstallFreeKeys([bool]$Keep, [bool]$Remove) {
+    $present = @($FreeKeyVars | Where-Object { Get-SavedVar $_ })
+    if ($present.Count -eq 0) { Say 'No free-model key is saved (GROQ_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY).'; return }
+    if ($Keep) { Say ('Kept ' + ($present -join ', ') + ' (-KeepKey).'); return }
+    $yes = $Remove
+    if (-not $yes) { $yes = (Read-Host -Prompt ('  Also remove the free-model keys Relay saved (' + ($present -join ', ') + ') from this PC? (Y/N)')) -match '^[Yy]' }
+    if ($yes) { foreach ($v in $present) { Set-UserVar $v $null; Say ('Removed ' + $v + '.') } } else { Say 'Kept.' }
+}
+
 Write-Host ''
 Write-Host 'Relay uninstaller' -ForegroundColor Green
 Write-Host ('Removing Relay from: ' + $Target)
@@ -147,13 +163,17 @@ foreach ($name in 'Relay Server.lnk', 'Relay Desk Helper.lnk') {
     $p = Join-Path $StartupDir $name
     if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force; Say ("Removed $name") } else { Say ("$name was not there") }
 }
-if ($TaskName) {
+# the game watcher's shortcut is made only where the watcher is installed: only Relay's own is removed
+$p = Join-Path $StartupDir 'Relay Game Watch.lnk'
+if ((Test-Path -LiteralPath $p) -and (Test-OwnShortcut $p $Target)) { Remove-Item -LiteralPath $p -Force; Say 'Removed Relay Game Watch.lnk' }
+foreach ($tn in @($TaskName, $DeskTaskName, $WatchTaskName)) {
+    if (-not $tn) { continue }
     # only Relay's own sign-in task: one of the same name that starts something outside this folder stays
-    $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    $task = Get-ScheduledTask -TaskName $tn -ErrorAction SilentlyContinue
     $ours = @($task.Actions | Where-Object { $_.Arguments -and $_.Arguments.IndexOf($Target.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) -ge 0 })
     if ($task -and $ours.Count) {
-        try { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction Stop; Say ('Removed the sign-in task "' + $TaskName + '"') }
-        catch { Warn ('Could not remove the sign-in task "' + $TaskName + '". You can delete it in Task Scheduler.') }
+        try { Unregister-ScheduledTask -TaskName $tn -Confirm:$false -ErrorAction Stop; Say ('Removed the sign-in task "' + $tn + '"') }
+        catch { Warn ('Could not remove the sign-in task "' + $tn + '". You can delete it in Task Scheduler.') }
     }
 }
 foreach ($item in @(@($DesktopDir, 'Relay.lnk', 'Desktop'), @($StartMenuDir, 'Relay.lnk', 'Start menu'),
@@ -180,6 +200,7 @@ if (-not $py -or -not (Test-Path -LiteralPath $helper)) {
     Warn 'Python or relay_setup.py was not found, so I could not edit your Claude files. Remove by hand: the three Relay hook entries and the relay-router folder in CLAUDE_CODE_PLUGIN_DIRS (settings.json), "relay" under mcpServers (.claude.json), and the block between the relay-pack markers (CLAUDE.md).'
 } else {
     Step 'Removing what Relay added to your Claude Code settings (everything else stays)'
+    foreach ($l in @(& $py.Exe -I $helper statusline-remove --settings (Join-Path $ClaudeDir 'settings.json') --relay $Target)) { Write-Host ('  ' + $l) }
     $out = & $py.Exe -I $helper settings-remove --settings (Join-Path $ClaudeDir 'settings.json') --relay $Target
     $settingsOk = ($LASTEXITCODE -eq 0)
     foreach ($l in @($out)) { Say $l }
@@ -195,6 +216,9 @@ if (-not $py -or -not (Test-Path -LiteralPath $helper)) {
 
 Step 'Your Anthropic API key'
 Invoke-UninstallKeyStep ([bool]$KeepKey) ([bool]$RemoveKey)
+
+Step 'Your free-model keys (Groq, Gemini, OpenRouter)'
+Invoke-UninstallFreeKeys ([bool]$KeepKey) ([bool]$RemoveKey)
 
 Step 'Deleting the install folder'
 if ($isRelay -and -not $settingsOk) {

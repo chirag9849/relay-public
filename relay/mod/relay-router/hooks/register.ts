@@ -3,8 +3,8 @@ import {
   KEEP_PROMPTS, buildInstructions, checkSummary, parseCommand, planCompaction, shouldCompactAtPromptStart,
   statusText, trimMessages,
 } from './trim'
-import { cacheEvent, cacheGate, cacheNote, cacheQuestion, hasNoPlan, readCacheAnswer } from './cache'
-import type { CacheInfo, CacheTarget } from './cache'
+import { cacheEvent, cacheGate, hasNoPlan } from './cache'
+import type { CacheInfo } from './cache'
 import { COLD_INSTRUCTIONS, IDLE_MS, checkNote, coldMessage, fromApi, planCold } from './cold'
 
 // Trim-first compaction (spec section A, trim.ts has the rules and the numbers): between prompts, when the context
@@ -15,31 +15,31 @@ import { COLD_INSTRUCTIONS, IDLE_MS, checkNote, coldMessage, fromApi, planCold }
 // Relay's UserPromptSubmit hook (relay/hooks/route_hook.py) classifies each message he types with plain
 // Python (no model call, no tokens) and writes its plan for the turn to DIR under the session id: for Haiku,
 // Sonnet and Opus how sure Relay is that the model does it well, the effort it would use, the turn's cost and
-// whether it can answer lean, plus its pick. This mod applies the plan before any model request is made:
-//  1. Default mode (rules 45 and 47): when Relay's pick differs from his model, it asks him in the app's
-//     own question dialog (no tokens) with all three models, each with its confidence, effort and cost, the
-//     pick first. His choice sets the turn's model and effort. "Relay picks for the rest of this chat" stops
-//     the question for that chat.
-//  2. Automatic modes ("mode decider"): it switches down without asking, only when that saves.
-//  3. Lean answers (rule 46): a simple, self-contained message is answered with one $.model.complete
-//     call with only his message and his style rules, about 1,000 tokens instead of Claude Code's 100,000. If
-//     the model says it needs tools, files, the web or the chat so far, the turn runs normally on that model.
-//  4. In the testing period it asks him once per chat and model how the answer was. His choices go to EVENTS
-//     for the hook to record, so Relay learns from them.
+// whether it can answer lean, plus its pick. This mod reads the plan before any model request is made.
+// It never asks anything in the chat (owner, 4 Dec 2026: "Anything that is shown in chat ... is something to be
+// removed. A person can choose what they want to do."). Relay's choices (the model x effort table, a Fable pick as
+// a highlight, the stay-or-switch cost note and the switch on his click) live in the Relay chip: the draggable desk
+// helper box in the desktop app and the claude.ai extension chip.
+//  1. Default mode ("ask"): his model and effort stay as he set them. When Relay's pick differs, one quiet status
+//     line names it ("Relay: Fable, high effort suggested · pick it in the Relay box"); nothing when they agree.
+//  2. Automatic modes he chose himself ("mode decider"): it switches down without asking, only when that saves.
+//     A switch that would make Claude re-read a warm chat without winning it back stays on his model.
+//  3. Lean answers (rule 46): in an automatic mode, a simple, self-contained message is answered with one
+//     $.model.complete call with only his message and his style rules, about 1,000 tokens instead of Claude
+//     Code's 100,000. If the model says it needs tools, files, the web or the chat so far, the turn runs normally.
+//  4. Rule 109: no rating question; a status line reminds him he can send "bad".
 // Subagents and turns with no typed text are never touched; a plan older than two minutes is ignored.
 const DATA = 'C:/path/to/relay/data'
 const DIR = `${DATA}/turn_model`
 const EVENTS = `${DATA}/mod_events`
 const STYLE = 'C:/path/to/relay/context/style.md'
 const MAX_AGE_S = 120
-const MODELS = ['haiku', 'sonnet', 'opus']
 const RANK: Record<string, number> = { haiku: 1, sonnet: 2, opus: 3, fable: 4 }
 const NAMES: Record<string, string> = { haiku: 'Haiku', sonnet: 'Sonnet', opus: 'Opus', fable: 'Fable' }
 // The ids the API reports for a lean answer's usage (27 Nov 2026 models).
 const IDS: Record<string, string> = { haiku: 'claude-haiku-5-5', sonnet: 'claude-sonnet-5-5' }
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
 const NEEDS_FULL = 'RELAY_NEEDS_FULL'
-const RELAY_PICKS = 'Relay picks for the rest of this chat'
 const LEAN_SYSTEM = `You are Claude, answering the user inside Claude Code through the Relay router's lean path.
 You have no tools, no files, no web access and no earlier messages: only the message below.
 If a good answer needs any of those (reading or changing the user's files or PC, current facts, prices or news,
@@ -47,7 +47,7 @@ or something said earlier in the chat), reply with exactly ${NEEDS_FULL} and not
 Otherwise answer fully and directly, leading with the answer. Use Markdown where it helps.
 Never use em dashes or en dashes. Never invent facts; use [placeholders] for details you do not know.`
 
-type Option = { conf?: number; checks?: number; effort?: string; cost?: number | null; lean?: boolean }
+type Option = { conf?: number; checks?: number; effort?: string; cost?: number | null; lean?: boolean; why?: string }
 type Choice = {
   model: string | null
   task?: number
@@ -75,18 +75,9 @@ function family(model: string): string {
   return 'opus'
 }
 
-function pct(x: number | undefined): string {
-  return x === undefined ? '?' : `${Math.round(x * 100)}%`
-}
-
 // The word he sees: the app calls xhigh "Extra". The id sent to the model stays xhigh.
 function effortWord(effort: string | undefined): string {
   return effort === 'xhigh' ? 'extra' : effort ?? 'default'
-}
-
-function money(x: number | null | undefined): string {
-  if (x === undefined || x === null) return 'cost unknown'
-  return x < 0.01 ? `about $${x.toFixed(4)}` : `about $${x.toFixed(2)}`
 }
 
 let style: string | undefined  // his style rules, read once
@@ -102,11 +93,13 @@ async function record($: EngineInterface, ev: Record<string, unknown>): Promise<
 
 // Automatic modes and short follow-ups: no question; only down from his model unless allow_up, and only
 // when the hook's prices say the switch saves. Rule 108: on a chat whose model is warm, a switch that
-// wins its re-read back within a few messages goes ahead; one that does not asks him to stay or switch.
+// wins its re-read back within a few messages goes ahead; one that does not stays on his model (no question in
+// the chat: the stay-or-switch note is in the Relay chip).
 async function autoPlan($: EngineInterface, c: Choice, cur: string): Promise<Plan | null> {
   const want = c.model === 'top' ? (rank(cur) >= 3 ? cur : 'opus') : family(String(c.model))
   const opt = c.options?.[want] ?? {}
   if (want === cur) return null
+  if (want === 'fable') return null // rule 221: Fable is only ever his own choice (in the Relay chip), never automatic
   const up = rank(want) > rank(cur)
   if (up && !c.allow_up) return null
   const lean = !!c.lean && !up && rank(want) <= 2
@@ -116,75 +109,21 @@ async function autoPlan($: EngineInterface, c: Choice, cur: string): Promise<Pla
   const gate = cacheGate(c.cache, cur, want, lean)
   if (!up && gate.kind !== 'note' && cw !== undefined && cc !== undefined && cw > 0.75 * cc) return null // no real saving
   const plan = { model: want, effort: opt.effort, lean }
-  if (gate.kind === 'ask') return (await cacheAsk($, c, cur, want, gate.e, 'auto')) ? plan : null
+  if (gate.kind === 'ask') {
+    await record($, cacheEvent('stay', cur, want, gate.e, c.task, 'auto'))
+    return null
+  }
   return plan
 }
 
-// Rule 108: the one-line stay or switch question; staying is first and is what a dismissal means.
-async function cacheAsk($: EngineInterface, c: Choice, cur: string, want: string, e: CacheTarget,
-                        where: string): Promise<boolean> {
-  const { q, options } = cacheQuestion(cur, want, e, c.cache?.tokens)
-  let ans = ''
-  try {
-    ans = await $.ui.ask(q, { options, header: 'Relay' })
-  } catch {
-    ans = '' // dismissed, or nobody to ask: stay
-  }
-  const choice = readCacheAnswer(ans)
-  await record($, cacheEvent(choice, cur, want, e, c.task, where))
-  return choice === 'switch'
-}
-
-async function askPlan($: EngineInterface, c: Choice, cur: string, t: Turn,
-                       relayPicks: Set<string>): Promise<Plan | null> {
-  const opts = c.options ?? {}
+// Default mode ("ask"): never a question in the chat. The status line he sees when Relay's pick differs from his
+// model, or undefined when they agree. He picks in the Relay chip; this turn runs on his own model and effort.
+function suggestion(c: Choice, cur: string): string | undefined {
+  if (!c.model || c.model === 'top') return undefined
   const rec = family(String(c.model))
-  if (rec === cur) return null // Relay agrees with his model: no question
-  const recPlan: Plan = { model: rec, effort: opts[rec]?.effort, lean: !!opts[rec]?.lean }
-  // Rule 108: a switch that would not win back the chat's re-read asks only stay or switch.
-  const gate = cacheGate(c.cache, cur, rec, recPlan.lean)
-  if (gate.kind === 'ask') {
-    return (await cacheAsk($, c, cur, rec, gate.e, relayPicks.has(t.sid) ? 'relay_picks' : 'ask')) ? recPlan : null
-  }
-  if (relayPicks.has(t.sid)) return recPlan
-  const order = [rec, ...MODELS.filter(m => m !== rec)]
-  const label = (m: string): string => {
-    const o = opts[m] ?? {}
-    return `${NAMES[m]}, ${o.effort ?? 'default'} effort, ${pct(o.conf)} sure, ${money(o.cost)}${m === rec ? ' (Recommended)' : ''}`
-  }
-  const labels = order.map(label)
-  const last = MODELS.includes(cur) ? RELAY_PICKS : `Keep ${NAMES[cur] ?? cur}`
-  const checks = MODELS.map(m => opts[m]?.checks ?? 0).reduce((a, b) => Math.max(a, b), 0)
-  const basis = checks > 0 ? ` (from ${checks} past checks of this kind of task and your ratings)` : ''
-  const q = `Relay: ${c.why ?? 'this task'}. How sure Relay is that each model does this well: ` +
-    MODELS.map(m => `${NAMES[m]} ${pct(opts[m]?.conf)}`).join(', ') + `${basis}.` +
-    `${gate.kind === 'note' ? cacheNote(rec, gate.e) : ''} Which model should answer?`
-  let ans = ''
-  try {
-    ans = await $.ui.ask(q, { options: [...labels, last], header: 'Relay' })
-  } catch {
-    ans = '' // dismissed, or nobody to ask (a -p run): keep his model
-  }
-  let picked: string | null = null
-  if (ans === RELAY_PICKS) {
-    relayPicks.add(t.sid)
-    picked = rec
-  } else if (ans && !ans.startsWith('Keep ')) {
-    picked = MODELS.find(m => ans.toLowerCase().startsWith(m)) ??
-      MODELS.find(m => ans.toLowerCase().includes(m)) ?? null
-  }
-  await record($, { event: picked ? 'choice' : 'dismissed', picked, recommended: rec, current: cur,
-    task: c.task, answer: ans.slice(0, 200) })
-  // Picking a bigger model than Relay's pick is a "No" to the pick for this kind of task.
-  if (picked && rank(picked) > rank(rec) && rank(rec) <= 2) {
-    await record($, { event: 'declined', task: c.task, model: rec })
-  }
-  if (!picked) return null
-  let effort = opts[picked]?.effort
-  // typed under "Other", e.g. "sonnet, xhigh effort": longest level names first, so xhigh is not read as high
-  const said = ['xhigh', 'max', 'high', 'medium', 'low'].find(x => ans.toLowerCase().includes(`${x} effort`))
-  if (said && !ans.startsWith(NAMES[picked] ?? '')) effort = said
-  return { model: picked === cur ? null : picked, effort, lean: !!opts[picked]?.lean && picked !== cur }
+  if (rec === cur) return undefined
+  const effort = c.options?.[rec]?.effort
+  return `Relay: ${NAMES[rec] ?? rec}${effort ? `, ${effortWord(effort)} effort` : ''} suggested · pick it in the Relay box`
 }
 
 async function leanAnswer($: EngineInterface, want: string, text: string, effort: string | undefined) {
@@ -358,7 +297,6 @@ export const register: Register = on => {
   const turns = new Map<string, Turn>()           // turnId -> the hook's plan
   const used = new Map<string, number>()          // sid -> when the plan its last decided turn used was written
   const decided = new Map<string, Plan | null>()  // turnId -> what this turn runs on (null: as he set it)
-  const relayPicks = new Set<string>()             // sessions where he said "Relay picks for the rest"
 
   on('session.start', async ($, e, next) => {
     const r = await next(e)
@@ -478,7 +416,12 @@ export const register: Register = on => {
       let plan: Plan | null = null
       try {
         const cur = family(e.model)
-        plan = t.choice.ask ? await askPlan($, t.choice, cur, t, relayPicks) : await autoPlan($, t.choice, cur)
+        if (t.choice.ask) {
+          const line = suggestion(t.choice, cur)   // his model stays; the choice is his, in the Relay chip
+          if (line) $.ui.status(line)
+        } else {
+          plan = await autoPlan($, t.choice, cur)
+        }
       } catch {
         plan = null
       }

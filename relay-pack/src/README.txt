@@ -3,7 +3,7 @@ RELAY KIT
 
 Quick start (about 10 to 15 minutes, once)
 ------------------------------------------
-Have ready: the 6-digit PIN from the person who invited you, and your own Anthropic API key with some credit
+Have ready: the PIN from the person who invited you (like ABCD-2345), and your own Anthropic API key with some credit
 (create one at https://console.anthropic.com/settings/keys; the key is required).
 1. Unzip RelaySetup.zip, open the folder and double-click Install-Relay.cmd. Keep the window open until its last
    line says "Relay is installed". Ignore any "restart your shell" line: the window hides them.
@@ -233,6 +233,13 @@ What is pooled with other Relay users, as numbers only (counts and daily totals)
   came from. The figure shown publicly is the pooled one for everyone, and shows no dollar amounts. Only days from the
   moment Relay was activated on your PC are counted. Turn this off with "shared": {"savings": false}, or turn all
   sharing off with "shared": {"enabled": false}.
+- Your daily use counts (from Relay 5.2). With the same round Relay sends, for each of the last 40 days since Relay was
+  activated on your PC: how many messages Relay picked a model for, how many times its pick was on your screen, how
+  many of those you followed (the model you used was the pick or one step from it), how many picks were Haiku,
+  Sonnet, Opus and Fable, and your Relay version. Numbers only: no words, no file names, no paths, no chat names, no
+  times finer than the day. The same proof as above goes with them, so the person who gave you Relay sees these counts
+  next to your invite, to see whether Relay works for you. Nobody else sees them. Turn this off with
+  "shared": {"friend_stats": false}, or turn all sharing off with "shared": {"enabled": false}.
 
 Sharing your messages (the person who gave you Relay decides, you can stop)
 -----------------------------------------------------------------------------
@@ -261,6 +268,13 @@ switched on (it sends no data, but like any request it shows the service your IP
 the invite service the same question as the hourly access check (is an update out, is your invite still valid); and the Update
 button, which downloads the new version. Relay listens only on this PC (127.0.0.1, port 8765).
 
+Free AI models for side work (your choice, asked once at install)
+-----------------------------------------------------------------
+- Claude hands small side tasks (summaries, rewording, boilerplate) to free AI models and checks the result. This saves Claude usage.
+- The side task is sent, and text files from this PC that Claude passes along for it (inside your working folder only). Passwords, keys, codes, card, bank and ID numbers and health details are never sent, in a file or anywhere else.
+- It needs one free key (Groq: console.groq.com, no card); a Gemini key and an OpenRouter key are extra. Keys stay in your user environment variables.
+- The default at install is no. Switch it on or off, and add or change a key, any time in the Relay window ("Free models").
+
 Switching things off
 --------------------
 Open %LOCALAPPDATA%\Relay\config.json in Notepad. Inside the section named below, change "enabled": true to false.
@@ -270,6 +284,7 @@ Open %LOCALAPPDATA%\Relay\config.json in Notepad. Inside the section named below
 - Sharing off: "shared": {"enabled": false}. Nothing more is pooled, and at its next round Relay removes the combined
   counts. You can also install with -NoShare.
 - Only the saving totals off: "shared": {"savings": false}. The rating counts carry on.
+- Only the daily use counts off: "shared": {"friend_stats": false}. The rest carries on.
 - Paid picking off: "smart_router": {"enabled": false}. Relay picks from its built-in rules and the handover button
   stops working.
 - Helper notes and models off: in "helpers", change "handoff" (both notes), "bar" (the quality note) or "model_hook" (helper

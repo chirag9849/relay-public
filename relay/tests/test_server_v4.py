@@ -39,8 +39,10 @@ class V4Case(V3Case):
         p.start()
         self.addCleanup(p.stop)
 
-    def get_json(self, path, origin=None):
-        headers = {"Origin": origin} if origin else {}
+    def get_json(self, path, origin=None, headers=None):
+        headers = dict(headers or {})
+        if origin:
+            headers["Origin"] = origin
         status, hdrs, payload = self.call("GET", path, headers=headers)
         return status, hdrs, (json.loads(payload) if payload else None)
 
@@ -272,6 +274,171 @@ class TestDraft(V4Case):
             if p.is_file():
                 self.assertNotIn(b"ZEBRA-QUOKKA", p.read_bytes(), str(p))
         self.assertEqual(self.httpd.route_cache, {})
+
+
+HELPER = {"X-Relay-Client": "deskhelper"}     # what the desk helper sends with every request
+
+
+class TestMemoryRoutes(V4Case):
+    """J22: /memory/status and /memory/search for the extension's Relay Memory panel. Made-up chat text only."""
+
+    def get_json(self, path, origin=None, headers=None):
+        """A local call without an Origin is the desk helper here, so it names itself unless the test says otherwise."""
+        if origin is None and headers is None:
+            headers = HELPER
+        return super().get_json(path, origin=origin, headers=headers)
+
+    def setUp(self):
+        super().setUp()
+        import chatsearch_bridge as bridge
+        from tests.test_chatsearch_bridge import made_up_result, page_on_second_port
+        self.bridge = bridge
+        bridge.forget()
+        bridge._ensure["at"] = None
+        self.addCleanup(bridge.forget)
+        hold, p, self.page = page_on_second_port(results=[made_up_result(title="ZEBRAQUOKKA travel plans")])
+        self.addCleanup(hold.close)
+        self.addCleanup(self.page.close)
+        self.command = mock.Mock(return_value=None)
+        for name, value in (("PAGE_PORT", p), ("PAGE_PORTS", 2), ("_command", self.command)):
+            patch = mock.patch.object(bridge, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_without_the_bridge_both_routes_say_not_installed(self):
+        with mock.patch.dict(sys.modules, {"chatsearch_bridge": None}):   # a friend pack: the module is not there
+            for path in ("/memory/status", "/memory/search?q=okapi+notes"):
+                status, _, body = self.get_json(path)
+                self.assertEqual((status, body), (200, {"ok": False, "why": "not_installed"}), path)
+        self.assertEqual(self.page.seen, [])
+
+    def test_search_answers_and_the_words_are_never_logged_or_stored(self):
+        self.httpd.verbose = True
+        err = io.StringIO()
+        with redirect_stderr(err):
+            status, _, body = self.get_json("/memory/search?q=ZEBRAQUOKKA%20okapi&limit=50", origin=EXT_ORIGIN)
+            self.get_json("/memory/status", origin=EXT_ORIGIN)
+        self.assertEqual(status, 200)
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["results"][0]["title"], "ZEBRAQUOKKA travel plans")
+        self.assertEqual(self.page.queries[-1]["limit"], ["20"])
+        self.assertIn("/memory/search?(hidden)", err.getvalue())      # the request line was written, without the words
+        self.assertNotIn("ZEBRAQUOKKA", err.getvalue())
+        self.assertNotIn("okapi", err.getvalue())
+        for p in Path(self.tmp.name).rglob("*"):
+            if p.is_file():
+                self.assertNotIn(b"ZEBRAQUOKKA", p.read_bytes(), str(p))
+        self.assertEqual(self.httpd.route_cache, {})
+
+    def test_status_and_search_work_while_paused(self):
+        self.post_json("/api/pause", {})
+        status, _, st = self.get_json("/memory/status")
+        self.assertEqual(status, 200)
+        self.assertEqual((st["ok"], st["installed"], st["running"], st["chats"]), (True, True, True, 3))
+        status, _, body = self.get_json("/memory/search?q=okapi")
+        self.assertEqual(status, 200)
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["results"][0]["url"], "https://claude.ai/chat/a1")
+
+    def test_one_character_makes_no_call(self):
+        _, _, body = self.get_json("/memory/search?q=o")
+        self.assertEqual(body, {"ok": True, "clear_match": True, "total": 0, "results": []})
+        self.assertEqual(self.page.queries, [])
+
+    def test_other_websites_are_refused(self):
+        for origin in ("https://claude.ai", "https://evil.example", "null"):
+            self.assertEqual(self.get_json("/memory/search?q=okapi", origin=origin)[0], 403)
+            self.assertEqual(self.get_json("/memory/status", origin=origin)[0], 403)
+        self.assertEqual(self.page.queries, [])
+
+    # ---- J22 review: a GET with no Origin was enough, so a website could start a search or the page (an <img>,
+    # a link, a no-cors fetch). Now only the extension's Origin or a named local helper, never a cross-site request.
+
+    def assert_refused(self, **kw):
+        self.command.reset_mock()
+        for path in ("/memory/search?q=okapi+notes", "/memory/status"):
+            status, _, body = self.get_json(path, **kw)
+            self.assertEqual(status, 403, (path, kw))
+            self.assertIn("error", body)
+        self.assertEqual(self.page.queries, [], kw)          # nothing searched
+        self.command.assert_not_called()                     # and nothing looked up to start the page
+
+    def test_a_plain_get_without_origin_or_client_header_is_refused(self):
+        self.assert_refused(headers={})
+        self.assert_refused(headers={"X-Relay-Client": "someone-else"})
+        self.assert_refused(headers={"X-Relay-Client": ""})
+
+    def test_a_cross_site_browser_request_is_refused_even_with_the_header(self):
+        for site in ("cross-site", "same-site", "Cross-Site"):
+            self.assert_refused(headers={"X-Relay-Client": "deskhelper", "Sec-Fetch-Site": site})
+            self.assert_refused(headers={"Sec-Fetch-Site": site, "Sec-Fetch-Mode": "no-cors", "Sec-Fetch-Dest": "image"})
+
+    def test_another_origin_is_refused_even_with_the_header(self):
+        for origin in ("https://evil.example", "http://127.0.0.1:8765", "chrome-extension://" + "x" * 32, "null"):
+            self.assert_refused(origin=origin, headers={"X-Relay-Client": "extension"})
+
+    def test_the_desk_helper_and_the_extension_are_allowed(self):
+        for kw in ({"headers": HELPER},
+                   {"headers": {"X-Relay-Client": "extension", "Sec-Fetch-Site": "none"}},
+                   {"headers": {"X-Relay-Client": "deskhelper", "Sec-Fetch-Site": "same-origin"}},
+                   {"origin": EXT_ORIGIN, "headers": {}},
+                   {"origin": EXT_ORIGIN, "headers": {"Sec-Fetch-Site": "cross-site", "X-Relay-Client": "extension"}}):
+            status, _, body = self.get_json("/memory/search?q=okapi", **kw)
+            self.assertEqual((status, body["ok"]), (200, True), kw)
+            status, _, st = self.get_json("/memory/status", **kw)
+            self.assertEqual((status, st["running"]), (200, True), kw)
+
+    def test_the_preflight_names_the_client_header_for_the_extension_only(self):
+        status, hdrs, _ = self.call("OPTIONS", "/memory/search?q=okapi", headers={
+            "Origin": EXT_ORIGIN, "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Headers": "x-relay-client"})
+        self.assertEqual(status, 204)
+        self.assertIn("X-Relay-Client", hdrs["access-control-allow-headers"])
+        status, hdrs, _ = self.call("OPTIONS", "/memory/search?q=okapi", headers={
+            "Origin": "https://evil.example", "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Headers": "x-relay-client"})
+        self.assertEqual(status, 403)
+        self.assertNotIn("access-control-allow-headers", hdrs)
+        self.assertEqual(self.page.queries, [])
+
+    def test_words_with_an_apostrophe_or_a_quote_are_hidden_in_full(self):
+        self.httpd.verbose = True
+        err = io.StringIO()
+        with redirect_stderr(err):
+            self.get_json("/memory/search?q=don't%20ZEBRAQUOKKA&limit=5")
+            self.get_json("/memory/search?q=it's\"OKAPIWORD\"x")
+            self.get_json("/memory/search?q='LEADINGWORD")
+        log = err.getvalue()
+        self.assertEqual(log.count("/memory/search?(hidden)"), 3, log)
+        for word in ("ZEBRAQUOKKA", "OKAPIWORD", "LEADINGWORD", "limit", "don"):
+            self.assertNotIn(word, log)
+        self.assertIn('?(hidden) HTTP/1.1"', log)                # the rest of the request line stays readable
+
+    def test_the_log_pattern_on_its_own(self):
+        hide = lambda line: server._MEMORY_QUERY.sub(r"\1?(hidden)", line)
+        self.assertEqual(hide('"GET /memory/search?q=don\'t%20go&limit=8 HTTP/1.1" 200 -'),
+                         '"GET /memory/search?(hidden) HTTP/1.1" 200 -')
+        self.assertEqual(hide('"GET /memory/search?q=a\'b" 400 -'), '"GET /memory/search?(hidden)" 400 -')
+        self.assertEqual(hide('"GET /memory/status HTTP/1.1" 200 -'), '"GET /memory/status HTTP/1.1" 200 -')
+
+
+
+class TestMemoryClientsMatchTheServer(unittest.TestCase):
+    """J23 (the desk helper's Search chats) never goes out without J22 (the server's /memory routes): the pack copies
+    server.py, DeskHelper.ps1 and the extension from the same tree, so this checks that tree agrees with itself."""
+
+    def test_every_memory_path_a_client_asks_is_served_and_each_client_names_itself(self):
+        import re
+        clients = {"deskhelper/DeskHelper.ps1": "'X-Relay-Client', 'deskhelper'",
+                   "ext/background.js": "'X-Relay-Client': 'extension'"}
+        for rel, header in clients.items():
+            src = (ROOT / rel).read_text(encoding="utf-8")
+            paths = set(re.findall(r"/memory/[a-z_]+", src))
+            self.assertTrue(paths, rel)
+            self.assertLessEqual(paths, set(server.V3_GET_PATHS), rel)
+            self.assertIn(header, src, rel)
+            name = header.split("'")[-2]
+            self.assertIn(name, server.MEMORY_CLIENTS, rel)
 
 
 if __name__ == "__main__":

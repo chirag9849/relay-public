@@ -13,7 +13,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SHA256_PREFIX = bytes.fromhex("3031300d060960864801650304020105000420")
-GOOD_PIN = "246810"
+GOOD_PIN = "246810"            # an old 6-digit PIN: they keep working
+NEW_PIN = "ABCD2345"           # a new PIN as it is sent (8 capitals, no hyphen)
 REFUSAL = "That PIN did not work. Ask the person who invited you for a new one."
 INVITE = "test-invite"
 
@@ -134,7 +135,7 @@ class FakeService:
                 service.requests.append(seen)
                 if service.reply:
                     status, out = service.reply(body.get("pin"), body.get("pc"))
-                elif body.get("pin") == GOOD_PIN:
+                elif body.get("pin") in (GOOD_PIN, NEW_PIN):
                     status, out = 200, service.key.receipt(body.get("pc"))
                 else:
                     status, out = 403, {"error": REFUSAL}

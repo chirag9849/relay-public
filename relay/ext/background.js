@@ -11,6 +11,14 @@ const DRAFT_LIMIT_MS = 1500;
 const GET_LIMIT_MS = 1500;
 const CHAT_TURN_LIMIT_MS = 3000;
 const GET_PATHS = ['/api/status', '/api/pause', '/api/profile_text'];   // the only read-only pages the content script may ask for
+// Relay Memory search (J22): the server may start Chat Search's page (up to 6 s) and then asks it (up to 2.5 s).
+// The words go only into this one request to the local server; nothing of them or the results is stored here.
+// The status asks up to 11 ports at once and answers within about 1 s; it keeps a wider limit than the other GETs.
+const MEMORY_LIMIT_MS = 10000;
+const MEMORY_STATUS_LIMIT_MS = 6000;
+// The server answers /memory/* only for the extension's own origin or a caller that names itself in this header
+// (a website cannot send it without a preflight, which the server refuses).
+const MEMORY_HEADERS = { 'X-Relay-Client': 'extension' };
 
 async function postJson(path, body, limitMs) {
   const ctl = new AbortController();
@@ -32,11 +40,13 @@ async function postJson(path, body, limitMs) {
   }
 }
 
-async function getJson(path, limitMs) {
+async function getJson(path, limitMs, headers) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), limitMs);
   try {
-    const r = await fetch(SERVER + path, { method: 'GET', signal: ctl.signal, cache: 'no-store' });
+    const init = { method: 'GET', signal: ctl.signal, cache: 'no-store' };
+    if (headers) init.headers = headers;
+    const r = await fetch(SERVER + path, init);
     if (!r.ok) return { ok: false, status: r.status };
     return { ok: true, data: await r.json() };
   } catch (e) {
@@ -81,6 +91,14 @@ async function handle(msg) {
     const path = msg.body && msg.body.path;
     if (GET_PATHS.indexOf(path) < 0) return { ok: false, error: 'path' };
     return getJson(path, GET_LIMIT_MS);
+  }
+  if (msg.type === 'memory_status') {
+    return getJson('/memory/status', MEMORY_STATUS_LIMIT_MS, MEMORY_HEADERS);
+  }
+  if (msg.type === 'memory_search') {
+    const q = msg.body && typeof msg.body.q === 'string' ? msg.body.q.slice(0, 500) : '';
+    const n = msg.body && Number.isInteger(msg.body.limit) ? Math.max(1, Math.min(20, msg.body.limit)) : 8;
+    return getJson('/memory/search?q=' + encodeURIComponent(q) + '&limit=' + n, MEMORY_LIMIT_MS, MEMORY_HEADERS);
   }
   if (msg.type === 'picker') {
     // Only one of the three picker names goes out, nothing else from the page.

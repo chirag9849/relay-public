@@ -37,7 +37,9 @@ param(
     [int]$CodePollMs = 3000,             # Code tab: how often GET /rating_due is read
     [string]$ClipFile = '',              # tests only: "Copy" writes here instead of the real clipboard
     [string]$PlaceFile = '',             # where he dragged the chip (default: deskhelper_place.json next to -RatedFile)
-    [double]$TestScale = 0               # tests only: lay the chip out as at this Windows scaling (1.25 = 125%); 0: the screen's own
+    [double]$TestScale = 0,              # tests only: lay the chip out as at this Windows scaling (1.25 = 125%); 0: the screen's own
+    [string]$OpenFile = '',              # tests only: Relay Memory writes the address it would open here; nothing is started
+    [string]$MemoryProtocol = ''         # tests only: 'yes' / 'no' instead of reading whether the claude:// protocol is registered
 )
 
 $ErrorActionPreference = 'Stop'
@@ -55,6 +57,59 @@ public static class RelayNative
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    // Relay Memory search window (Alt+M while the Claude app is in front)
+    [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr h, int id, uint mods, uint vk);
+    [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr h, int id);
+    [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+}
+
+// A hidden window that only receives the Alt+M hot key (WM_HOTKEY, id 0x524D). Tests post the same message to it.
+public class HotKeyWindow : NativeWindow
+{
+    public event EventHandler Pressed;
+    public HotKeyWindow(string title) { CreateParams cp = new CreateParams(); cp.Caption = title; CreateHandle(cp); }
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == 0x0312 && m.WParam.ToInt64() == 0x524D)
+        {
+            try { if (Pressed != null) Pressed(this, EventArgs.Empty); } catch { }
+            return;
+        }
+        base.WndProc(ref m);
+    }
+}
+
+// The search window: it takes the focus (he types his search words into its own box). Up, Down, Enter and Esc go to
+// NavKey before the text box sees them. ClickThrough (tests only, set before the window exists): clicks pass through.
+public class MemoryForm : Form
+{
+    public bool ClickThrough;
+    public event KeyEventHandler NavKey;
+    protected override bool ShowWithoutActivation { get { return ClickThrough; } }   // tests: never takes the focus
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            CreateParams cp = base.CreateParams;
+            cp.ExStyle |= 0x00000080; // WS_EX_TOOLWINDOW (no taskbar, no alt-tab)
+            cp.ExStyle |= 0x00000008; // WS_EX_TOPMOST
+            if (ClickThrough) cp.ExStyle |= 0x00080000 | 0x00000020; // WS_EX_LAYERED | WS_EX_TRANSPARENT
+            return cp;
+        }
+    }
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (keyData == Keys.Up || keyData == Keys.Down || keyData == Keys.Enter || keyData == Keys.Escape)
+        {
+            KeyEventArgs e = new KeyEventArgs(keyData);
+            try { if (NavKey != null) NavKey(this, e); } catch { }
+            if (e.Handled) return true;
+        }
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
 }
 
 // A window that is never activated: it cannot take the keyboard focus from the app.
@@ -104,7 +159,8 @@ $cfg = @{ auto_switch = $true; auto_min_conf = 0.85; new_chat_max_chars = 200; w
           cover_ok_rx = 'can make mistakes'                          # the notice under the box: the dislike line may lie on it (owner, 29 Nov 2026)
           picker_models = @('haiku', 'sonnet', 'opus')               # what the app's picker offers until the menu is read
           picker_efforts = @('low', 'medium', 'high', 'xhigh', 'max')
-          capture_chat = $true }       # Chat tab turn capture (ChatCapture.ps1, rule 196); false turns it off
+          capture_chat = $true         # Chat tab turn capture (ChatCapture.ps1, rule 196); false turns it off
+          memory_open = 'app' }        # Relay Memory: a claude.ai chat opens in the app ('app', when claude:// is registered) or 'browser'
 if (-not $ConfigFile) { $ConfigFile = Join-Path $PSScriptRoot 'config.json' }
 try {
     if (Test-Path -LiteralPath $ConfigFile) {
@@ -184,6 +240,9 @@ function Get-FrontTarget {
     [uint32]$fpid = 0
     [void][RelayNative]::GetWindowThreadProcessId($h, [ref]$fpid)
     $script:fgPid = [int]$fpid
+    # The helper's own windows (the Relay Memory search window takes the focus) are never the app: the draft watcher and
+    # ChatCapture.ps1 read only the window returned here, so they never see the search box.
+    if ([int]$fpid -eq $PID) { return [IntPtr]::Zero }
     if ($ProcessId -gt 0) {
         if ($fpid -eq $ProcessId) { return $h }
         return [IntPtr]::Zero
@@ -426,6 +485,17 @@ function Switch-Model([string]$family, [string]$effort) {
 $script:offModels = @($cfg.picker_models | ForEach-Object { [string]$_ })
 $script:offEfforts = @($cfg.picker_efforts | ForEach-Object { [string]$_ })
 $script:offRead = $false
+# The last menu read is kept in its own file (rule 221), so a restart does not grey out a model the app offers (Fable).
+$OfferedFile = [System.IO.Path]::Combine([string](Split-Path -Parent $RatedFile), 'deskhelper_offered.json')
+try {
+    if (Test-Path -LiteralPath $OfferedFile) {
+        $oj = Get-Content -LiteralPath $OfferedFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        $om = @($oj.models | Where-Object { @('haiku', 'sonnet', 'opus', 'fable') -contains [string]$_ } | ForEach-Object { [string]$_ })
+        $oe = @($oj.efforts | Where-Object { @('low', 'medium', 'high', 'xhigh', 'max') -contains [string]$_ } | ForEach-Object { [string]$_ })
+        if ($om.Count -gt 0) { $script:offModels = $om }
+        if ($oe.Count -gt 0) { $script:offEfforts = $oe }
+    }
+} catch { }
 
 function Get-ItemNames($types) {
     $conds = @($types | ForEach-Object { $PC::new($AE::ControlTypeProperty, $_) })
@@ -463,6 +533,15 @@ function Read-Offered {
     if ($models.Count -gt 0) { $script:offModels = $models }
     if ($efforts.Count -gt 0) { $script:offEfforts = $efforts }
     $script:offRead = ($models.Count -gt 0)
+    if ($script:offRead) {
+        try {
+            $dir = Split-Path -Parent $OfferedFile
+            if ($dir -and (Test-Path -LiteralPath $dir)) {
+                $keep = @{ models = @($script:offModels); efforts = @($script:offEfforts); at = [DateTime]::Now.ToString('s') }
+                [System.IO.File]::WriteAllText($OfferedFile, ($keep | ConvertTo-Json -Compress), (New-Object System.Text.UTF8Encoding($false)))
+            }
+        } catch { Write-Log ('saving the picker menu failed: ' + $_.Exception.Message) }
+    }
 }
 
 # ---------------------------------------------------------------- pasted blocks and attached files (rule 76)
@@ -630,20 +709,37 @@ function Invoke-Route($body, [string]$path = '/route', [int]$ms = 0) {
 # picking, because the call held this one thread for up to 6 s). The request runs on .NET's own threads; each tick
 # looks whether it has finished (Complete-Query). No PowerShell code runs off this thread.
 $script:http = $null
+function Get-Http {
+    if (-not $script:http) {
+        Add-Type -AssemblyName System.Net.Http
+        $hh = New-Object System.Net.Http.HttpClientHandler
+        $hh.UseProxy = $false
+        $script:http = New-Object System.Net.Http.HttpClient($hh)
+        $script:http.Timeout = [System.Threading.Timeout]::InfiniteTimeSpan     # each call has its own limit
+        $script:http.DefaultRequestHeaders.ExpectContinue = $false
+        # The server answers /memory/* only for the extension or a local helper that names itself here (J22 review).
+        [void]$script:http.DefaultRequestHeaders.TryAddWithoutValidation('X-Relay-Client', 'deskhelper')
+    }
+    return $script:http
+}
+
 function Start-Route($body, [string]$path, [int]$ms) {
     try {
-        if (-not $script:http) {
-            Add-Type -AssemblyName System.Net.Http
-            $hh = New-Object System.Net.Http.HttpClientHandler
-            $hh.UseProxy = $false
-            $script:http = New-Object System.Net.Http.HttpClient($hh)
-            $script:http.Timeout = [System.Threading.Timeout]::InfiniteTimeSpan     # each call has its own limit below
-            $script:http.DefaultRequestHeaders.ExpectContinue = $false
-        }
+        $null = Get-Http
         $json = $body | ConvertTo-Json -Compress -Depth 5
         $content = New-Object System.Net.Http.StringContent($json, [System.Text.Encoding]::UTF8, 'application/json')
         $cts = New-Object System.Threading.CancellationTokenSource($ms)
         $task = $script:http.PostAsync([Uri]($Server.TrimEnd('/') + $path), $content, $cts.Token)
+        return @{ task = $task; cts = $cts }
+    } catch { return $null }
+}
+
+# The same for a GET (Relay Memory: /memory/status, /memory/search). Read it with Read-Route. $null when it cannot start.
+function Start-Get([string]$pathAndQuery, [int]$ms) {
+    try {
+        $null = Get-Http
+        $cts = New-Object System.Threading.CancellationTokenSource($ms)
+        $task = $script:http.GetAsync([Uri]($Server.TrimEnd('/') + $pathAndQuery), $cts.Token)
         return @{ task = $task; cts = $cts }
     } catch { return $null }
 }
@@ -1036,14 +1132,14 @@ function Build-Chip($view, $maxRowW) {
         if ($row.table) { $y = Add-HeatTable $f $row.table $geo $pad $y; continue }
         $x = $pad
         $btns = @($row.buttons)
-        if ($row.kind -eq 'header' -or $row.kind -eq 'footer') {
+        if ($row.kind -eq 'header' -or $row.kind -eq 'footer' -or $row.kind -eq 'memory') {
             $font = $script:titleFont; $color = $light; $h = 24; $bh = 20
             if ($row.spin) { $font = $script:font }
-            if ($row.kind -eq 'footer') { $font = $script:footFont; $color = $script:sui.dim; $h = 22; $bh = 18 }
+            if ($row.kind -ne 'header') { $font = $script:footFont; $color = $script:sui.dim; $h = 22; $bh = 18 }
             $bh = [Math]::Max((Px $bh), (Get-TextH $font) + (Px 3)); $h = [Math]::Max((Px $h), $bh + (Px 4))
             $bw = 0
             if ($btns.Count -gt 0) {
-                $bf = $script:font; if ($row.kind -eq 'footer') { $bf = $script:footFont }
+                $bf = $script:font; if ($row.kind -ne 'header') { $bf = $script:footFont }
                 $btn = New-ChipButton $btns[0] $bf $bh
                 $btn.ForeColor = $script:sui.dim; $btn.BackColor = $script:sui.panel
                 if ($row.kind -eq 'header') { $btn.FlatAppearance.BorderSize = 0; $btn.Width = Px 22 }
@@ -1126,7 +1222,7 @@ $script:chip.Add_Paint({ param($s, $e)
 
 $script:spinFrames = @('|', '/', '-', '\')
 
-function Show-Chip($view, $compRect) {
+function Show-Chip($view, $compRect, $veto = $null) {
     $script:compRect = $compRect
     if ($script:drag) {      # in his hand: no move, no rebuild (that would dispose the control holding the mouse)
         if (([DateTime]::Now - $script:drag.at).TotalMilliseconds -lt $script:dragLostMs) { return }
@@ -1156,6 +1252,11 @@ function Show-Chip($view, $compRect) {
     }
     $x, $y = Get-OnScreen $x $y $w $h $under
     $rect = @($x, $y, $w, $h)
+    if ($veto -and (& $veto $rect)) {       # a chip holding only "Search chats" hides rather than cover anything (built controls kept)
+        if ($script:chip.Visible) { $script:chip.Hide() }
+        $script:chipShown = $false; $script:chipRect = $null; $script:gridShown = $false
+        return
+    }
     $f = $script:chip
     # Form.Show() (not a raw ShowWindow) so the child controls get real windows and show up in UI Automation.
     # The form never activates (ShowWithoutActivation + WS_EX_NOACTIVATE).
@@ -1307,7 +1408,7 @@ function Show-Pill($v, $compRect) {
     $mb = Get-ModelButton
     if ($mb) { try { $mr = $mb.Current.BoundingRectangle; if (-not $mr.IsEmpty) { $model = ConvertTo-Ltrb $mr } } catch { } }
     $obst = Get-Obstacles $comp $model $win
-    if ($script:chipShown -and $script:chipRect) {      # nor the chip, wherever he dragged it
+    if ($script:chipShown -and $script:chipRect -and -not $script:chipMini) {      # nor the chip, wherever he dragged it (a chip with only "Search chats" gives way instead)
         $c = $script:chipRect; $obst = @($obst) + , @($c[0], $c[1], ($c[0] + $c[2]), ($c[1] + $c[3]))
     }
     $spot = Get-PillSpot $comp $area $obst $model $script:pillSizes (Px 6)
@@ -1426,6 +1527,7 @@ function Do-Switch([string]$family, [string]$effort, [string]$how) {
     $before = Get-CurrentModel
     $r = Switch-Model $family $effort
     $script:lastSwitchMs = $r.ms
+    Write-Log ("switch $how to $family $effort`: " + $(if ($r.ok) { 'ok' } else { 'failed (' + $r.detail + ')' }) + " in $($r.ms) ms")
     if ($r.ok) {
         $missed = ''
         if ($effort -and -not $r.effort_ok) { $missed = 'Could not set ' + (Get-EffortWord $effort) + ' effort, pick it yourself' }
@@ -1472,8 +1574,13 @@ function Invoke-ChipAction([string]$tag) {
         $parts = $tag.Substring(5).Split('|')
         if ($parts.Count -eq 2) {
             Send-Event 'picked' @{ to = $parts[0]; effort = $parts[1] }      # at his click, whatever the switch then does
-            if ((Do-Switch $parts[0] $parts[1] 'click') -and -not $script:offRead) { Read-Offered }
+            # A Fable cell is open before the menu was read: this click reads it first.
+            if ($parts[0] -eq 'fable' -and -not $script:offRead -and $script:offModels -notcontains 'fable') { Read-Offered }
+            if ($parts[0] -eq 'fable' -and $script:offRead -and $script:offModels -notcontains 'fable') { Set-Note 'Fable is not offered here' 4000 }
+            elseif ((Do-Switch $parts[0] $parts[1] 'click') -and -not $script:offRead) { Read-Offered }
         }
+    } elseif ($tag -eq 'memory') {
+        Open-Memory
     } elseif ($tag -eq 'close') {
         $script:closed = $true; $script:infoOpen = $false
     } elseif ($tag -eq 'info') {
@@ -1614,6 +1721,8 @@ function Get-View {
             if ($rc.effort) { $best += ', ' + (Get-EffortWord $rc.effort) }
             if ($script:plan.counted -and -not $script:plan.switch) { $best += ', ' + $script:plan.counted }
             $rows += @{ kind = 'best'; text = $best; wrap = $true; buttons = @() }
+            # Rule 221: why Fable, in words, shown even when the app's menu greys the Fable cell out.
+            if ($rc.model -eq 'fable' -and $script:plan.fableWhy) { $rows += @{ kind = 'best'; text = $script:plan.fableWhy; wrap = $true; buttons = @() } }
             $should = Get-SwitchLine $script:plan.switch $rc.model $script:cur.family
             if ($should) { $rows += @{ kind = 'best'; text = $should; wrap = $true; buttons = @() } }
         }
@@ -1677,6 +1786,8 @@ function Get-View {
 }
 
 function Test-Offered([string]$model, [string]$effort) {
+    # Fable stays open until this run has read the app's menu, which only his click does.
+    if ($model -eq 'fable' -and -not $script:offRead -and $script:offModels -notcontains 'fable') { return $true }
     return (($script:offModels -contains $model) -and ((-not $effort) -or ($script:offEfforts -contains $effort)))
 }
 
@@ -1784,8 +1895,22 @@ function Tick-Refresh {
     $cm = Get-CurrentModel
     if ($cm) { $script:cur = $cm }
     $v = Get-View
+    # Relay Memory: "Search chats" at the bottom of the chip, only after /memory/status said installed.
+    if ($script:mem.installed) { $v.rows = @($v.rows) + @(@{ kind = 'memory'; text = ''; buttons = @(@{ label = 'Search chats'; tag = 'memory'; primary = $false }) }) }
+    $mini = ($v.rows.Count -eq 1 -and $v.rows[0].kind -eq 'memory')
     $script:viewText = (@($v.rows | ForEach-Object { $_.text }) | Where-Object { $_ }) -join ' | '
     $script:layout = @($v.rows | ForEach-Object { $_.kind })
+    if ($mini) {
+        # Rule 169: a chip with only "Search chats" never moves the dislike line (that is placed first, as if this chip were
+        # not there) and hides rather than lie on the line or on anything clickable in the app.
+        $script:chipMini = $true
+        $pv = $null
+        if (-not $rect.IsEmpty) { $pv = Get-PillView }
+        if ($pv) { Show-Pill $pv $rect } else { Hide-Pill }
+        if (-not $rect.IsEmpty) { Show-Chip $v $rect { param($r) Test-MiniCovers $r } } else { Hide-Chip }
+        return
+    }
+    $script:chipMini = $false
     if ($v.rows.Count -gt 0 -and -not $rect.IsEmpty) {
         Show-Chip $v $rect
         if ($script:plan -and @($script:layout | Where-Object { $_ -eq 'table' -or $_ -eq 'pick' }).Count) {
@@ -1795,6 +1920,33 @@ function Tick-Refresh {
     $pv = $null
     if (-not $rect.IsEmpty) { $pv = Get-PillView }
     if ($pv) { Show-Pill $pv $rect } else { Hide-Pill }
+}
+
+# True when a chip at $r (@(x, y, w, h)) would lie on the dislike line or on a clickable control of the app (read at most
+# every 1.5 s for the same place).
+$script:miniKey = ''; $script:miniAt = [DateTime]::MinValue; $script:miniHit = $false
+function Test-MiniCovers($r) {
+    $l = [int]$r[0]; $t = [int]$r[1]; $rt = $l + [int]$r[2]; $b = $t + [int]$r[3]
+    if ($script:pillRect) {
+        $p = $script:pillRect
+        if ($l -lt $p[0] + $p[2] -and $rt -gt $p[0] -and $t -lt $p[1] + $p[3] -and $b -gt $p[1]) { return $true }
+    }
+    $key = ($r -join ',')
+    if ($key -eq $script:miniKey -and [DateTime]::Now -lt $script:miniAt) { return $script:miniHit }
+    $hit = $false
+    try {
+        $types = @($CT::Button, $CT::SplitButton, $CT::Hyperlink, $CT::RadioButton, $CT::CheckBox, $CT::ComboBox, $CT::MenuItem, $CT::TabItem, $CT::Edit, $CT::Slider)
+        $cond = [System.Windows.Automation.AndCondition]::new(
+            [System.Windows.Automation.OrCondition]::new([System.Windows.Automation.Condition[]]@($types | ForEach-Object { $PC::new($AE::ControlTypeProperty, $_) })),
+            $PC::new($AE::IsOffscreenProperty, $false))
+        foreach ($e in (Find-Cached $TS::Descendants $cond @($AE::BoundingRectangleProperty))) {
+            $o = $e.Cached.BoundingRectangle
+            if ($o.IsEmpty -or $o.Width -le 2 -or $o.Height -le 2) { continue }
+            if ($l -lt $o.Right -and $rt -gt $o.Left -and $t -lt $o.Bottom -and $b -gt $o.Top) { $hit = $true; break }
+        }
+    } catch { $hit = $true }      # unsure: hide
+    $script:miniKey = $key; $script:miniAt = [DateTime]::Now.AddMilliseconds(1500); $script:miniHit = $hit
+    return $hit
 }
 
 # Asks for the pick and returns at once; Complete-Query applies the answer on a later tick. $quiet: a retry after a
@@ -1813,7 +1965,7 @@ function Do-Query([string]$draft, $compRect, [bool]$fast = $false, [bool]$quiet 
         Send-Event 'long_chat' @{ tokens = $scan.tokens }
     }
     $curFam = $null
-    if ($script:cur -and @('haiku', 'sonnet', 'opus') -contains $script:cur.family) { $curFam = $script:cur.family }
+    if ($script:cur -and @('haiku', 'sonnet', 'opus', 'fable') -contains $script:cur.family) { $curFam = $script:cur.family }
     $text = $draft; if ($text.Length -gt 50000) { $text = $text.Substring(0, 50000) }
     $att = Get-Attachments $compRect       # rule 76: pasted blocks and files, fail soft (a thumbnail without a name counts as a typical file)
     $script:lastAttach = @{ pasted_chars = $att.pasted_chars; files = @($att.files).Count; attachments = $att.count }
@@ -1909,6 +2061,10 @@ function Use-Route([string]$draft, $r, [bool]$fast, [bool]$first, [bool]$isChat,
         if ($silent -or @('haiku', 'sonnet', 'opus') -notcontains $rec) { $plan.rec = $script:cur.family }  # follow-ups stay quiet
         $shown = ($plan.rec -ne $script:cur.family)
     }
+    $plan.fableWhy = ''
+    if ($plan.reccell -and $plan.reccell.model -eq 'fable' -and $r.PSObject.Properties['fable'] -and $r.fable -and $r.fable.why) {
+        $plan.fableWhy = ([string]$r.fable.why).Substring(0, [Math]::Min(300, ([string]$r.fable.why).Length))
+    }
     $plan.picker = ''; if ($r.PSObject.Properties['picker'] -and @('7p', '10p', '17p') -contains [string]$r.picker) { $plan.picker = [string]$r.picker }
     $plan.router_text = ''; $plan.router_short = ''; $plan.base = $null      # the server's score is not shown
     if ($r.PSObject.Properties['router_cost'] -and $r.router_cost) {
@@ -1922,7 +2078,7 @@ function Use-Route([string]$draft, $r, [bool]$fast, [bool]$first, [bool]$isChat,
     if ($shown) {
         Send-Event 'shown' @{ rec = $plan.rec; effort = $(if ($cells.Count -gt 0) { $plan.effort } else { '' }); current = $script:cur.family; conf = $plan.conf; first = $plan.first }
         if ($cfg.auto_switch -and $isChat -and $plan.first -and -not $script:noAuto -and $null -ne $plan.conf -and
-            [double]$plan.conf -ge [double]$cfg.auto_min_conf -and $curFam -and (Test-Offered $plan.rec $plan.effort)) {
+            [double]$plan.conf -ge [double]$cfg.auto_min_conf -and $curFam -and $curFam -ne 'fable' -and $plan.rec -ne 'fable' -and (Test-Offered $plan.rec $plan.effort)) {
             [void](Do-Switch $plan.rec $plan.effort 'auto')
         }
     }
@@ -1972,13 +2128,15 @@ $script:lastError = ''
 
 function Tick {
     $script:ticks++
+    $h = Get-FrontTarget
+    # Relay Memory works also while Relay is paused: its status, the Alt+M key and the search window are looked after first.
+    try { Update-Memory $h } catch { Write-Log ('relay memory failed: ' + $_.Exception.GetType().Name) }    # never the words
     if (Test-RelayPaused) {
         $script:paused = $true; $script:filePaused = $true; $script:rating = $null; $script:codeOk = $false
         if ($script:lastDraft -ne '' -or $script:plan) { Reset-Draft }
         Set-Idle 'paused'; return
     }
     if ($script:filePaused) { $script:filePaused = $false; $script:paused = $false; $script:box = $null }
-    $h = Get-FrontTarget
     if ($h -eq [IntPtr]::Zero) { Set-Idle 'background'; return }
     if (-not (Use-Window $h)) { Set-Idle 'nowindow'; return }
     $tab = Get-Tab
@@ -2111,6 +2269,14 @@ function Write-State {
         info_open = [bool]$script:infoOpen; picker = $(if ($script:plan) { [string]$script:plan.picker } else { '' }); layout = $kinds; split_tip = [string]$script:splitTip; table_style = (Get-TableStyle); clipped = (Get-Clipped $script:chip $script:chipShown)
         pill_rect = $script:pillRect; pill_text = $(if ($script:pillRect) { [string]$script:pill.Controls[0].Text } else { '' })
         pill_size = $(if ($script:pillRect) { $script:pillSpot } else { $null }); pill_clipped = (Get-Clipped $script:pill ([bool]$script:pillRect))
+        # Relay Memory: kinds and counts only, never the search words or any result
+        memory_installed = [bool]$script:mem.installed; memory_running = [bool]$script:mem.running
+        memory_button = [bool]($script:chipShown -and (@($script:layout) -contains 'memory')); memory_mini = [bool]($script:chipShown -and $script:chipMini)
+        memory_open = [bool]$script:mem.open; memory_state = [string]$script:mem.state; memory_rows = @($script:mem.rows).Count
+        memory_drawn = $script:mem.drawn.Count; memory_bold = [int]$script:mem.bold; memory_refused = [int]$script:mem.refused
+        memory_hotkey = [string]$script:mem.hotkey
+        memory_rect = $(if ($script:mem.open) { @($script:memForm.Left, $script:memForm.Top, $script:memForm.Width, $script:memForm.Height) } else { $null })
+        memory_claude_rect = $(if ($script:mem.open) { $cr = New-Object RelayNative+RECT; [void][RelayNative]::GetWindowRect($script:mem.claude, [ref]$cr); @($cr.L, $cr.T, ($cr.R - $cr.L), ($cr.B - $cr.T)) } else { $null })
     }
     $json = $st | ConvertTo-Json -Compress -Depth 5
     if ($json -eq $script:lastStateJson) { return }
@@ -2120,6 +2286,532 @@ function Write-State {
         [System.IO.File]::WriteAllText($tmp, $json, (New-Object System.Text.UTF8Encoding($false)))
         Move-Item -LiteralPath $tmp -Destination $StateFile -Force
     } catch { }
+}
+
+# ---------------------------------------------------------------- Relay Memory: search his past chats from the app
+# Contract (shared with the extension panel): GET /memory/status and GET /memory/search on the Relay server ($Server) only.
+# Any answer that is not the contract counts as "not installed": the button and the Alt+M key go away, never an error.
+# A status call that times out is "unknown": nothing changes and it is asked again 10 s later.
+# The search words and the results stay in memory: never in a file, the log or the state file (counts only there), and
+# nothing of them is ever put into the app's message box. The window is the helper's own, so Get-FrontTarget (and through
+# it the draft watcher and ChatCapture.ps1) never reads it.
+
+$script:chipMini = $false
+$script:mem = @{ installed = $false; running = $false; chats = $null; page = 'http://127.0.0.1:8740/'
+                 statusCall = $null; statusAt = [DateTime]::MinValue; startTries = 0
+                 claude = [IntPtr]::Zero; open = $false
+                 hkOn = $false; hkTried = $false; hotkey = 'off'
+                 call = $null; seq = 0; rows = @(); state = 'type'; drawn = @{}; bold = 0; refused = 0 }
+$script:memTexts = @{ type = 'Type to search your chats'; searching = 'Searching...'; nothing = 'Nothing found'
+                      unclear = 'No clear match. Closest chats:'; not_running = 'Relay Memory is not running'
+                      starting = 'Starting Relay Memory...'; timeout = 'Relay Memory did not answer in time'; results = '' }
+
+function Get-MemInt($v) {
+    if ($v -is [int] -or $v -is [long] -or $v -is [double] -or $v -is [decimal]) {
+        return [int][Math]::Max(0, [Math]::Min(2147483647, [double]$v))
+    }
+    return $null
+}
+
+# A string field of an answer object; anything else is ''. Control characters become spaces (the length stays, so the
+# marks still point at the same characters).
+function Get-MemStr($o, [string]$name, [int]$max) {
+    if ($null -eq $o -or -not $o.PSObject.Properties[$name]) { return '' }
+    $v = $o.$name
+    if ($v -isnot [string]) { return '' }
+    $v = $v -replace '[\x00-\x1f\x7f]', ' '
+    if ($v.Length -gt $max) { $v = $v.Substring(0, $max) }
+    return $v
+}
+
+function Format-MemoryWhen($x) {
+    if ($null -eq $x -or -not $x.PSObject.Properties['when']) { return '' }
+    $v = $x.when
+    if ($v -is [int] -or $v -is [long] -or $v -is [double] -or $v -is [decimal]) {
+        $d = [double]$v; if ($d -gt 1e11) { $d = $d / 1000 }
+        try { return ([DateTime]'1970-01-01').AddSeconds($d).ToLocalTime().ToString('d MMM yyyy') } catch { return '' }
+    }
+    if ($v -isnot [string]) { return '' }
+    $dto = [DateTimeOffset]::MinValue
+    if ([DateTimeOffset]::TryParse($v, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AssumeUniversal, [ref]$dto)) {
+        return $dto.LocalDateTime.ToString('d MMM yyyy')
+    }
+    return (Get-MemStr $x 'when' 20)
+}
+
+# One result of /memory/search as the window uses it, or $null when it is not an object. marks: sorted, inside the
+# snippet, not overlapping. A long snippet is cut before its first match so the bold word shows.
+function ConvertTo-MemoryRow($x) {
+    if ($null -eq $x -or $x -is [string] -or $x -is [ValueType] -or $x -is [array]) { return $null }
+    $title = Get-MemStr $x 'title' 300; if (-not $title.Trim()) { $title = 'Untitled chat' }
+    $snip = Get-MemStr $x 'snippet' 600
+    $sorted = New-Object System.Collections.ArrayList
+    if ($x.PSObject.Properties['marks'] -and $null -ne $x.marks -and $x.marks -isnot [string]) {
+        foreach ($mk in $x.marks) {
+            if ($mk -is [string]) { continue }
+            $pair = @($mk)
+            if ($pair.Count -ne 2) { continue }
+            $s = Get-MemInt $pair[0]; $e = Get-MemInt $pair[1]
+            if ($null -eq $s -or $null -eq $e) { continue }
+            $e = [Math]::Min($e, $snip.Length)
+            if ($s -ge $e) { continue }
+            $i = 0; while ($i -lt $sorted.Count -and $sorted[$i][0] -le $s) { $i++ }
+            $sorted.Insert($i, [int[]]@($s, $e))
+            if ($sorted.Count -ge 40) { break }
+        }
+    }
+    $marks = New-Object System.Collections.ArrayList; $end = -1
+    foreach ($p in $sorted) { if ($p[0] -ge $end) { [void]$marks.Add($p); $end = $p[1] } }
+    if ($marks.Count -gt 0 -and $marks[0][0] -gt 50) {
+        $first = $marks[0][0]
+        $cut = $first - 30
+        $sp = $snip.IndexOf(' ', $cut); if ($sp -ge 0 -and $sp -lt $first) { $cut = $sp + 1 }
+        $snip = [string][char]0x2026 + $snip.Substring($cut)
+        $shift = $cut - 1
+        $moved = New-Object System.Collections.ArrayList
+        foreach ($p in $marks) { [void]$moved.Add([int[]]@(($p[0] - $shift), ($p[1] - $shift))) }
+        $marks = $moved
+    }
+    $label = Get-MemStr $x 'label' 40; if (-not $label) { $label = Get-MemStr $x 'source' 40 }
+    return @{ id = (Get-MemStr $x 'id' 200); title = $title; label = $label; date = (Format-MemoryWhen $x); snippet = $snip; marks = $marks
+              url = (Get-MemStr $x 'url' 300); page_url = (Get-MemStr $x 'page_url' 400) }
+}
+
+# Whether the claude:// address is registered for this user (the app opens it). Tests say yes or no with -MemoryProtocol.
+function Test-ClaudeProtocol {
+    if ($MemoryProtocol -eq 'yes') { return $true }
+    if ($MemoryProtocol -eq 'no') { return $false }
+    foreach ($k in @(@([Microsoft.Win32.Registry]::CurrentUser, 'Software\Classes\claude'), @([Microsoft.Win32.Registry]::ClassesRoot, 'claude'))) {
+        try { $key = $k[0].OpenSubKey($k[1]); if ($key) { $key.Close(); return $true } } catch { }
+    }
+    return $false
+}
+
+# The address a result opens, built here (never taken whole from the answer), or $null. A claude.ai chat: its uuid only,
+# into claude://claude.ai/chat/<uuid> when the protocol is registered and config memory_open is not "browser", else the
+# https address. No url (a Claude Code session): Relay Memory's own page with ?chat=<id>.
+function Get-MemoryTarget($row) {
+    if (-not $row) { return $null }
+    $url = [string]$row.url
+    if ($url) {
+        $mm = [regex]::Match($url, '^https://claude\.ai/chat/([0-9a-fA-F-]{36})\z')
+        if (-not $mm.Success) { return $null }
+        $id = $mm.Groups[1].Value
+        if ([string]$cfg.memory_open -ne 'browser' -and (Test-ClaudeProtocol)) { return 'claude://claude.ai/chat/' + $id }
+        return 'https://claude.ai/chat/' + $id
+    }
+    $id = [string]$row.id
+    if (-not $id) { return $null }
+    $base = $script:mem.page
+    $pm = [regex]::Match([string]$row.page_url, '^(http://127\.0\.0\.1:\d{1,5}/)\?chat=')
+    if ($pm.Success) { $base = $pm.Groups[1].Value }
+    return $base + '?chat=' + [Uri]::EscapeDataString($id)
+}
+
+# The only place Relay Memory starts anything with an address. Last check: one of the three allowed beginnings, and no
+# space, quote or shell character. Tests (-OpenFile) get the address in a file instead; nothing is started.
+function Invoke-MemoryOpen([string]$addr) {
+    if (-not $addr) { return $false }
+    if ($addr -cnotmatch '^(https://claude\.ai/|claude://claude\.ai/chat/|http://127\.0\.0\.1:)' -or $addr -match '[\s"''<>|^`]') {
+        $script:mem.refused++; return $false
+    }
+    if ($OpenFile) {
+        try { [System.IO.File]::AppendAllText($OpenFile, $addr + "`n", (New-Object System.Text.UTF8Encoding($false))); return $true } catch { return $false }
+    }
+    try { Start-Process -FilePath $addr; return $true } catch { Write-Log 'relay memory: could not open the chat'; return $false }
+}
+
+# "Start it": chatsearch page start (hidden). Tests (-OpenFile) get the word "start" in the file instead.
+function Start-RelayMemory {
+    $m = $script:mem
+    if ($OpenFile) {
+        try { [System.IO.File]::AppendAllText($OpenFile, "start`n", (New-Object System.Text.UTF8Encoding($false))) } catch { }
+    } else {
+        try { Start-Process -FilePath 'chatsearch' -ArgumentList @('page', 'start') -WindowStyle Hidden }
+        catch { Write-Log 'relay memory: could not start it'; Set-MemoryState 'not_running'; return }
+    }
+    $m.startTries = 3; $m.statusAt = [DateTime]::Now.AddSeconds(4)
+    Set-MemoryState 'starting'
+}
+
+# --- the window
+$script:memBoxFont = New-ChipFont 11
+$script:memTitleFont = New-ChipFont 9.5 'Bold'
+$script:memSmallFont = New-ChipFont 7.5
+$script:memSnipFont = New-ChipFont 8.5
+$script:memSnipBold = New-ChipFont 8.5 'Bold'
+$script:memRowH = [Math]::Min(250, (Px 4) + (Get-TextH $script:memTitleFont) + (Px 1) + (Get-TextH $script:memSmallFont) + (Px 2) + (Get-TextH $script:memSnipFont) + (Px 6))
+
+$script:memForm = New-Object MemoryForm
+if ($InvisibleChip) { $script:memForm.ClickThrough = $true }       # rule 106: tests see nothing and click nothing
+$script:memForm.Text = $ChipTitle + ' search'
+$script:memForm.FormBorderStyle = 'None'
+$script:memForm.ShowInTaskbar = $false
+$script:memForm.StartPosition = 'Manual'
+$script:memForm.TopMost = $true
+$script:memForm.BackColor = $script:sui.panel
+if ($InvisibleChip) { $script:memForm.Opacity = 0 }
+$script:memForm.Add_Paint({ param($s, $e)
+    try { $pen = New-Object System.Drawing.Pen($script:sui.line); $e.Graphics.DrawRectangle($pen, 0, 0, $s.Width - 1, $s.Height - 1); $pen.Dispose() } catch { }
+})
+
+$script:memBox = New-Object System.Windows.Forms.TextBox
+$script:memBox.AccessibleName = 'Search your chats'
+$script:memBox.BorderStyle = 'FixedSingle'
+$script:memBox.BackColor = $script:sui.panel2
+$script:memBox.ForeColor = $script:sui.text
+$script:memBox.Font = $script:memBoxFont
+$script:memBox.MaxLength = 200
+
+$script:memState = New-Label '' $script:smallFont $script:sui.dim 'MiddleLeft' 0 0 10 10
+$script:memStart = New-ChipButton @{ label = 'Start it'; tag = '' } $script:font (Px 22)
+$script:memStart.Visible = $false
+
+$script:memList = New-Object System.Windows.Forms.ListBox
+$script:memList.DrawMode = 'OwnerDrawFixed'
+$script:memList.ItemHeight = $script:memRowH
+$script:memList.BorderStyle = 'None'
+$script:memList.BackColor = $script:sui.panel
+$script:memList.ForeColor = $script:sui.text
+$script:memList.IntegralHeight = $false
+$script:memList.TabStop = $false
+$script:memList.AccessibleName = 'Chats found'
+
+$script:memFoot = New-Object System.Windows.Forms.LinkLabel
+$script:memFoot.Font = $script:footFont
+$script:memFoot.ForeColor = $script:sui.dim
+$script:memFoot.LinkColor = $script:sui.text
+$script:memFoot.ActiveLinkColor = $script:sui.text
+$script:memFoot.VisitedLinkColor = $script:sui.text
+$script:memFoot.UseMnemonic = $false
+$script:memFoot.TextAlign = 'MiddleLeft'
+
+foreach ($c in @($script:memBox, $script:memState, $script:memStart, $script:memList, $script:memFoot)) { $script:memForm.Controls.Add($c) }
+
+function Get-MemoryQuery { return ([string]$script:memBox.Text).Trim() }
+
+function Set-MemoryState([string]$s) {
+    $script:mem.state = $s
+    $script:memState.Text = [string]$script:memTexts[$s]
+    $script:memStart.Visible = ($s -eq 'not_running')
+}
+
+function Set-MemoryRows($rows) {
+    $m = $script:mem
+    $m.rows = @($rows); $m.drawn = @{}; $m.bold = 0
+    $l = $script:memList
+    $l.BeginUpdate()
+    try {
+        $l.Items.Clear()
+        foreach ($r in $m.rows) { [void]$l.Items.Add([string]$r.title) }
+        if ($m.rows.Count -gt 0) { $l.SelectedIndex = 0 }
+    } finally { $l.EndUpdate() }
+}
+
+function Update-MemoryFoot {
+    $link = 'Open Relay Memory'
+    $t = $link
+    if ($null -ne $script:mem.chats) { $t = [string]$script:mem.chats + ' chats ' + $script:dot + ' ' + $link }
+    $f = $script:memFoot
+    if ($f.Text -cne $t) { $f.Text = $t; $f.LinkArea = New-Object System.Windows.Forms.LinkArea(($t.Length - $link.Length), $link.Length) }
+}
+
+# Lays the window out for the width w, at most hMax tall (fewer rows when the app window is short). Returns the height.
+function Set-MemoryLayout([int]$w, [int]$hMax) {
+    $pad = Px 10
+    $boxH = $script:memBox.PreferredHeight
+    $script:memBox.SetBounds($pad, $pad, ($w - 2 * $pad), $boxH)
+    $y = $pad + $boxH + (Px 6)
+    $stH = [Math]::Max((Px 22), (Get-TextH $script:smallFont) + (Px 6))
+    $sbW = $script:memStart.Width
+    $script:memStart.SetBounds(($w - $pad - $sbW), $y, $sbW, $stH)
+    $script:memState.SetBounds($pad, $y, [Math]::Max((Px 40), $w - 2 * $pad - $sbW - (Px 6)), $stH)
+    $y += $stH + (Px 4)
+    $footH = (Get-TextH $script:footFont) + (Px 6)
+    $rows = 6
+    while ($rows -gt 1 -and ($y + $rows * $script:memRowH + (Px 6) + $footH + $pad) -gt $hMax) { $rows-- }
+    $script:memList.SetBounds($pad, $y, ($w - 2 * $pad), ($rows * $script:memRowH))
+    $y += $rows * $script:memRowH + (Px 6)
+    $script:memFoot.SetBounds($pad, $y, ($w - 2 * $pad), $footH)
+    return ($y + $footH + $pad)
+}
+
+# Opens the search window in the middle of the Claude window (the button, Alt+M or, in tests, the posted hot key message).
+function Open-Memory {
+    $m = $script:mem
+    if (-not $m.installed) { return }
+    if ($m.open) {
+        if (-not $InvisibleChip) { $script:memForm.Activate() }
+        [void]$script:memBox.Focus()
+        return
+    }
+    $c = $m.claude
+    if ($c -eq [IntPtr]::Zero -or -not [RelayNative]::IsWindow($c) -or [RelayNative]::IsIconic($c)) { return }
+    $r = New-Object RelayNative+RECT
+    if (-not [RelayNative]::GetWindowRect($c, [ref]$r)) { return }
+    $cw = $r.R - $r.L; $ch = $r.B - $r.T
+    if ($cw -le 0 -or $ch -le 0) { return }
+    $w = [Math]::Min((Px 720), $cw)                  # at most 720 px, never wider than the app window
+    $h = [Math]::Min((Set-MemoryLayout $w ([Math]::Max((Px 120), $ch - (Px 20)))), $ch)
+    $x = $r.L + [int](($cw - $w) / 2); $y = $r.T + [int](($ch - $h) / 2)
+    $script:memBox.Text = ''                          # not open yet: TextChanged does nothing
+    Set-MemoryRows @()
+    if ($m.running) { Set-MemoryState 'type' } else { Set-MemoryState 'not_running' }
+    Update-MemoryFoot
+    $m.open = $true
+    $f = $script:memForm
+    $f.SetBounds($x, $y, $w, $h)
+    $f.Show()
+    if (-not $InvisibleChip) { $f.Activate() }        # his click or Alt+M lets this window take the focus; tests never take it
+    [void]$script:memBox.Focus()
+}
+
+function Close-Memory {
+    $m = $script:mem
+    if (-not $m.open) { return }
+    $m.open = $false
+    $script:memDebounce.Stop(); $script:memPoll.Stop()
+    if ($m.call) { try { $m.call.cts.Cancel() } catch { }; $m.call = $null }
+    $m.seq++
+    if ($script:memForm.Visible) { $script:memForm.Hide() }
+    $script:memBox.Text = ''                          # the words do not stay behind
+    Set-MemoryRows @()
+}
+
+# Relay Memory is not there after all (any answer outside the contract): no button, no key, no window, no error.
+function Set-MemoryGone {
+    $script:mem.installed = $false; $script:mem.running = $false
+    Close-Memory
+}
+
+function On-MemoryText {
+    $m = $script:mem
+    if (-not $m.open) { return }
+    $script:memDebounce.Stop()
+    if ($m.call) { try { $m.call.cts.Cancel() } catch { }; $m.call = $null; $script:memPoll.Stop() }
+    $m.seq++
+    if ((Get-MemoryQuery).Length -lt 2) {
+        Set-MemoryRows @()
+        if (@('not_running', 'starting') -notcontains $m.state) { Set-MemoryState 'type' }
+        return
+    }
+    $script:memDebounce.Start()                       # 180 ms after the last key
+}
+
+function Start-MemorySearch {
+    $m = $script:mem
+    if (-not $m.open) { return }
+    $q = Get-MemoryQuery
+    if ($q.Length -lt 2) { return }
+    $m.seq++
+    # 10 s: the server may start Relay Memory's page (up to 6 s) and then asks it (up to 2.5 s).
+    $call = Start-Get ('/memory/search?q=' + [Uri]::EscapeDataString($q) + '&limit=8') 10000
+    if (-not $call) { Set-MemoryGone; return }
+    $m.call = @{ task = $call.task; cts = $call.cts; q = $q; seq = $m.seq }
+    Set-MemoryState 'searching'
+    $script:memPoll.Start()
+}
+
+# Every 50 ms while a search is on its way (its own timer: the helper's tick never waits for it).
+function Complete-MemorySearch {
+    $m = $script:mem; $c = $m.call
+    if (-not $c) { $script:memPoll.Stop(); return }
+    if (-not $c.task.IsCompleted) { return }
+    $script:memPoll.Stop(); $m.call = $null
+    if (-not $m.open -or $c.seq -ne $m.seq -or $c.q -cne (Get-MemoryQuery)) { try { $c.cts.Dispose() } catch { }; return }   # older words: thrown away
+    $timedOut = $c.task.IsCanceled
+    Use-MemoryAnswer (Read-Route $c) $timedOut
+}
+
+function Use-MemoryAnswer($r, [bool]$timedOut) {
+    $m = $script:mem
+    if ($timedOut) { Set-MemoryState 'timeout'; return }
+    if (-not $r -or -not $r.PSObject.Properties['ok'] -or $r.ok -isnot [bool]) { Set-MemoryGone; return }
+    if (-not $r.ok) {
+        $why = Get-MemStr $r 'why' 40
+        if ($why -ceq 'not_running') { $m.running = $false; Set-MemoryRows @(); Set-MemoryState 'not_running'; return }
+        if ($why -ceq 'timeout') { Set-MemoryState 'timeout'; return }
+        Set-MemoryGone; return
+    }
+    $m.running = $true
+    $rows = @()
+    if ($r.PSObject.Properties['results'] -and $null -ne $r.results -and $r.results -isnot [string]) {
+        foreach ($x in $r.results) {
+            $row = ConvertTo-MemoryRow $x
+            if ($row) { $rows += $row }
+            if ($rows.Count -ge 20) { break }
+        }
+    }
+    Set-MemoryRows $rows
+    if ($rows.Count -eq 0) { Set-MemoryState 'nothing' }
+    elseif ($r.PSObject.Properties['clear_match'] -and $r.clear_match -is [bool] -and -not $r.clear_match) { Set-MemoryState 'unclear' }
+    else { Set-MemoryState 'results' }
+}
+
+function Use-MemoryStatus($r) {
+    $m = $script:mem
+    $ok = [bool]($r -and $r.PSObject.Properties['ok'] -and $r.ok -is [bool] -and $r.ok -and
+                  $r.PSObject.Properties['installed'] -and $r.installed -is [bool] -and $r.installed)
+    if (-not $ok) { Set-MemoryGone; return }
+    $m.installed = $true
+    $m.running = [bool]($r.PSObject.Properties['running'] -and $r.running -is [bool] -and $r.running)
+    $m.chats = $null; if ($r.PSObject.Properties['chats']) { $m.chats = Get-MemInt $r.chats }
+    if ($r.PSObject.Properties['page'] -and $r.page -is [string] -and $r.page -cmatch '^http://127\.0\.0\.1:\d{1,5}/\z') { $m.page = [string]$r.page }
+    Update-MemoryFoot
+    if ($m.open -and @('not_running', 'starting') -contains $m.state) {
+        if ($m.running) {
+            if ((Get-MemoryQuery).Length -ge 2) { Start-MemorySearch } else { Set-MemoryState 'type' }
+        } elseif ($m.state -eq 'starting') {
+            if ($m.startTries -gt 0) { $m.startTries--; $m.statusAt = [DateTime]::Now.AddSeconds(4) } else { Set-MemoryState 'not_running' }
+        }
+    }
+}
+
+function Open-MemoryResult {
+    $m = $script:mem
+    $i = $script:memList.SelectedIndex
+    if ($i -lt 0 -or $i -ge $m.rows.Count) { return }
+    $addr = Get-MemoryTarget $m.rows[$i]
+    if (-not $addr) { $m.refused++; return }          # an answer that does not give a safe address opens nothing
+    if (Invoke-MemoryOpen $addr) { Close-Memory }
+}
+
+# Up and Down move, Enter opens, Esc closes. KeyCode numbers: Keys.Enter and Keys.Return share 13.
+function Invoke-MemoryKey($e) {
+    $k = [int]$e.KeyCode
+    $l = $script:memList; $n = $script:mem.rows.Count
+    if ($k -eq 40) { if ($n -gt 0) { $l.SelectedIndex = [Math]::Min($n - 1, $l.SelectedIndex + 1) } }
+    elseif ($k -eq 38) { if ($n -gt 0) { $l.SelectedIndex = [Math]::Max(0, $l.SelectedIndex - 1) } }
+    elseif ($k -eq 13) { Open-MemoryResult }
+    elseif ($k -eq 27) { Close-Memory }
+    else { return }
+    $e.Handled = $true
+}
+
+# The snippet in one line: matched words in bold (GDI+ measures and draws the same way, trailing spaces included).
+# Returns how many bold words were drawn.
+function Draw-Snippet($g, [string]$s, $marks, [single]$x, [single]$y, [single]$w) {
+    if (-not $s) { return 0 }
+    $runs = New-Object System.Collections.ArrayList
+    $at = 0
+    foreach ($p in $marks) {
+        if ($p[0] -gt $at) { [void]$runs.Add(@($s.Substring($at, $p[0] - $at), $false)) }
+        [void]$runs.Add(@($s.Substring($p[0], $p[1] - $p[0]), $true))
+        $at = $p[1]
+    }
+    if ($at -lt $s.Length) { [void]$runs.Add(@($s.Substring($at), $false)) }
+    $fmt = New-Object System.Drawing.StringFormat([System.Drawing.StringFormat]::GenericTypographic)
+    $fmt.FormatFlags = $fmt.FormatFlags -bor [System.Drawing.StringFormatFlags]::MeasureTrailingSpaces -bor [System.Drawing.StringFormatFlags]::NoWrap
+    $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::ClearTypeGridFit
+    $brT = New-Object System.Drawing.SolidBrush($script:sui.text); $brD = New-Object System.Drawing.SolidBrush($script:sui.dim)
+    $end = $x + $w; $cx = $x; $bold = 0
+    try {
+        foreach ($run in $runs) {
+            $font = $script:memSnipFont; $br = $brD
+            if ($run[1]) { $font = $script:memSnipBold; $br = $brT }
+            $sz = $g.MeasureString([string]$run[0], $font, (New-Object System.Drawing.PointF(0, 0)), $fmt)
+            if ($cx + $sz.Width -gt $end) {
+                $room = $end - $cx
+                if ($room -gt 4) {
+                    $f2 = New-Object System.Drawing.StringFormat($fmt); $f2.Trimming = [System.Drawing.StringTrimming]::EllipsisCharacter
+                    $g.DrawString([string]$run[0], $font, $br, (New-Object System.Drawing.RectangleF($cx, $y, $room, ($font.GetHeight($g) + 2))), $f2)
+                    $f2.Dispose()
+                    if ($run[1]) { $bold++ }
+                }
+                break
+            }
+            $g.DrawString([string]$run[0], $font, $br, $cx, $y, $fmt)
+            if ($run[1]) { $bold++ }
+            $cx += $sz.Width
+        }
+    } finally { $brT.Dispose(); $brD.Dispose(); $fmt.Dispose() }
+    return $bold
+}
+
+# One row: the title, a small line with the source and the date, the snippet with its matched words in bold.
+function Draw-MemoryRow($e) {
+    $m = $script:mem
+    $i = $e.Index
+    if ($i -lt 0 -or $i -ge $m.rows.Count) { return }
+    $row = $m.rows[$i]
+    $g = $e.Graphics; $b = $e.Bounds
+    $bg = $script:sui.panel
+    if (($e.State -band [System.Windows.Forms.DrawItemState]::Selected) -ne 0) { $bg = $script:sui.navy }
+    $br = New-Object System.Drawing.SolidBrush($bg); $g.FillRectangle($br, $b); $br.Dispose()
+    $x = $b.X + (Px 6); $w = $b.Width - (Px 12); $y = $b.Y + (Px 4)
+    $one = [System.Windows.Forms.TextFormatFlags]'SingleLine, EndEllipsis, NoPrefix, NoPadding'
+    $th = Get-TextH $script:memTitleFont
+    [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$row.title, $script:memTitleFont, (New-Object System.Drawing.Rectangle($x, $y, $w, $th)), $script:sui.text, $one)
+    $y += $th + (Px 1)
+    $sh = Get-TextH $script:memSmallFont
+    $small = (@([string]$row.label, [string]$row.date) | Where-Object { $_ }) -join (' ' + $script:dot + ' ')
+    [System.Windows.Forms.TextRenderer]::DrawText($g, $small, $script:memSmallFont, (New-Object System.Drawing.Rectangle($x, $y, $w, $sh)), $script:sui.dim, $one)
+    $y += $sh + (Px 2)
+    $bold = Draw-Snippet $g ([string]$row.snippet) $row.marks $x $y $w
+    $pen = New-Object System.Drawing.Pen($script:sui.line); $g.DrawLine($pen, $b.Left, $b.Bottom - 1, $b.Right, $b.Bottom - 1); $pen.Dispose()
+    if (-not $m.drawn.ContainsKey($i)) { $m.drawn[$i] = $true; $m.bold += $bold }      # state file counts only
+}
+
+$script:memDebounce = New-Object System.Windows.Forms.Timer
+$script:memDebounce.Interval = 180
+$script:memDebounce.Add_Tick({ $script:memDebounce.Stop(); try { Start-MemorySearch } catch { Write-Log ('relay memory search failed: ' + $_.Exception.GetType().Name) } })
+$script:memPoll = New-Object System.Windows.Forms.Timer
+$script:memPoll.Interval = 50
+$script:memPoll.Add_Tick({ try { Complete-MemorySearch } catch { $script:memPoll.Stop(); $script:mem.call = $null } })
+
+$script:memBox.Add_TextChanged({ try { On-MemoryText } catch { } })
+$script:memForm.add_NavKey({ param($s, $e) try { Invoke-MemoryKey $e } catch { } })
+# The same keys if they ever reach the box without passing ProcessCmdKey (a message pumped outside the main loop).
+$script:memBox.Add_KeyDown({ param($s, $e)
+    try { if (@(13, 27, 38, 40) -contains [int]$e.KeyCode -and [int]$e.Modifiers -eq 0) { Invoke-MemoryKey $e; $e.SuppressKeyPress = $true } } catch { }
+})
+$script:memList.Add_DrawItem({ param($s, $e) try { Draw-MemoryRow $e } catch { } })
+$script:memList.Add_MouseClick({ param($s, $e)
+    try { $i = $s.IndexFromPoint($e.Location); if ($i -ge 0 -and $i -lt $script:mem.rows.Count) { $s.SelectedIndex = $i; Open-MemoryResult } } catch { }
+})
+$script:memStart.Add_Click({ try { Start-RelayMemory } catch { } })
+$script:memFoot.Add_LinkClicked({ try { if (Invoke-MemoryOpen $script:mem.page) { Close-Memory } } catch { } })
+$script:memForm.Add_Deactivate({ try { Close-Memory } catch { } })     # losing the focus closes it
+
+# Alt+M: a hidden window that receives the hot key; tests post WM_HOTKEY to it (driver.ps1 -Action post).
+$script:hotWin = New-Object HotKeyWindow -ArgumentList ($ChipTitle + ' keys')
+$script:hotWin.add_Pressed({ try { Open-Memory } catch { Write-Log ('relay memory open failed: ' + $_.Exception.GetType().Name) } })
+
+# Every tick, before the pause check (the search works while Relay is paused). $h: the Claude window in front, or zero.
+function Update-Memory([IntPtr]$h) {
+    $m = $script:mem
+    $now = [DateTime]::Now
+    $front = ($h -ne [IntPtr]::Zero)
+    if ($front) { $m.claude = $h }
+    if ($m.statusCall -and $m.statusCall.task.IsCompleted) {
+        $c = $m.statusCall; $m.statusCall = $null
+        if ($c.task.IsCanceled) {
+            # No answer in time: unknown, not "not installed". The button and Alt+M stay as they were, so "Start it"
+            # can still be reached; ask again soon (J22 review: a slow look for the page hid the button).
+            try { $c.cts.Dispose() } catch { }
+            $m.statusAt = $now.AddSeconds($(if ($m.state -eq 'starting') { 4 } else { 10 }))
+        } else { Use-MemoryStatus (Read-Route $c) }
+    }
+    if (($front -or $m.open) -and -not $m.statusCall -and $now -ge $m.statusAt) {
+        # When the app first comes to the front, then at most once a minute (sooner only after "Start it").
+        $m.statusAt = $now.AddSeconds(60)
+        $m.statusCall = Start-Get '/memory/status' 2000
+        if (-not $m.statusCall) { Use-MemoryStatus $null }
+    }
+    if ($m.open -and ($m.claude -eq [IntPtr]::Zero -or -not [RelayNative]::IsWindow($m.claude) -or [RelayNative]::IsIconic($m.claude))) { Close-Memory }
+    # Alt+M is held only while the app (or this search window) is in front. Taken by another program: one try each time
+    # the app comes to the front, no error; the button still works. Tests never take the real key (-AssumeFront).
+    if ($m.installed -and ($front -or $m.open)) {
+        if (-not $m.hkOn -and -not $m.hkTried) {
+            $m.hkTried = $true
+            if ($AssumeFront) { $m.hotkey = 'skipped' }
+            elseif ([RelayNative]::RegisterHotKey($script:hotWin.Handle, 0x524D, 0x4001, 0x4D)) { $m.hkOn = $true; $m.hotkey = 'on' }   # MOD_ALT | MOD_NOREPEAT, M
+            else { $m.hotkey = 'taken' }
+        }
+    } else {
+        if ($m.hkOn) { [void][RelayNative]::UnregisterHotKey($script:hotWin.Handle, 0x524D) }
+        $m.hkOn = $false; $m.hkTried = $false; $m.hotkey = 'off'
+    }
 }
 
 $timer = New-Object System.Windows.Forms.Timer

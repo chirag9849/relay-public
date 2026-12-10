@@ -160,8 +160,10 @@ class StatusTests(Base):
         self.assertEqual(updater.status(self.folder, self.data, 0.5)["newer"], "")
 
     def test_a_copy_that_does_not_update_itself_and_one_not_activated(self):
-        self.installed(OLD)
+        self.installed(OLD, edition="public")       # the public edition has no policy and no invite service
         self.assertEqual(updater.status(self.folder, self.data)["state"], "off")
+        self.installed(OLD)                          # a friend copy whose policy file is gone (audit M3, 4 Dec 2026)
+        self.assertEqual(updater.status(self.folder, self.data)["state"], "not_activated")
         self.policy()
         self.assertEqual(updater.status(self.folder, self.data, 0.5)["state"], "not_activated")
 
@@ -478,7 +480,10 @@ class RunUpdateTests(Base):
         self.assertFalse(lock.exists(), "the lock is removed afterwards")
 
     def test_a_copy_with_no_policy_file_has_nothing_to_update_from(self):
+        """Since 4 Dec 2026 (audit M3) only a copy that is not a friend copy says so; a friend copy whose policy file
+        was deleted is told it is not activated (tests/test_friend_copy.py)."""
         (self.folder / ACT.POLICY_NAME).unlink()
+        (self.folder / updater.VERSION_FILE).unlink(missing_ok=True)
         self.assertEqual(self.run_it(), 1)
         self.assertIn("does not use the invite service", self.text())
 

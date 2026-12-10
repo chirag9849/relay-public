@@ -87,7 +87,9 @@ The table and "now" (rules 71, 75, 83; server v4.1 and v4.2; owner 28 Nov 2026)
 - Cells the app's picker does not offer are greyed and say `, not in this app`, never hidden. What the picker offers comes from
   config (`picker_models`, `picker_efforts`) until his first click on a table cell; after that switch the helper opens the
   model menu once, reads the model and effort names, and closes it again (fail soft: on any problem the config lists stay).
-  Showing the chip never opens the menu. So a model missing from `picker_models` (Fable by default) is greyed until then.
+  Showing the chip never opens the menu. A model missing from the lists is greyed until then, except Fable: until the menu
+  was read in this run its cells can be clicked; that click reads the menu first, then picks Fable, or says
+  `Fable is not offered here`.
 - The cell he is on has the small word `now` inside it and a thin dashed edge; its accessible name ends in `(now)`. A pick
   that is also current has the pick style and `now`.
 - Rule 83: the table stays after any switch (his click, the Undo, an automatic switch, in both tabs). The
@@ -176,6 +178,8 @@ Long chat (D5, version 1)
 `chat_tokens` = characters of all Text elements in that column / 4. Past 60,000 the chip adds "This chat is long: a
 fresh chat would cost less per message" for 12 s, once per chat (chat key = window title plus the first text).
 A virtualised chat shows only part of its text, so this under-counts and warns late rather than wrongly.
+In the Code tab the server uses the chat's real size instead (the last request in its transcript) for the costs and
+the stay-or-switch line, when it finds the chat that logged the message or was focused last.
 
 Run for a live test (only after he says yes)
 1. Make sure the Relay server is running (`relay\Start-Relay.bat`) and `POST /route` exists.
@@ -194,6 +198,39 @@ Hidden start for daily use: double-click `relay\Start-DeskHelper.vbs` (stop it f
 - First paint: after `quick_ms` (600) of quiet the helper sends `fast: true` and shows the free offline pick; the full call at
   `settle_ms` replaces it. The first paint stores no draft and sends no event and never auto switches. `-QuickMs 0` turns it off.
 - Look: the same SUI colours as the extension chip (black panel, blue heat map, dim small lines, a gold edge on the pick).
+
+## Relay Memory: search past chats from the app (Dec 2026)
+
+- The helper asks `GET /memory/status` on the Relay server when the app first comes to the front, then at most once a
+  minute. Only `ok: true` and `installed: true` (real JSON true) count; any other answer means "not installed":
+  no button, no key, never an error. A status call that gets no answer within 2 s is "unknown": the button and key stay as
+  they were and it is asked again 10 s later (4 s while starting). Every request carries `X-Relay-Client: deskhelper`;
+  the server answers `/memory/*` only for that header or the extension's own origin. A search waits up to 10 s (the
+  server may start the page, up to 6 s, then asks it, up to 2.5 s).
+- Installed: the chip's last line is a small **Search chats** button. When the chip has nothing else to show, a chip with
+  only that button sits above the box; it is not counted by the dislike line (so that line never moves, rule 169) and it
+  hides rather than lie on the dislike line or on anything clickable in the app.
+- **Alt+M** opens the same window while the Claude app is in front: `RegisterHotKey` is taken when the app comes to the
+  front and released when it (and the search window) leave, on the helper's tick. If another program holds Alt+M there is
+  one try each time the app comes to the front and no error; the button still works. Tests never take the real key.
+- The window: borderless and topmost, in the middle of the Claude window, at most 720 px (scaled) and never wider than it.
+  A search box, a line with the state ("Type to search your chats", "Searching...", "Nothing found", "No clear match.
+  Closest chats:", "Relay Memory is not running" with **Start it**, which runs `chatsearch page start` hidden), up to 6 rows
+  (title; source and date; the snippet with the `marks` in bold) and "<n> chats · Open Relay Memory". Search from 2
+  characters, 180 ms after the last key, on .NET's own threads (its own 50 ms timer looks for the answer, so the tick
+  never waits); an answer for older words is thrown away. Up/Down move, Enter or a click opens, Esc or losing the focus
+  closes; it also closes when the app window is minimised or closed. It works while Relay is paused (Alt+M; the chip is hidden then).
+- Opening: a `url` must be exactly `https://claude.ai/chat/<36 hex-or-dash>`; the helper builds `claude://claude.ai/chat/<uuid>`
+  when that protocol is registered for this user (`HKCU\Software\Classes\claude` or `HKCR\claude`) and config `memory_open`
+  is `"app"` (default), else the https address. No `url` (a Claude Code session): `<page>?chat=<id>` on Relay Memory's
+  own page. `Invoke-MemoryOpen` is the only place that starts an address, and only one beginning with `https://claude.ai/`,
+  `claude://claude.ai/chat/` or `http://127.0.0.1:`; anything else opens nothing.
+- Privacy: the search words and results stay in memory; they go only to the Relay server, never to a file, the log, the
+  state file (counts only: `memory_*`) or the app's message box. The window belongs to the helper, so `Get-FrontTarget` (and
+  through it the draft watcher and `ChatCapture.ps1`) never reads it.
+- Tests: `MemoryTests` (fake `/memory/status` and `/memory/search` in `FakeServer`; `-OpenFile` gets the address instead of
+  starting anything; `-MemoryProtocol yes|no`; `driver.ps1 -Action post|type|key`). Whether the desktop app really opens a chat
+  from a `claude://claude.ai/chat/<uuid>` address has not been seen yet.
 
 ## Chat tab turn capture (on for everyone since 30 Nov 2026, rule 196)
 

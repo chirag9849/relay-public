@@ -218,11 +218,20 @@ CLEAR_BAD = ("o.judge='outcome' AND o.verdict='bad' AND o.candidate IN ('haiku',
              f"(o.note LIKE 'judge outcome: {FINISHED}%' OR o.note LIKE 'msg_stats outcome: {FINISHED}%')")
 
 
+def learning_closed(cfg: dict | None) -> bool:
+    """config learning.closed (owner, 5 Dec 2026): true closes the paid learning for good. The judge, the picker
+    shadow (first and later messages, through live_opts / in_window), msg_stats' checks and the retrain then spend
+    nothing; routing keeps what it has learnt. Only a literal true closes it."""
+    return ((cfg or {}).get("learning") or {}).get("closed") is True
+
+
 def opts(cfg: dict | None) -> dict:
     out = dict(DEFAULTS)
     out.update(((cfg or {}).get("judge") or {}))
     if out["enabled"] and not learning_switch.is_on():
         out["enabled"] = False                  # the owner's remote switch: no queueing, no checks
+    if out["enabled"] and learning_closed(cfg):
+        out["enabled"] = False                  # learning.closed: no queueing, no checks, ever
     return out
 
 
@@ -777,13 +786,24 @@ def _shown_rows(data_dir) -> list:
         return []
 
 
-def note_shown(data_dir, text, pick, surface: str, now: float, picker=None, first: bool = False, pasted_chars=0) -> None:
-    """The server calls this with each /route answer: a hash of the typed text, the pick the chip got, and the picker in use."""
+def note_shown(data_dir, text, pick, surface: str, now: float, picker=None, first: bool = False, pasted_chars=0,
+               effort=None, fable=None) -> None:
+    """The server calls this with each /route answer: a hash of the typed text, the pick the chip got (and its effort,
+    from 4 Dec 2026), and the picker in use.
+
+    `fable` (4 Dec 2026, rule 221): the effort of a Fable suggestion that was on the chip. `pick` and `effort` are then
+    still the router's own Opus pick, the one Fable was shown in place of. So "pick" is always one of the three
+    FAMILIES, every reader of this log counts the row exactly as it would with the Fable switch off, and only the
+    extra field says that Fable was on screen."""
     if pick not in FAMILIES or not str(text or "").strip():
         return
     with _SHOWN_LOCK:
         rows = _shown_rows(data_dir)
         row = {"k": prompt_key(text), "pick": pick, "surface": str(surface), "ts": now, "picker": picker, "first": first}
+        if effort:
+            row["effort"] = str(effort)
+        if fable:
+            row["fable"] = str(fable)
         if pasted_chars and pasted_chars > 0:
             row["pasted_chars"] = int(pasted_chars)
         rows.append(row)
@@ -818,15 +838,28 @@ def route_pick(row) -> str | None:
     return None
 
 
-def code_pick(data_dir, routed_to, text, at: float, task=None) -> tuple[str | None, str | None]:
+def code_pick(data_dir, routed_to, text, at: float, task=None, learn=None) -> tuple[str | None, str | None]:
     """(Relay's pick for a Code turn, where it was recorded), or (None, None) when unknown. "hook" and "chip": he saw
     it. "route": he did not, but Relay worked it out as the message was sent, before the reply ran (v5_routes.jsonl,
-    only rows that log the final pick, "rec")."""
+    only rows that log the final pick, "rec"). With learn, the pick_shown row (pick_record.py, 4 Dec 2026) comes first:
+    "record" when it was on screen, "unseen" when it was only worked out."""
+    if learn is not None and task is not None:
+        try:
+            import pick_record
+            rec = pick_record.get(learn, task)
+        except Exception:
+            rec = None
+        if rec and rec.get("pick") in FAMILIES and rec.get("shown"):
+            return rec["pick"], "record"
+    else:
+        rec = None
     if routed_to in FAMILIES:
         return routed_to, "hook"
     got = shown_pick(data_dir, text, ("code",), at)
     if got:
         return got, "chip"
+    if rec and rec.get("pick") in FAMILIES:
+        return rec["pick"], "unseen"
     if task is not None:
         for r in reversed(_read_lines(_data_dir(data_dir) / "v5_routes.jsonl")):
             if r.get("task") == task and r.get("surface") == "code" and route_pick(r):
@@ -1234,7 +1267,7 @@ def _judge_due(data_dir, learn, o: dict, post, now, rng, hook_state) -> list[dic
         why = skip_reason(it, turn, row, hook_state, o)
         if not why:
             pick = (it.get("pick") if capture
-                    else code_pick(data_dir, row["routed_to"], turn["typed"], row["ts"], it.get("task"))[0])
+                    else code_pick(data_dir, row["routed_to"], turn["typed"], row["ts"], it.get("task"), learn)[0])
             todo = plan(turn, it["model"], pick, o)
             if todo is None:
                 why = "nothing to check"
@@ -1418,8 +1451,9 @@ class Worker(threading.Thread):
         self.purge_chats(now)
         waiting = {key(i) for i in load_queue(self.data_dir)}
         run_once(self.data_dir, learn, cfg, post=post, now=given)
-        self.retrain.poke(learn)                    # also picks up his ratings and the stats page's checks
-        self.retrain.step()
+        if not learning_closed(cfg):                # learning.closed: the weights stay as they are
+            self.retrain.poke(learn)                # also picks up his ratings and the stats page's checks
+            self.retrain.step()
         taken = waiting - {key(i) for i in load_queue(self.data_dir)}
         if taken or now - self.last_stats >= float(opts(cfg)["interval_s"]):
             self.last_stats = now

@@ -52,7 +52,7 @@
   var LEARN = name.indexOf('learn_') === 0;
   if (name === 'learn_new_chat') PATHS[name] = '/new';
   var QUICK = { quick_first_paint: 300, timing_probe: 600, late_full_answer_keeps_table: 300 };
-  window.RELAY_TEST = { armMs: 250, longStableMs: 900, anchorMs: 300, search: '', auto: !LEARN && name !== 'click_only_new_chat', path: PATHS[name] || CHAT, quick: QUICK[name] != null ? QUICK[name] : 1e9, debounce: NO_SETTLE[name] ? undefined : 50, settle: SETTLE[name], stepWait: 400, attPoll: ATT_POLL[name], lateMs: 300, selfWait: 300, navigate: function (u) { TEST.nav = u; },
+  window.RELAY_TEST = { armMs: 250, longStableMs: 900, anchorMs: 300, search: '', auto: !LEARN && name !== 'click_only_new_chat', path: PATHS[name] || CHAT, openTab: function (u) { TEST.tabs = (TEST.tabs || []).concat([u]); }, quick: QUICK[name] != null ? QUICK[name] : 1e9, debounce: NO_SETTLE[name] ? undefined : 50, settle: SETTLE[name], stepWait: 400, attPoll: ATT_POLL[name], lateMs: 300, selfWait: 300, navigate: function (u) { TEST.nav = u; },
                         stableMs: 150, replyPoll: 40, rateMs: name === 'dislike_expires' ? 700 : 60000, thanksMs: 500,
                         routeLimit: ['server_down_spinner_ends', 'server_hang_local', 'late_full_answer_keeps_table'].indexOf(name) >= 0 ? 1500 : undefined };
 
@@ -90,6 +90,15 @@
         } else if (msg.type === 'get') {
           var g = msg.body && msg.body.path === '/api/pause' ? TEST.pauseStatus : msg.body && msg.body.path === '/api/status' ? TEST.status : { ok: false };
           setTimeout(function () { cb(JSON.parse(JSON.stringify(g))); }, 5);
+        } else if (msg.type === 'memory_status') {
+          TEST.memStatusCalls = (TEST.memStatusCalls || 0) + 1;
+          var mst = TEST.memStatus;
+          setTimeout(function () { cb(mst ? JSON.parse(JSON.stringify(mst)) : { ok: false }); }, 5);
+        } else if (msg.type === 'memory_search') {
+          TEST.memCalls = (TEST.memCalls || []).concat([JSON.parse(JSON.stringify(msg.body))]);
+          var mans = typeof TEST.memAnswer === 'function' ? TEST.memAnswer(msg.body) : TEST.memAnswer;
+          var mdelay = typeof TEST.memDelay === 'function' ? TEST.memDelay(msg.body) : (TEST.memDelay || 10);
+          setTimeout(function () { cb(mans ? JSON.parse(JSON.stringify(mans)) : { ok: false }); }, mdelay);
         } else if (msg.type === 'policy') {
           var pol = TEST.policy || window.TEST_POLICY;
           setTimeout(function () { cb(pol ? { ok: true, data: pol } : { ok: false }); }, 5);
@@ -167,6 +176,16 @@
     check('mid-chat: no auto switch', label() === 'Model: Opus 5.5 High', label());
     check('route asked once with first=false', TEST.routeCalls.length === 1 && TEST.routeCalls[0].first === false, JSON.stringify(TEST.routeCalls.map(function (c) { return c.first; })));
     check('conversation read read-only through the page API', /tree=False&rendering_mode=messages/.test(TEST.fetched || ''), TEST.fetched);
+    // Join 5.2: the route request names the chat only as a hash of its id (the one /chat_turn carries), never the id
+    var id = CHAT.slice('/chat/'.length);
+    var buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(id));
+    var hash = Array.prototype.map.call(new Uint8Array(buf), function (x) { return ('0' + x.toString(16)).slice(-2); }).join('');
+    var first = TEST.routeCalls[0] || {};
+    check('route names the chat as a hash of its id', first.chat === hash && /^[0-9a-f]{64}$/.test(first.chat || ''), String(first.chat));
+    check('the chat id itself is never in the request', JSON.stringify(first).indexOf(id) < 0);
+    check('the header shows the Relay mark next to the name', !!document.querySelector('#relay-chip .relay-bar svg.relay-logo') &&
+      document.querySelectorAll('#relay-chip .relay-bar svg.relay-logo rect').length === 16 &&
+      document.querySelector('#relay-chip .relay-bar svg.relay-logo').getAttribute('aria-hidden') === 'true');
     check('never sent', stats().sends === 0);
     check('shown event', TEST.events.some(function (e) { return e.event === 'shown'; }));
   };
@@ -186,6 +205,7 @@
     check('chip says switched from Opus', await until(function () { return chipText().indexOf('Switched from Opus to Sonnet') >= 0; }), chipText());
     check('Undo button', !!chipButton('Undo'));
     check('asked as first message', TEST.routeCalls[0] && TEST.routeCalls[0].first === true);
+    check('a new chat sends no chat id', TEST.routeCalls[0] && !('chat' in TEST.routeCalls[0]));
     check('never sent', stats().sends === 0);
     check('switched event', TEST.events.some(function (e) { return e.event === 'switched' && e.model === 'sonnet'; }));
   };
@@ -2261,6 +2281,210 @@ check('exactly centred', Math.abs((r.left + r.right) / 2 - (box.left + box.right
     long_chat_fallback: function () { TEST.convo = bigConvo(false); TEST.handover = { ok: true, data: { text: null, reason: 'sensitive' } }; },
     long_chat_fallback_unreachable: function () { TEST.convo = bigConvo(false); TEST.handover = { ok: false }; },
     pending_applied: function () { TEST.storage.relayPending = { text: 'HANDOVER NOTE from Haiku', draft: 'my next question', files: ['plan.pdf'], project: null, at: Date.now() }; }
+  };
+
+  // ---- Relay Memory search panel (J22). Made-up chat text only.
+  var MEM_STATUS = { ok: true, data: { ok: true, installed: true, running: true, chats: 1234, page: 'http://127.0.0.1:8740/' } };
+  var XSS_TITLE = '<img src=x onerror="window.__relayXss=1">';
+  var MEM_ANSWER = { ok: true, data: { ok: true, clear_match: false, total: 3, results: [
+    { id: 'a1', title: 'Okapi field notes', source: 'claude-web', label: 'Claude.ai', when: '2026-12-04T10:00:00Z',
+      snippet: 'find the okapi and the zebra here', marks: [[9, 14], [23, 28]], url: 'https://claude.ai/chat/a1',
+      resume_cmd: '', page_url: 'http://127.0.0.1:8740/?chat=a1' },
+    { id: 'c3', title: 'Zebra script session', source: 'claude-code', label: 'Claude Code', when: '2026-12-03T09:00:00Z',
+      snippet: 'a made up zebra script', marks: [[10, 15]], url: '', resume_cmd: 'claude --resume c3',
+      page_url: 'http://127.0.0.1:8740/?chat=c3' },
+    { id: 'x9', title: XSS_TITLE, source: 'claude-web', label: 'Claude.ai', when: '2026-12-01', snippet: '<b>not bold</b>', marks: [],
+      url: 'https://claude.ai/chat/x9', resume_cmd: '', page_url: 'http://127.0.0.1:8740/?chat=x9' }] } };
+  function memEl() { return document.getElementById('relay-memory'); }
+  function memBox() { return document.querySelector('#relay-memory .relay-mem-q'); }
+  function memRows() { return Array.prototype.slice.call(document.querySelectorAll('#relay-memory .relay-mem-row')); }
+  function memText() { var m = memEl(); return m ? m.textContent : ''; }
+  function memType(text) { var b = memBox(); b.focus(); b.value = text; b.dispatchEvent(new Event('input', { bubbles: true })); }
+  function keyOn(target, init) {
+    var e = new KeyboardEvent('keydown', Object.assign({ bubbles: true, cancelable: true }, init));
+    target.dispatchEvent(e);
+    return e;
+  }
+  function altM(target) { return keyOn(target || composer(), { key: 'm', code: 'KeyM', altKey: true }); }
+  async function memReady() { await until(function () { return (TEST.memStatusCalls || 0) > 0; }); await sleep(50); }
+  async function memOpenWithRows() {
+    await memReady();
+    altM();
+    await until(function () { return !!memBox(); });
+    memType('okapi notes');
+    return until(function () { return memRows().length === 3; });
+  }
+
+  S.mem_opens_on_button = async function () {
+    type('please refactor this module');
+    check('chip shown', await until(chipShown));
+    check('Search chats button in the header row', await until(function () { return !!document.querySelector('#relay-chip .relay-bar .relay-memb'); }));
+    chipButton('Search chats').click();
+    check('the panel opens', await until(function () { return !!memEl(); }));
+    check('its text box has the focus', document.activeElement === memBox());
+    check('it says what to do first', memText().indexOf('Type to search your chats') >= 0, memText());
+    var w = document.querySelector('#relay-memory .relay-mem').getBoundingClientRect().width;
+    check('palette width min(720px, 92vw)', Math.abs(w - Math.min(720, window.innerWidth * 0.92)) <= 1, w);
+    check('the last line counts the chats', memText().indexOf('1234 chats · Open Relay Memory') >= 0, memText());
+    check('the box is not the message box', !memBox().matches('[data-testid="chat-input"]') && document.querySelector('[data-testid="chat-input"]') === composer());
+    var foot = document.querySelector('#relay-memory .relay-mem-open');
+    foot.click();
+    check('Open Relay Memory opens the page in a new tab', (TEST.tabs || []).indexOf('http://127.0.0.1:8740/') >= 0, JSON.stringify(TEST.tabs));
+    check('and the panel closes', !memEl());
+    check('the cursor is back in the message box', await until(function () { return document.activeElement === composer(); }, 1000));
+    check('never sent', stats().sends === 0);
+  };
+
+  S.mem_alt_m = async function () {
+    await memReady();
+    var c = composer();
+    c.focus();
+    var plain = keyOn(c, { key: 'm', code: 'KeyM' });
+    var shifted = keyOn(c, { key: 'M', code: 'KeyM', altKey: true, shiftKey: true });
+    var ctrl = keyOn(c, { key: 'm', code: 'KeyM', altKey: true, ctrlKey: true });
+    await sleep(100);
+    check('m, Alt+Shift+M and Ctrl+Alt+M do nothing', !memEl() && !plain.defaultPrevented && !shifted.defaultPrevented && !ctrl.defaultPrevented);
+    var enter = keyOn(c, { key: 'Enter', code: 'Enter' });
+    await sleep(30);
+    check('Enter in the message box is untouched', !enter.defaultPrevented && stats().enterSeen === 1 && stats().enterPrevented === 0);
+    var e = altM(c);
+    check('Alt+M opens the panel', await until(function () { return !!memEl(); }));
+    check('Alt+M typed nothing into the message box', e.defaultPrevented && c.textContent === '', c.textContent);
+    check('the panel box has the focus', document.activeElement === memBox());
+    check('no message was sent', stats().sends === 0);
+  };
+
+  S.mem_typing_rows = async function () {
+    check('rows drawn as he types', await memOpenWithRows(), memText());
+    var last = (TEST.memCalls || [])[TEST.memCalls.length - 1] || {};
+    check('one search for the words, limit 8', last.q === 'okapi notes' && last.limit === 8, JSON.stringify(TEST.memCalls));
+    var first = document.querySelector('#relay-memory .relay-mem-list').firstChild;
+    check('no clear match: one plain line first', first && first.textContent === 'No clear match. Closest chats:', first && first.textContent);
+    var r0 = memRows()[0];
+    check('title, then label and date', r0.querySelector('.relay-mem-title').textContent === 'Okapi field notes' &&
+      r0.querySelector('.relay-mem-meta').textContent === 'Claude.ai · 4 Dec 2026', r0.textContent);
+    var bold = Array.prototype.map.call(r0.querySelectorAll('.relay-mem-snip b'), function (b) { return b.textContent; });
+    check('the matched words are bold', JSON.stringify(bold) === '["okapi","zebra"]', JSON.stringify(bold));
+    check('the snippet reads whole', r0.querySelector('.relay-mem-snip').textContent === 'find the okapi and the zebra here');
+    check('a Claude Code row has Copy resume command', !!memRows()[1].querySelector('.relay-mem-copy') && !r0.querySelector('.relay-mem-copy'));
+    var rx = memRows()[2];
+    check('a title holding markup shows as text', rx.querySelector('.relay-mem-title').textContent === XSS_TITLE);
+    check('no element was made from it', !document.querySelector('#relay-memory img') && !rx.querySelector('.relay-mem-snip b'));
+    await sleep(100);
+    check('and nothing ran', window.__relayXss === undefined);
+    check('the panel typing is never a draft', TEST.drafts.length === 0 && TEST.routeCalls.length === 0, JSON.stringify(TEST.drafts));
+    check('nor stored', JSON.stringify(TEST.storage).indexOf('okapi') < 0 && JSON.stringify(TEST.events).indexOf('okapi') < 0);
+    check('the message box is untouched', composer().textContent === '');
+  };
+
+  S.mem_old_answer_dropped = async function () {
+    TEST.memDelay = function (b) { return b.q === 'zeb' ? 700 : 10; };
+    TEST.memAnswer = function (b) {
+      if (b.q !== 'zeb') return MEM_ANSWER;
+      return { ok: true, data: { ok: true, clear_match: true, total: 1, results: [{ id: 'o1', title: 'OLD ANSWER', label: 'Claude.ai', when: '', snippet: '', marks: [], url: 'https://claude.ai/chat/o1', resume_cmd: '', page_url: '' }] } };
+    };
+    await memReady();
+    altM();
+    await until(function () { return !!memBox(); });
+    memType('z');
+    await sleep(300);
+    check('one character asks nothing', !(TEST.memCalls || []).length);
+    memType('zeb');
+    await until(function () { return (TEST.memCalls || []).length === 1; });
+    check('Searching... while it waits', memText().indexOf('Searching...') >= 0, memText());
+    memType('okapi notes');
+    await until(function () { return memRows().length === 3; });
+    await sleep(900);
+    check('the answer for older words is thrown away', memText().indexOf('OLD ANSWER') < 0 && memRows().length === 3, memText());
+  };
+
+  S.mem_keys = async function () {
+    check('rows', await memOpenWithRows());
+    var box = memBox();
+    check('the first row is marked', memRows()[0].classList.contains('relay-mem-sel'));
+    keyOn(box, { key: 'ArrowDown', code: 'ArrowDown' });
+    check('Down marks the next row', memRows()[1].classList.contains('relay-mem-sel') && !memRows()[0].classList.contains('relay-mem-sel'));
+    keyOn(box, { key: 'ArrowUp', code: 'ArrowUp' });
+    keyOn(box, { key: 'ArrowUp', code: 'ArrowUp' });
+    check('Up from the first row goes to the last', memRows()[2].classList.contains('relay-mem-sel'));
+    keyOn(box, { key: 'ArrowDown', code: 'ArrowDown' });
+    keyOn(box, { key: 'ArrowDown', code: 'ArrowDown' });
+    var enter = keyOn(box, { key: 'Enter', code: 'Enter' });
+    check('Enter on a Claude Code row opens Relay Memory in a new tab', (TEST.tabs || []).indexOf('http://127.0.0.1:8740/?chat=c3') >= 0, JSON.stringify(TEST.tabs));
+    check('Enter in the panel never reaches the page or the message box', enter.defaultPrevented && stats().docEnter === 0 && stats().enterSeen === 0 && stats().sends === 0);
+    check('the panel closed', !memEl());
+    check('rows again', await memOpenWithRows());
+    keyOn(memBox(), { key: 'Enter', code: 'Enter', ctrlKey: true });
+    check('Ctrl+Enter opens a claude.ai chat in a new tab', (TEST.tabs || []).indexOf('https://claude.ai/chat/a1') >= 0 && TEST.nav === null, JSON.stringify(TEST.tabs));
+    check('rows a third time', await memOpenWithRows());
+    keyOn(memBox(), { key: 'Enter', code: 'Enter' });
+    check('Enter opens a claude.ai chat in this tab', TEST.nav === 'https://claude.ai/chat/a1', TEST.nav);
+    check('no key typed in the panel reached the page', stats().docKeys === 0 && stats().keydowns === 0, JSON.stringify(stats()));
+  };
+
+  S.mem_escape = async function () {
+    check('rows', await memOpenWithRows());
+    keyOn(memBox(), { key: 'Escape', code: 'Escape' });
+    check('Esc closes the panel', !memEl());
+    check('the message box has the focus again', await until(function () { return document.activeElement === composer(); }, 1000));
+    check('rows again', await memOpenWithRows());
+    memEl().click();
+    check('a click outside closes it', !memEl());
+    check('and the cursor is back in the message box', await until(function () { return document.activeElement === composer(); }, 1000));
+    check('the page did not see Esc', !window.pageApi.menuOpen() && stats().docKeys === 0);
+  };
+
+  S.mem_not_running = async function () {
+    TEST.memAnswer = { ok: true, data: { ok: false, why: 'not_running' } };
+    await memReady();
+    altM();
+    await until(function () { return !!memBox(); });
+    memType('okapi notes');
+    check('not running, in plain words', await until(function () { return memText().indexOf('Relay Memory is not running') >= 0; }), memText());
+    var start = document.querySelector('#relay-memory .relay-mem-start');
+    check('with a Start it button', !!start && start.textContent === 'Start it');
+    TEST.memAnswer = MEM_ANSWER;
+    start.click();
+    check('Start it asks again and the rows come', await until(function () { return memRows().length === 3; }), memText());
+    check('two searches in all', (TEST.memCalls || []).length === 2, JSON.stringify(TEST.memCalls));
+    TEST.memAnswer = { ok: true, data: { ok: true, clear_match: true, total: 0, results: [] } };
+    memType('nothing like this');
+    check('Nothing found', await until(function () { return memText().indexOf('Nothing found') >= 0; }), memText());
+  };
+
+  S.mem_hidden_when_not_installed = async function () {
+    type('please refactor this module');
+    check('chip shown', await until(chipShown));
+    await until(function () { return (TEST.memStatusCalls || 0) > 0; });
+    await sleep(100);
+    check('no Search chats button', !document.querySelector('#relay-chip .relay-memb'));
+    var e = altM();
+    await sleep(150);
+    check('Alt+M does nothing', !memEl() && !e.defaultPrevented);
+  };
+
+  S.mem_fits = async function () {
+    check('rows', await memOpenWithRows());
+    var vw = document.documentElement.clientWidth;
+    var panel = document.querySelector('#relay-memory .relay-mem').getBoundingClientRect();
+    check('the panel is inside the window', panel.left >= 0 && panel.right <= vw + 0.5, panel.left + ' ' + panel.right + ' ' + vw);
+    var out = Array.prototype.slice.call(document.querySelectorAll('#relay-memory .relay-mem *')).filter(function (n) {
+      var r = n.getBoundingClientRect();
+      return r.width > 0 && (r.right > panel.right + 0.5 || r.left < panel.left - 0.5);
+    });
+    check('nothing wider than the panel', out.length === 0, out.map(function (n) { return n.className; }).join(','));
+    check('no sideways scroll', document.documentElement.scrollWidth <= vw, document.documentElement.scrollWidth);
+    // :focus only matches while the headless page itself has the focus; without it there is nothing to see here
+    check('a visible focus ring on the box', !memBox().matches(':focus') || getComputedStyle(memBox()).boxShadow !== 'none',
+      getComputedStyle(memBox()).boxShadow);
+  };
+
+  ['mem_opens_on_button', 'mem_alt_m', 'mem_typing_rows', 'mem_old_answer_dropped', 'mem_keys', 'mem_escape',
+   'mem_not_running', 'mem_fits'].forEach(function (n) {
+    SETUP[n] = function () { TEST.memStatus = MEM_STATUS; if (!TEST.memAnswer) TEST.memAnswer = MEM_ANSWER; };
+  });
+  SETUP.mem_hidden_when_not_installed = function () {
+    TEST.memStatus = { ok: true, data: { ok: true, installed: false, running: false, chats: 0, page: 'http://127.0.0.1:8740/' } };
   };
 
   // ---- run

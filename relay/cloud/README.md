@@ -190,3 +190,29 @@ the person closed it, or after the person chose "stop" in Message Sharing, no te
 - **To set up**: the table is new, so run once
   `npx --yes wrangler d1 execute relay-learning --remote --file=migrate-messages.sql --profile relay-invite`, then deploy
   with `npx --yes wrangler deploy --profile relay-invite` (this adds the 15-minute cron beside the daily one).
+
+## Per-friend counts (4 Dec 2026, rule 117, friend pack 5.2): counts per invite, for the owner only
+
+What it is for: the owner sees, per friend's copy, whether Relay works for that person. Counts only, no text.
+
+- **POST `/v1/friend_stats`**: friends only (the same signed proof as `/v1/savings`; the owner's key gets 403, no proof or a
+  cancelled invite 401). Body `{"version": "5.2", "days": [{"date", "messages", "shown", "followed", "followed_of",
+  "haiku", "sonnet", "opus", "fable"}], "proof"}`: at most 40 days, whole numbers 0 to 20,000, `shown <= messages`,
+  `followed <= followed_of <= shown`, the four picks together at most `messages`, dates from 45 days back to 1 day ahead,
+  no date twice, no other field (400). Stored under the same SHA-256 of the invite id as the other tables; the same install
+  and date again replaces the row. At most 60 installs (429 for a new one after that).
+- Sent by `shared_learning.sync_friend_stats` in each `tick()` (friend PCs only, at most every 25 minutes, only when the
+  days or the version changed, only days since that PC's activation). Off with `"shared": {"friend_stats": false}` or
+  with all sharing off. Friends are told in the pack's README ("Your daily use counts"), as rule 126 asks: no question
+  and no click.
+- **GET `/v1/friend_stats`**: the owner only (`Authorization: Bearer OWNER_KEY`; anything else 401). It reads his labels
+  from the invite database (`SELECT invite_id, label, activated_at, cancelled_at FROM pins`, read only) and answers
+  `{"friends": [{who, label, invite, activated, cancelled, version, last_seen, active_days, messages, shown, followed,
+  followed_of, followed_share, picks: {haiku, sonnet, opus, fable}, first_day, last_day, savings: {days, requests,
+  base_usd, actual_usd, saved_usd}}]}`, one entry per activated invite and per install with counts whose invite is not
+  found (label null), newest `last_seen` first. `invite` is the first 8 characters of the invite id only.
+- Nothing deletes these rows by age; 60 installs x a year of days is about 22,000 small rows.
+- **To set up**: run once
+  `npx --yes wrangler d1 execute relay-learning --remote --file=migrate-friends.sql --profile relay-invite`, then deploy
+  with `npx --yes wrangler deploy --profile relay-invite`. Order: table, then Worker, then the 5.2 pack. A 5.2 copy that
+  meets the old Worker gets a 404 and quietly tries again later.

@@ -66,6 +66,7 @@ if [ -f "$PLIST" ]; then rm -f "$PLIST"; say "removed the LaunchAgent"; else say
 
 SETUP="$TARGET/relay_setup.py"
 if [ -n "$PY" ] && [ -f "$SETUP" ]; then
+  "$PY" -I "$SETUP" statusline-remove --settings "$HOME/.claude/settings.json" --relay "$TARGET" || true
   "$PY" -I "$SETUP" settings-remove --settings "$HOME/.claude/settings.json" --relay "$TARGET"
   "$PY" -I "$SETUP" mcp-remove --file "$HOME/.claude.json" --relay "$TARGET"
   "$PY" -I "$SETUP" claude-md-remove --file "$HOME/.claude/CLAUDE.md"

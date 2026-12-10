@@ -89,7 +89,8 @@ VARIANTS = ({}, {"public_ok": True}, {"private": True}, {"private": False, "publ
 
 def every_provider() -> list[dict]:
     off = SHIPPED["offload"]
-    return [p for p in off["providers"] if isinstance(p, dict)]
+    # a provider with no pinned model (Cerebras: models come only from its catalog) cannot run in this catalog-off set-up
+    return [p for p in off["providers"] if isinstance(p, dict) and p.get("models")]
 
 
 def point_at(prov: dict, base: str) -> dict:
@@ -249,6 +250,7 @@ NET_NAMES = {"urlopen", "HTTPSConnection", "HTTPConnection", "create_connection"
 KNOWN_NET = {
     "activation.py": {"_post"},
     "audit_share.py": {"post"},
+    "chatsearch_bridge.py": {"<module>", "_timed_out"},   # J22: GETs to Chat Search's own page on 127.0.0.1 only
     "cloud_kit/route.py": {"haiku_pick"},
     "hooks/turn_done_hook.py": {"post"},
     "judge.py": {"default_post.post.opener"},
@@ -258,7 +260,8 @@ KNOWN_NET = {
     "offload.py": {"_http", "_http.cut"},
     "relay.py": {"_open"},
     "server.py": {"RelayHTTPServer.server_bind", "RelayHTTPServer6"},
-    "shared_learning.py": {"SharedLearning.__init__", "SharedLearning.sync", "SharedLearning.sync_savings"},
+    "shared_learning.py": {"SharedLearning.__init__", "SharedLearning.sync", "SharedLearning.sync_savings",
+                           "SharedLearning.sync_friend_stats"},     # counts only, friends' PCs, 4 Dec 2026 (rule 117)
     "smart_route.py": {"_post.work"},
     "updater.py": {"fetch"},
 }

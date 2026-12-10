@@ -5,7 +5,7 @@ While you type a message on claude.ai, a small chip above the message box says w
 in the message box, and an Undo button appears. It never opens claude.ai's menu by itself (until 28 Nov 2026 it
 switched a new chat by itself, which took the cursor out of the box while you were typing).
 
-It never sends your message, never touches the Enter key, and holds no API key. It reads the message box, the
+It never sends your message, never touches the Enter key in the message box, and holds no API key. It reads the message box, the
 model picker, each finished turn on the page (see "Learning from your chats") and, for long chats, the chat text
 through claude.ai's own page. All of it is read only.
 
@@ -125,6 +125,18 @@ in the box, you press send, then click **Use this summary**.
   `data-testid` contains thinking, thought, tool-use, tool-call or tool-result. If a button or summary in the reply
   is headed like "Thought process" or "Searched the web" and was not skipped, the whole turn is not sent. Neither the
   marks nor the headers have been seen on the live site. Test `learn_thinking` (written, not run when it was added).
+
+## Search your past chats (Relay Memory)
+
+When Relay Memory (Chat Search) is installed on this computer, the chip's top line has a **Search chats** button, and
+**Alt+M** on claude.ai opens the same panel. Type at least two letters: the closest chats come as you type, with the
+matched words in bold. Up and Down move, Enter opens (Ctrl+Enter in a new tab), Esc or a click outside closes it and
+the cursor goes back into the message box. A Claude Code session opens on Relay Memory's own page in a new tab and
+has a **Copy resume command** button. If Relay Memory is not running, **Start it** starts it. The words and the
+results go only to Relay's server on this computer (`/memory/search`), which asks Relay Memory's page; nothing of
+them is stored, logged or treated as a draft, and it works the same in a temporary chat. The service worker sends
+`X-Relay-Client: extension` with these two calls; the server refuses `/memory/*` to any other website. Tests: the
+`mem_` scenarios, run headless on Windows (all 138 DOM scenarios passed, 4 Dec 2026); not yet tried on live claude.ai.
 
 ## Notes
 

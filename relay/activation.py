@@ -3,8 +3,8 @@
 All of it is on only when activation_policy.json (a public key and the activation address) sits next to this
 file. build_pack.py writes that file into the pack only; without it nothing here does or sends anything.
 
-Activating sends two things, once: the 6-digit PIN and a SHA-256 hash of this PC's Windows ID. The answer is a
-signed token. After that, about once an hour while Relay is in use, /check sends the invite id from the token,
+Activating sends two things, once: the PIN (8 characters shown XXXX-XXXX; one given before 4 Dec 2026 has 6
+digits) and a SHA-256 hash of this PC's Windows ID. The answer is a signed token. After that, about once an hour while Relay is in use, /check sends the invite id from the token,
 the same hash and a random number. The signed answer says active, cancelled or unknown.
 
 Relay runs while the newest signed proof (an "active" answer, or the token itself at the start) is no older
@@ -69,6 +69,14 @@ CHECK_TIMEOUT_S = 10                # a check nobody is waiting for
 SHORT_TIMEOUT_S = 5                 # a check somebody is waiting for
 
 clock = time.time                   # tests move it
+
+# The "this is a friend copy" fact (4 Dec 2026, audit M3). His own copy and the public edition keep None. build_pack.py
+# writes the pack's policy here, in every friend pack (Windows and Mac), as a Python literal. A friend copy then cannot
+# switch the check off by deleting activation_policy.json: a missing or changed policy file means "not activated"
+# (fail closed), and Activate-Relay puts the file back from this copy. Removing it means editing Python.
+PACKED_POLICY = None
+PACK_VERSION_NAME = "pack_version.json"    # written by build_pack.py into every pack (updater.VERSION_FILE)
+EDITION_NAME = "edition.json"              # the public edition's mark
 
 
 class ActivationError(Exception):
@@ -135,7 +143,61 @@ def check_policy(policy) -> dict:
 
 
 def read_policy(folder: Path) -> dict:
-    return check_policy(json.loads((folder / POLICY_NAME).read_text(encoding="utf-8")))
+    policy = check_policy(json.loads((folder / POLICY_NAME).read_text(encoding="utf-8")))
+    if PACKED_POLICY is not None and policy != PACKED_POLICY:
+        raise ValueError("the activation file differs from the one this pack was built with")
+    return policy
+
+
+def _json_file(path: Path) -> dict | None:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def is_friend_copy(folder=None) -> bool:
+    """True for a copy from a friend pack, whether or not its activation_policy.json is still there. Two marks, either
+    is enough: the policy built into this file (PACKED_POLICY), or the pack's pack_version.json with a build stamp and
+    no public-edition mark. His own copy has neither (no pack_version.json at all); the public edition says so."""
+    if PACKED_POLICY is not None:
+        return True
+    folder = Path(folder or HERE)
+    info = _json_file(folder / PACK_VERSION_NAME)
+    if info is None or not re.fullmatch(r"\d{8}\.\d{6}", str(info.get("version") or "")):
+        return False
+    if info.get("edition") == "public" or (_json_file(folder / EDITION_NAME) or {}).get("edition") == "public":
+        return False
+    return True
+
+
+def _needs_policy(folder: Path) -> bool:
+    """Is the activation check on here? Yes where the policy file is, and in every friend copy (fail closed)."""
+    return os.path.lexists(folder / POLICY_NAME) or is_friend_copy(folder)
+
+
+def repair_policy(folder=None) -> bool:
+    """Put back a missing or changed activation_policy.json from the copy built into this file. False when there is
+    nothing to put back (no built-in copy) or it cannot be written."""
+    if PACKED_POLICY is None:
+        return False
+    folder = Path(folder or HERE)
+    try:
+        read_policy(folder)
+        return True
+    except Exception:
+        pass
+    try:
+        if os.path.lexists(folder / POLICY_NAME) and not (folder / POLICY_NAME).is_file():
+            return False
+        temp = folder / (POLICY_NAME + ".tmp")
+        temp.write_text(json.dumps(PACKED_POLICY, indent=2) + "\n", encoding="utf-8")
+        os.replace(temp, folder / POLICY_NAME)
+        read_policy(folder)
+        return True
+    except (OSError, ValueError):
+        return False
 
 
 def check_url(policy: dict) -> str:
@@ -319,8 +381,9 @@ def _remember_time(data: Path, record: dict, now: float) -> None:
 
 
 def _look(folder: Path, data: Path) -> tuple[str, dict | None]:
-    """(state, record). Never touches the network. Anything unexpected means not activated (fail closed)."""
-    if not os.path.lexists(folder / POLICY_NAME):
+    """(state, record). Never touches the network. Anything unexpected means not activated (fail closed). A friend
+    copy without its policy file, or with a changed one, is not activated (read_policy raises)."""
+    if not _needs_policy(folder):
         return "off", None
     try:
         policy = read_policy(folder)
@@ -342,7 +405,7 @@ def _places(folder, data) -> tuple[Path, Path]:
 
 
 def status(folder=None, data=None) -> str:
-    """off (no policy file: no check at all), ok, not_activated, cancelled or lapsed."""
+    """off (his own copy or the public edition: no check at all), ok, not_activated, cancelled or lapsed."""
     return _look(*_places(folder, data))[0]
 
 
@@ -376,7 +439,7 @@ def message_for(state: str, folder: Path) -> str:
         return (f"Relay could not confirm your access for {LEASE_DAYS} days, so it is switched off for now. Connect "
                 "to the internet: Relay checks again by itself. If this stays, check this PC's date and time, or "
                 f"double-click {command}.")
-    return f"Relay is not activated on this PC. To activate it, double-click {command} and type your 6-digit PIN."
+    return f"Relay is not activated on this PC. To activate it, double-click {command} and type your PIN."
 
 
 def block_message(folder=None, data=None, *, detached: bool = False) -> str | None:
@@ -441,8 +504,55 @@ def _post(url: str, body: dict, timeout: float):
     request = urllib.request.Request(
         url, data=json.dumps(body).encode("utf-8"), method="POST",
         headers={"Content-Type": "application/json", "User-Agent": "Relay-Activate/1"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as reply:
+            return reply.read(MAX_REPLY)
+    except urllib.error.URLError as err:
+        # A fresh Windows holds few root certificates and fetches the rest only when its own web code needs one;
+        # Python checks against what is there, so the first call can fail (Suite Sandbox test, 2026-12-10). One
+        # Windows web request fetches the root for good; then one more try. Anything else is raised as before.
+        if not (sys.platform == "win32" and _cert_failed(err) and _fetch_root(url)):
+            raise
     with urllib.request.urlopen(request, timeout=timeout) as reply:
         return reply.read(MAX_REPLY)
+
+
+def _cert_failed(err) -> bool:
+    import ssl
+    if isinstance(err, urllib.error.HTTPError):
+        return False
+    reason = getattr(err, "reason", err)
+    return isinstance(reason, ssl.SSLCertVerificationError) or "CERTIFICATE_VERIFY_FAILED" in str(err)
+
+
+def https_origin(url) -> str | None:
+    """https://host[:port]/ of a URL, or None for anything else (only a plain https address is passed on)."""
+    try:
+        parts = urlsplit(str(url))
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return None
+    if parts.scheme != "https" or not host or not re.fullmatch(r"[A-Za-z0-9.-]{1,253}", host):
+        return None
+    return f"https://{host}:{port}/" if port else f"https://{host}/"
+
+
+def _fetch_root(url, run=subprocess.run) -> bool:
+    """Ask Windows to reach the site once, so it fetches a missing root certificate. True when it went through."""
+    origin = https_origin(url)
+    if origin is None:
+        return False
+    quoted = "'" + origin.replace("'", "''") + "'"
+    try:
+        done = run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                    "$ProgressPreference = 'SilentlyContinue'; "
+                    f"try {{ $null = Invoke-WebRequest -UseBasicParsing -Method Head -TimeoutSec 20 -Uri {quoted}; 'ok' }} "
+                    "catch { if ($_.Exception.Response) { 'ok' } else { 'no' } }"],
+                   capture_output=True, text=True, timeout=40,
+                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0 and (done.stdout or "").strip() == "ok"
 
 
 def run_check(folder=None, data=None, timeout: float = CHECK_TIMEOUT_S) -> None:
@@ -452,7 +562,7 @@ def run_check(folder=None, data=None, timeout: float = CHECK_TIMEOUT_S) -> None:
     if not os.path.lexists(folder / POLICY_NAME):
         return
     try:
-        policy = read_policy(folder)
+        policy = read_policy(folder)          # a changed file in a friend copy raises: nothing is asked
         record = _read(data)
         if record is None or "cancelled" in record:        # cancelled stays until a new PIN: nothing to ask
             return
@@ -524,12 +634,34 @@ def _ask_to_activate(policy: dict, pin: str, pc: str):
         return None
 
 
+PIN_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"     # the same as relay-pack/invite/pin.js
+PIN_LENGTH = 8
+# spaces, hyphens, other dashes and the invisible characters a paste can bring (pin.js PIN_SEPARATORS)
+_PIN_SEPARATORS = re.compile(r"[\s\-\u2010-\u2015\u2212\u200b-\u200d\u2060\ufeff]")
+_NEW_PIN = re.compile(f"[{PIN_ALPHABET}]{{{PIN_LENGTH}}}")
+_OLD_PIN = re.compile("[0-9]{6}")
+PIN_HOW = "Type the 8 characters of your PIN, like ABCD-2345 (a PIN given before 4 December has 6 digits)."
+
+
+def read_pin(text: str) -> str:
+    """The PIN as the service takes it: a new one as its 8 capitals, an old one as its 6 digits. Small letters,
+    the hyphen and spaces are allowed. Anything else raises ActivationError (retry) before anything is sent."""
+    if not isinstance(text, str) or len(text) > 64:
+        raise ActivationError(PIN_HOW + " Nothing was sent.", retry=True)
+    bare = _PIN_SEPARATORS.sub("", text).upper()
+    if _NEW_PIN.fullmatch(bare) or _OLD_PIN.fullmatch(bare):
+        return bare
+    if not bare.isdigit() and re.search("[01IOL]", bare):
+        raise ActivationError("A PIN never uses 0, O, 1, I or L. Check its characters. Nothing was sent.",
+                              retry=True)
+    raise ActivationError(PIN_HOW + " Nothing was sent.", retry=True)
+
+
 def activate(pin: str, folder=None, data=None) -> None:
     """Send the PIN once, check the signed answer and save it in place of any older record (a cancelled one
     included). Nothing is written unless the answer checks out."""
     folder, data = _places(folder, data)
-    if not re.fullmatch(r"[0-9]{6}", pin):
-        raise ActivationError("A PIN is exactly 6 digits. Nothing was sent.", retry=True)
+    pin = read_pin(pin)
     try:
         policy = read_policy(folder)
     except (OSError, ValueError):
@@ -579,9 +711,18 @@ def main(argv=None) -> int:
     if args.check:
         run_check(folder, data)
         return 0
-    if not os.path.lexists(folder / POLICY_NAME):
+    if not _needs_policy(folder):
         _say("This copy of Relay needs no activation.")
         return 0
+    try:
+        read_policy(folder)
+    except Exception:                       # a friend copy whose activation file is missing or changed
+        if repair_policy(folder):
+            _say("Relay's activation file was missing or changed. It has been put back.")
+        else:
+            _say("This copy of Relay has a missing or damaged activation file. Ask the person who invited you for a "
+                 "fresh download.")
+            return 1
     for line in NOTICE:
         _say(line)
     state = status(folder, data)
@@ -595,9 +736,9 @@ def main(argv=None) -> int:
         _say("Relay access for this PC was cancelled. If you were given a new PIN, type it now.")
     elif state == "lapsed":
         _say("Relay could not confirm your access. Check your internet connection and this PC's date and time.")
-    _say("Use your 6-digit PIN (a new install: the same PIN you downloaded Relay with).")
+    _say("Use your PIN (a new install: the same PIN you downloaded Relay with).")
     for left in range(TRIES - 1, -1, -1):
-        _say("Type your 6-digit PIN, then press Enter:")
+        _say("Type your PIN (like ABCD-2345, or 6 digits for an older PIN), then press Enter:")
         try:
             pin = input("  > ").strip()
         except (EOFError, KeyboardInterrupt):

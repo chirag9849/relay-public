@@ -7,6 +7,10 @@
 //   POST /v1/messages  friends' messages (4.12): the text of what a friend sent Claude, plus Relay's pick, ONLY while the
 //                   owner's "friends' messages" switch is on (it stays on until he turns it off) and only from a friend PC
 //                   that showed its person the information window. Friends only (the owner's key gets 403); see "friends' messages" below
+//   POST /v1/friend_stats  a friend PC's daily use counts (4 Dec 2026, rule 117, friend pack 5.2): per day the messages
+//                   routed, how many had Relay's pick on screen, how many of those followed it, and the picks by model.
+//                   Whole numbers only, one row per install and date, replaced on a repeat. Friends only (the owner's key: 403)
+//   GET  /v1/friend_stats  the owner reads them per invite, named by his own label for it (OWNER_KEY only)
 //   POST /v1/messages/forget  deletes every message of the caller's install, at any time, switch on or off
 //   GET  /v1/messages  the owner reads them (OWNER_KEY only)
 //   /v1/batch, /v1/table   switched off (410): they took data and gave the table to anyone
@@ -34,6 +38,8 @@ export const KEEP_DAYS = 90;          // older batches are deleted by the cron
 export const MAX_SAVINGS_DAYS = 40;   // days in one /v1/savings post
 export const MAX_SAVINGS_AGE = 45;    // a day older than this (UTC days ago) is refused
 export const MIN_OWNER_KEY = 32;      // a shorter OWNER_KEY secret is treated as not set
+export const MAX_STATS_DAYS = 40;     // days in one /v1/friend_stats post
+export const MAX_STATS_N = 20000;     // messages a day
 
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 const SIZES = ["<20", "20-100", "100-400", "400+"];
@@ -82,6 +88,12 @@ const SQL = {
     + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(install_id, id) DO UPDATE SET at = excluded.at, "
     + "source = excluded.source, text = excluded.text, pick = excluded.pick, shown = excluded.shown, "
     + "used = excluded.used, effort = excluded.effort, category = excluded.category, picker = excluded.picker, others = excluded.others",
+  statsPut: "INSERT OR REPLACE INTO friend_stats (install_id, date, version, messages, shown, followed, followed_of, "
+    + "haiku, sonnet, opus, fable, t) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  statsIds: "SELECT DISTINCT install_id FROM friend_stats",
+  statsRead: "SELECT install_id, date, version, messages, shown, followed, followed_of, haiku, sonnet, opus, fable, t "
+    + "FROM friend_stats",
+  savingsRead: "SELECT install_id, date, requests, base_usd, actual_usd, t FROM savings",
   msgForget: "DELETE FROM messages WHERE install_id = ?",
   msgPurgeAll: "DELETE FROM messages",
   msgPurgeOld: "DELETE FROM messages WHERE t * 1000 < ?",
@@ -91,6 +103,8 @@ const SQL = {
 // The only statement run on the invite database (binding INVITES): never a write.
 const INVITE_SQL = "SELECT pc, cancelled_at FROM pins WHERE invite_id = ?";
 const SETTING_SQL = "SELECT v, changed FROM settings WHERE k = 'messages'";
+// The owner's read of the per-friend counts: his label for each activated invite. Only a SELECT.
+const LABELS_SQL = "SELECT invite_id, label, activated_at, cancelled_at FROM pins WHERE invite_id IS NOT NULL AND pc IS NOT NULL";
 
 function json(obj, status = 200, extra = {}) {
   return new Response(JSON.stringify(obj), {
@@ -199,6 +213,39 @@ export function validateSavings(body, todayUtc) {
     for (const k of SAVINGS_DAY.slice(5)) if (Math.abs(d[k]) > 2000) return bad(k);
     if (!(Math.abs(parts - (d.base_usd - d.actual_usd)) <= Math.max(0.05, 0.01 * d.base_usd))) return bad("parts do not add up");
     days.push(SAVINGS_DAY.reduce((o, k) => ((o[k] = d[k]), o), {}));
+  }
+  return { ok: true, value: { version: body.version, days } };
+}
+
+const STATS_TOP = ["version", "days"];
+const STATS_DAY = ["date", "messages", "shown", "followed", "followed_of", "haiku", "sonnet", "opus", "fable"];
+
+// Returns {ok: true, value: {version, days}} or {ok: false, error}. Whitelisted names, whole numbers that must fit
+// together: shown and the picks by model at most the messages, followed at most followed_of at most shown. No text.
+export function validateFriendStats(body, todayUtc) {
+  if (body === null || typeof body !== "object" || Array.isArray(body)) return bad("body must be an object");
+  for (const k of Object.keys(body)) if (!STATS_TOP.includes(k)) return bad("unknown field: " + k);
+  for (const k of STATS_TOP) if (!(k in body)) return bad("missing field: " + k);
+  if (typeof body.version !== "string" || !/^[0-9A-Za-z._-]{1,32}$/.test(body.version)) return bad("version");
+  if (!Array.isArray(body.days) || body.days.length < 1 || body.days.length > MAX_STATS_DAYS) return bad("days");
+  const today = Date.parse((todayUtc || new Date().toISOString().slice(0, 10)) + "T00:00:00Z");
+  const seen = new Set();
+  const days = [];
+  for (const d of body.days) {
+    if (d === null || typeof d !== "object" || Array.isArray(d)) return bad("day must be an object");
+    for (const k of Object.keys(d)) if (!STATS_DAY.includes(k)) return bad("unknown day field: " + k);
+    for (const k of STATS_DAY) if (!(k in d)) return bad("missing day field: " + k);
+    if (typeof d.date !== "string" || !DAY_RE.test(d.date)) return bad("date");
+    const at = Date.parse(d.date + "T00:00:00Z");
+    if (!Number.isFinite(at) || new Date(at).toISOString().slice(0, 10) !== d.date) return bad("date");
+    const ago = (today - at) / 86400000;
+    if (ago > MAX_SAVINGS_AGE || ago < -1) return bad("date out of range");
+    if (seen.has(d.date)) return bad("date twice");
+    seen.add(d.date);
+    for (const k of STATS_DAY.slice(1)) if (!isInt(d[k]) || d[k] < 0 || d[k] > MAX_STATS_N) return bad(k);
+    if (d.shown > d.messages || d.followed_of > d.shown || d.followed > d.followed_of) return bad("counts do not fit");
+    if (d.haiku + d.sonnet + d.opus + d.fable > d.messages) return bad("picks do not fit");
+    days.push(STATS_DAY.reduce((o, k) => ((o[k] = d[k]), o), {}));
   }
   return { ok: true, value: { version: body.version, days } };
 }
@@ -446,6 +493,77 @@ async function handleSavings(request, env) {
   return json({ ok: true, days: value.days.length }, 200, { "cache-control": "no-store" });
 }
 
+// ---- per-friend counts (4 Dec 2026, rule 117)
+
+// A friend's daily use counts, replaced by (install, date) so a retry never counts twice. The 60 install cap holds.
+async function handleFriendStats(request, env) {
+  const { value, who, error } = await readBatch(request, env, validateFriendStats);
+  if (error) return error;
+  if (who === "owner") return json({ error: "friends only" }, 403);
+  const id = value.install_id;
+  const { results } = await env.DB.prepare(SQL.statsIds).all();
+  const ids = new Set((results || []).map((r) => r.install_id));
+  if (!ids.has(id) && ids.size >= MAX_INSTALLS) return json({ error: "full" }, 429);
+  const now = Math.floor(Date.now() / 1000);
+  await env.DB.batch(value.days.map((d) => env.DB.prepare(SQL.statsPut).bind(id, d.date, value.version, d.messages,
+    d.shown, d.followed, d.followed_of, d.haiku, d.sonnet, d.opus, d.fable, now)));
+  return json({ ok: true, days: value.days.length }, 200, { "cache-control": "no-store" });
+}
+
+// The owner only: one entry per activated invite (named by his label) and per install that sent counts but whose invite
+// is not found. Sums over every stored day; the newest day's version; last seen = the newest write of either table.
+export async function friendTable(env) {
+  const [stats, savings] = await Promise.all([env.DB.prepare(SQL.statsRead).all(), env.DB.prepare(SQL.savingsRead).all()]);
+  const byId = new Map();
+  const entry = (id) => byId.get(id) ?? (byId.set(id, { who: id.slice(0, 8), label: null, invite: null, activated: null,
+    cancelled: false, version: null, last_seen: null, active_days: 0, messages: 0, shown: 0, followed: 0, followed_of: 0,
+    followed_share: null, picks: { haiku: 0, sonnet: 0, opus: 0, fable: 0 }, first_day: null, last_day: null,
+    savings: { days: 0, requests: 0, base_usd: 0, actual_usd: 0, saved_usd: 0 } }), byId.get(id));
+  if (env.INVITES) {
+    const { results } = await env.INVITES.prepare(LABELS_SQL).all();
+    for (const r of results || []) {
+      if (typeof r.invite_id !== "string" || !INVITE_RE.test(r.invite_id)) continue;
+      const e = entry(await installIdFor("invite:" + r.invite_id));
+      e.label = typeof r.label === "string" && r.label ? r.label : null;
+      e.invite = r.invite_id.slice(0, 8);
+      e.activated = Number.isFinite(Number(r.activated_at)) && r.activated_at !== null ? Number(r.activated_at) : null;
+      e.cancelled = r.cancelled_at !== null && r.cancelled_at !== undefined;
+    }
+  }
+  const newest = new Map();
+  for (const r of stats.results || []) {
+    const e = entry(r.install_id);
+    if (r.messages > 0) e.active_days++;
+    for (const k of ["messages", "shown", "followed", "followed_of"]) e[k] += r[k];
+    for (const k of ["haiku", "sonnet", "opus", "fable"]) e.picks[k] += r[k];
+    if (!e.first_day || r.date < e.first_day) e.first_day = r.date;
+    if (!e.last_day || r.date >= e.last_day) { e.last_day = r.date; e.version = r.version; }
+    newest.set(r.install_id, Math.max(newest.get(r.install_id) ?? 0, r.t));
+  }
+  for (const r of savings.results || []) {
+    const e = entry(r.install_id);
+    e.savings.days++;
+    e.savings.requests += r.requests;
+    e.savings.base_usd += r.base_usd;
+    e.savings.actual_usd += r.actual_usd;
+    newest.set(r.install_id, Math.max(newest.get(r.install_id) ?? 0, r.t));
+  }
+  const round = (x) => Math.round(x * 100) / 100;
+  for (const [id, e] of byId) {
+    e.last_seen = newest.has(id) ? newest.get(id) : null;
+    e.followed_share = e.followed_of ? round(e.followed / e.followed_of) : null;
+    e.savings.base_usd = round(e.savings.base_usd);
+    e.savings.actual_usd = round(e.savings.actual_usd);
+    e.savings.saved_usd = round(e.savings.base_usd - e.savings.actual_usd);
+  }
+  return [...byId.values()].sort((a, b) => (b.last_seen ?? 0) - (a.last_seen ?? 0) || (a.who < b.who ? -1 : 1));
+}
+
+async function handleReadFriendStats(request, env) {
+  if ((await whoIs(request, env, null)) !== "owner") return json({ error: "not allowed" }, 401);
+  return json({ friends: await friendTable(env) }, 200, { "cache-control": "no-store" });
+}
+
 // ---- friends' messages
 
 // {state: "on"|"off", changed: ms} from the invite service's setting. "on" stays on until the owner turns it off.
@@ -532,6 +650,11 @@ export default {
       if (url.pathname === "/v1/savings") {
         if (request.method !== "POST") return json({ error: "POST only" }, 405);
         return await handleSavings(request, env);
+      }
+      if (url.pathname === "/v1/friend_stats") {
+        if (request.method === "GET") return await handleReadFriendStats(request, env);
+        if (request.method !== "POST") return json({ error: "POST or GET only" }, 405);
+        return await handleFriendStats(request, env);
       }
       if (url.pathname === "/v1/messages") {
         if (request.method === "GET") return await handleReadMessages(request, env);

@@ -103,10 +103,23 @@ def _offload_may_be_on(config: dict) -> bool:
     return (Path(os.environ.get("RELAY_DATA_DIR") or (ROOT / "data")) / "offload.json").is_file()
 
 
-def offload_note(event: dict, config: dict | None = None) -> str | None:
+def full_reading(got) -> dict | None:
+    """The hook's level reading when it is a real one (a whole-number level 1 to 3 and a true / false risky flag),
+    else None. Anything else must not widen the offload note (offload_plan.allows)."""
+    if (isinstance(got, dict) and type(got.get("level")) is int and got.get("level") in (1, 2, 3)
+            and isinstance(got.get("risky"), bool)):
+        return got
+    return None
+
+
+def offload_note(event: dict, config: dict | None = None, reading: dict | None = None) -> str | None:
     """The free-offload note (offload.hint), any chat model. None when offload is off or has no key, the message is
     a slash command or a reply, or shows no offloadable work. With the hook's config given, offload.py is not even
-    imported while offload was never switched on (no cost on each message). Never raises."""
+    imported while offload was never switched on (no cost on each message). `reading` is this hook's own level
+    reading (Opus chats only); only a smaller plan (offload_plan.py) uses it, and no call is made for it. Without a
+    full reading (a level and a risky flag) nothing is handed on, so a smaller plan then adds nothing: a Sonnet or
+    Haiku chat, a named model, a sensitive message, no key, the budget used up or a timeout all behave as plan
+    "max20". Never raises."""
     try:
         text = typed_text(event.get("prompt") or "")
         if not text or text.startswith(("/", "<", "[") + NOT_TYPED):
@@ -114,7 +127,7 @@ def offload_note(event: dict, config: dict | None = None) -> str | None:
         if config is not None and not _offload_may_be_on(config):
             return None
         import offload
-        return offload.hint(text, cfg=config)
+        return offload.hint(text, cfg=config, reading=full_reading(reading))
     except Exception:
         return None
 
@@ -132,7 +145,7 @@ def main() -> int:
         if got:
             _log({"ts": round(time.time()), "session": event.get("session_id"), "note": bool(note), "usd": got.get("usd"),
                   **{k: got.get(k) for k in ("level", "specified", "big", "risky")}})
-        extra = offload_note(event, config)       # free offload (2 Dec 2026): None unless switched on with a key
+        extra = offload_note(event, config, got)  # free offload (2 Dec 2026): None unless switched on with a key
         if extra:
             note = (note + "\n\n" + extra) if note else extra
         if note:

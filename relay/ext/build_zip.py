@@ -19,7 +19,8 @@ EXT = Path(__file__).resolve().parent
 CONFIG = EXT.parent / "config.json"
 DIST = EXT / "dist"
 ZIP = DIST / "relay-brave.zip"
-FILES = ("manifest.json", "background.js", "content.js", "chip.css", "engine.js", "logic.js", "policy.json")
+ICONS = ("icon16.png", "icon32.png", "icon48.png", "icon128.png")   # the Relay mark the owner picked (option C, 4 Dec 2026)
+FILES = ("manifest.json", "background.js", "content.js", "chip.css", "engine.js", "logic.js", "policy.json") + ICONS
 FIXED_TIME = (2026, 11, 27, 0, 0, 0)
 
 
@@ -39,6 +40,7 @@ def check() -> str:
     for cs in manifest.get("content_scripts", []):
         listed.update(cs.get("js", []))
         listed.update(cs.get("css", []))
+    listed.update((manifest.get("icons") or {}).values())
     for name in listed:
         if name not in FILES:
             raise SystemExit(f"manifest uses {name}, which the zip would not contain")

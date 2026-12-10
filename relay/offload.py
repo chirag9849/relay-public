@@ -79,8 +79,21 @@ DEFAULTS = {
                                    # "strict": the old gate. A config without the key keeps the stricter one.
     "catalog": True,               # newest free models from each provider's model list (offload_catalog.py)
     "answer_check": True,          # refuse answers with numbers, links or names the task did not have
+    "repeats_once": True,          # an exact repeat of repeats_min_chars or more is sent once (leave_out_repeats);
+    "repeats_min_chars": 400,      # false = every task goes whole. Only for the kinds in REPEAT_KINDS.
+    "plan": "max20",               # offload_plan.py: "max5" and "pro" offer the note for a little more work. Read on
+                                   # the author's own copy only; a friend copy and the public edition ignore it.
+    "reach": "narrow",             # "wide" (4 Dec 2026): the note for most messages, `files`, bigger limits (WIDE_LIMITS)
+    "file_roots": [],              # wide only: folders besides the server's working folder that `files` may read
+    "max_file_chars": 150_000,     # wide only: one file over this many characters is refused
+    "code_piece": False,           # kind "code_piece" (5 Dec 2026): read only on the owner's own copy (code_piece_on)
+    "code_min_lines": 60,          # a code_piece expected to be shorter is refused: too small to save anything
     "providers": [],
 }
+
+# reach "wide" only: these replace today's defaults; an explicit other value in config.json wins.
+WIDE_LIMITS = {"max_task_chars": 200_000, "batch_max": 16, "max_tokens_cap": 16_000}
+FILES_MAX = 8
 
 SYSTEM = ("You do one self-contained task for a programmer. Everything you need is in the task. Reply with the result "
           "only: no greeting, no explanation unless the task asks for one, no questions back. If the task asks for "
@@ -110,9 +123,29 @@ def settings(cfg: dict | None = None) -> dict:
         out.update({k: v for k, v in raw.items() if not str(k).startswith("_")})
     if not isinstance(out.get("providers"), list):
         out["providers"] = []
-    if out.get("privacy") not in ("loose", "strict"):
+    if out.get("privacy") not in ("loose", "strict", "open"):
         out["privacy"] = "strict"                 # an unknown value is the safer gate
+    if out.get("plan") not in ("max20", "max5", "pro"):
+        out["plan"] = "max20"                     # an unknown value is today's behaviour
+    if out.get("reach") != "wide":
+        out["reach"] = "narrow"                   # anything but exactly "wide" is today's behaviour
+        if out["privacy"] == "open":
+            out["privacy"] = "strict"             # "open" is a wide-only level; narrow reads it as today (unknown)
+    else:
+        for k, v in WIDE_LIMITS.items():
+            if out.get(k) == DEFAULTS[k]:
+                out[k] = v
     return out
+
+
+def loose_like(s: dict) -> bool:
+    """privacy "loose" or "open": the loose gate and the loose wording ("open" is loose with two changes)."""
+    return s.get("privacy") in ("loose", "open")
+
+
+def wide(cfg: dict | None = None, s: dict | None = None) -> bool:
+    """offload.reach is exactly "wide"."""
+    return (s if s is not None else settings(cfg)).get("reach") == "wide"
 
 
 def switch_state() -> bool | None:
@@ -285,7 +318,7 @@ def _strings(value, path="", depth=0):
 
 
 def gate(task: str, expected: str = "", sensitive_check=None, max_chars: int = DEFAULTS["max_task_chars"],
-         fields: dict | None = None, privacy: str = "strict") -> tuple[bool, str]:
+         fields: dict | None = None, privacy: str = "strict", files=None) -> tuple[bool, str]:
     """(True, "") when the task may leave the PC for a free model, else (False, the reason in plain words).
 
     Default deny, by shape (offload_gate.py): a short impersonal instruction, then the data or code in a marked block;
@@ -298,11 +331,25 @@ def gate(task: str, expected: str = "", sensitive_check=None, max_chars: int = D
     one-time codes and PINs, also in number words, card numbers and security codes, bank account numbers and IFSC
     codes, government id numbers, recovery phrases), health and money details (offload_gate.LOOSE_STILL_SENSITIVE)
     and the private terms list; the task must still be self-contained (no chat, files, tools or judgement). Phone
-    numbers, emails, addresses and names may go. Any value other than "loose" is the strict gate.
+    numbers, emails, addresses and names may go. Any value other than "loose" or "open" is the strict gate.
+
+    privacy "open" (4 Dec 2026, only when offload.privacy is exactly "open"): the loose gate, except that plain amounts
+    of money pass and first-person or family wording next to them no longer refuses. Everything else loose refuses
+    (secrets, card, bank, account and id numbers, health, chat, tools and decisions) still refuses.
+
+    files: [(name, text)] of text files attached by `files` (4 Dec 2026). Only the loose and open levels take them
+    (the strict gate refuses any: it reads a short impersonal instruction plus a data block, never a whole file).
+    The secret, health and money checks read every file's whole text, and the whole joined text; the ordinary word
+    rules (chat, project, tools, judgement) read only the typed task, the expected answer and the other fields, never
+    the file text: a file that says "this chat" or "run" in its own words is data, not an instruction.
     """
     try:
+        if files and privacy not in ("loose", "open"):
+            return False, "files are sent only under the loose or open privacy level; put the text in `task`"
         if privacy == "loose":
-            return _gate_loose(task, expected, sensitive_check, max_chars, fields)
+            return _gate_loose(task, expected, sensitive_check, max_chars, fields, files=files)
+        if privacy == "open":
+            return _gate_loose(task, expected, sensitive_check, max_chars, fields, open_level=True, files=files)
         return _gate(task, expected, sensitive_check, max_chars, fields)
     except Exception as e:      # the gate fails closed
         return False, f"the privacy gate could not check this task ({type(e).__name__})"
@@ -354,7 +401,7 @@ def _gate(task, expected, sensitive_check, max_chars, fields):
     return True, ""
 
 
-def _gate_loose(task, expected, sensitive_check, max_chars, fields):
+def _gate_loose(task, expected, sensitive_check, max_chars, fields, open_level=False, files=None):
     import offload_gate as og
     import privacy
     if not isinstance(task, str) or not task.strip():
@@ -364,15 +411,17 @@ def _gate_loose(task, expected, sensitive_check, max_chars, fields):
     texts = [task, expected or ""]
     for name, value in (fields or {}).items():
         texts += [text for _, text in _strings(value, str(name))]
-    whole = "\n".join(texts)
+    typed = "\n".join(texts)                     # what the instruction side says: task, expected answer, other fields
+    file_texts = [t for _, t in (files or [])]
+    whole = "\n\n".join([typed] + file_texts) if file_texts else typed
     if len(whole) > max_chars:
         return False, f"too long for a small task ({len(whole):,} characters, limit {max_chars:,})"
     terms = private_terms()
     if any(not isinstance(t, str) or t.startswith("\0") for t in terms):
         return False, "the private terms list could not be read, so nothing leaves the PC"
     decode_ok = bool(og._DECODE_TASK.search(og.normalise(og.split_task(task)[0])))
-    for text in texts:
-        why = og.extreme_problem(text, terms, privacy.scan, decode_ok=decode_ok)
+    for text in texts + file_texts + ([whole] if file_texts else []):      # secrets: every part and the whole
+        why = og.extreme_problem(text, terms, privacy.scan, decode_ok=decode_ok, open_level=open_level)
         if why:
             return False, f"it holds {why}, which never goes to a cloud model"
     if sensitive_check is not None:            # a caller's own extra check only adds refusals
@@ -383,7 +432,7 @@ def _gate_loose(task, expected, sensitive_check, max_chars, fields):
         if found:
             return False, "it holds sensitive details (" + ", ".join(sorted({str(k).replace('_', ' ') for k in found})) + \
                 "), which never go to a cloud model"
-    n = og.normalise(whole)
+    n = og.normalise(typed)                        # the ordinary word rules never read file text
     instruction = og.normalise(og.split_task(task)[0])
     if _CONTEXT_RE.search(n) or og._CONTEXT.search(instruction):
         return False, "it leans on this chat or the user's project, which the free model cannot see"
@@ -399,6 +448,14 @@ def extreme_check(text: str) -> list[str]:
     import offload_gate as og
     import privacy
     why = og.extreme_problem(text, private_terms(), privacy.scan)
+    return [why] if why else []
+
+
+def open_check(text: str) -> list[str]:
+    """extreme_check for privacy "open": the same, except that amounts of money are not refused."""
+    import offload_gate as og
+    import privacy
+    why = og.extreme_problem(text, private_terms(), privacy.scan, open_level=True)
     return [why] if why else []
 
 
@@ -706,6 +763,10 @@ class Store:
                 cols = {r[1] for r in con.execute("PRAGMA table_info(offload)")}
                 if "cap_tokens" not in cols:
                     con.execute("ALTER TABLE offload ADD COLUMN cap_tokens INTEGER")
+                if "file_chars" not in cols:     # reach "wide": file text Claude did not read; old rows read 0
+                    con.execute("ALTER TABLE offload ADD COLUMN file_chars INTEGER DEFAULT 0")
+                if "lines" not in cols:          # kind code_piece: the code's line count (a count only)
+                    con.execute("ALTER TABLE offload ADD COLUMN lines INTEGER")
                 con.commit()
             finally:
                 con.close()
@@ -724,8 +785,10 @@ class Store:
     def add(self, **row) -> int:
         now = self.clock()
         cols = ("status", "kind", "quality", "provider", "model", "in_tokens", "out_tokens", "task_tokens",
-                "answer_tokens", "ms", "checks", "claude_model", "saved_usd", "reason", "spent_usd", "cap_tokens")
+                "answer_tokens", "ms", "checks", "claude_model", "saved_usd", "reason", "spent_usd", "cap_tokens",
+                "file_chars", "lines")
         vals = [row.get(c) for c in cols]
+        vals[cols.index("file_chars")] = int(row.get("file_chars") or 0)
         return self._exec(f"INSERT INTO offload (ts, day, {', '.join(cols)}) VALUES (?, ?, {', '.join('?' * len(cols))})",
                           (now, ist_day(now), *vals), lastid=True)
 
@@ -764,15 +827,17 @@ class Store:
     def summary(self, day: str | None = None) -> dict:
         where, args = ("WHERE day=?", (day,)) if day else ("", ())
         rows = self._exec(f"SELECT status, COUNT(*), SUM(COALESCE(answer_tokens,0)), SUM(COALESCE(in_tokens,0)+"
-                          f"COALESCE(out_tokens,0)), SUM(COALESCE(saved_usd,0)) FROM offload {where} GROUP BY status",
-                          args, fetch=True)
-        out = {"done": 0, "refused": 0, "failed": 0, "answer_tokens": 0, "free_tokens": 0, "saved_usd": 0.0}
-        for status, n, ans, free, saved in rows:
+                          f"COALESCE(out_tokens,0)), SUM(COALESCE(saved_usd,0)), SUM(COALESCE(file_chars,0)) "
+                          f"FROM offload {where} GROUP BY status", args, fetch=True)
+        out = {"done": 0, "refused": 0, "failed": 0, "answer_tokens": 0, "free_tokens": 0, "saved_usd": 0.0,
+               "file_chars": 0}
+        for status, n, ans, free, saved, fchars in rows:
             if status == "done":
                 out["done"] += n
                 out["answer_tokens"] += int(ans or 0)
                 out["free_tokens"] += int(free or 0)
                 out["saved_usd"] += float(saved or 0.0)
+                out["file_chars"] += int(fchars or 0)
             elif status == "refused":
                 out["refused"] += n
             else:
@@ -848,7 +913,8 @@ def saving_usd(family: str, answer_tokens: int, task_tokens: int, verdict: str |
 # --------------------------------------------------------------------------- calling a provider
 
 # Only these hosts ever get a task or a key (plain http only on this PC's loopback address, for tests).
-ALLOWED_HOSTS = ("api.groq.com", "api.cloudflare.com", "generativelanguage.googleapis.com", "openrouter.ai")
+ALLOWED_HOSTS = ("api.groq.com", "api.cloudflare.com", "generativelanguage.googleapis.com", "openrouter.ai",
+                 "api.cerebras.ai")
 _LOOPBACK = ("127.0.0.1", "localhost", "::1")
 RETRY_CAP_S = 86_400.0
 ANSWER_MIN_BYTES = 256 * 1024
@@ -1073,6 +1139,113 @@ def list_models(prov: dict, key: str, url: str | None = None, timeout: float = 2
 _TICKET_KEY = os.urandom(32)
 
 
+# --------------------------------------------------------------------------- repeated text, sent once
+#
+# The owner's yes of 3 Dec 2026 (audit wave 3): a task that holds the same block twice (a log pasted again, a file
+# sent twice) sends it once. Only exact repeats, whole paragraphs (split at blank lines), of REPEAT_MIN_CHARS or more;
+# the later copy becomes one line that names the earlier copy's line numbers in the sent text. Only for task kinds
+# whose answer reads the text rather than reproduces it (REPEAT_KINDS): a conversion or a rewrite must see every copy.
+# The privacy gate always reads the whole text first; when anything is unsure, the task goes whole.
+
+REPEAT_MIN_CHARS = 400
+REPEAT_KINDS = ("explain_error", "summarize")
+REPEAT_MARK = ("[Relay: {n} repeated lines left out here. They are exactly the same as lines {a} to {b} of this "
+               "message, which start \"{start}\". Read them as if they were written out again here.]")
+_REPEAT_MARK_RE = re.compile(r"^\[Relay: (\d+) repeated lines left out here\. They are exactly the same as lines (\d+) "
+                             r"to (\d+) of this message, which start \"[^\n]*\"\. Read them as if they were written "
+                             r"out again here\.\]$")
+_PARA_SPLIT = re.compile(r"(\n[ \t\r]*\n+)")
+_REPEAT_FENCE_RE = re.compile(r"^[ \t]*(```|~~~)", re.M)
+_NO_REPEATS = {"blocks": 0, "lines": 0, "chars": 0}
+
+
+def expand_repeats(text: str) -> str:
+    """Fills every left-out line back in from the line numbers it names (the check leave_out_repeats runs)."""
+    lines = text.split("\n")
+    out = []
+    for line in lines:
+        m = _REPEAT_MARK_RE.match(line)
+        if m:
+            a, b = int(m.group(2)), int(m.group(3))
+            if not (1 <= a <= b <= len(lines)) or int(m.group(1)) != b - a + 1:
+                raise ValueError("a repeat line names lines that are not there")
+            out.extend(lines[a - 1:b])
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+
+def leave_out_repeats(text: str, min_chars: int = REPEAT_MIN_CHARS) -> tuple[str, dict]:
+    """(text to send, counts). A run of whole paragraphs that is exactly the same as an earlier run, and is at least
+    min_chars long, is replaced by one REPEAT_MARK line; the earlier copy stays as it was. The result must fill back
+    to the original exactly (expand_repeats), or the original goes. Counts only: blocks, lines and characters left
+    out. Never raises."""
+    try:
+        return _leave_out_repeats(text, int(min_chars))
+    except Exception:
+        return text, dict(_NO_REPEATS)
+
+
+def _leave_out_repeats(text: str, min_chars: int) -> tuple[str, dict]:
+    if not isinstance(text, str) or min_chars < 1 or len(text) < 2 * min_chars or "[Relay: " in text:
+        return text, dict(_NO_REPEATS)
+    parts = _PARA_SPLIT.split(text)
+    paras, seps = parts[0::2], parts[1::2] + [""]
+    first: dict[str, int] = {}
+    replaced = [None] * len(paras)          # i -> (k, length) for the start of a left-out run, "x" inside it
+    i = 0
+    while i < len(paras):
+        p = paras[i]
+        k = first.get(p)
+        if k is None or not p.strip():
+            first.setdefault(p, i)
+            i += 1
+            continue
+        length = 1
+        while (i + length < len(paras) and k + length < i and paras[k + length] == paras[i + length]
+               and seps[k + length - 1] == seps[i + length - 1]):
+            length += 1
+        run = "".join(paras[j] + (seps[j] if j < i + length - 1 else "") for j in range(i, i + length))
+        source_kept = all(replaced[j] is None for j in range(k, k + length))
+        if len(run) >= min_chars and source_kept and len(_REPEAT_FENCE_RE.findall(run)) % 2 == 0:
+            replaced[i] = (k, length)
+            for j in range(i + 1, i + length):
+                replaced[j] = "x"
+            i += length
+        else:
+            i += 1
+    if not any(isinstance(r, tuple) for r in replaced):
+        return text, dict(_NO_REPEATS)
+    out: list[str] = []
+    line_at: dict[int, int] = {}            # paragraph index -> its first line in the text sent
+    lines_now = 1
+    blocks = lines_cut = 0
+    i = 0
+    while i < len(paras):
+        r = replaced[i]
+        if isinstance(r, tuple):
+            k, length = r
+            run = "".join(paras[j] + (seps[j] if j < k + length - 1 else "") for j in range(k, k + length))
+            n = run.count("\n") + 1
+            start = next((ln.strip() for ln in run.split("\n") if ln.strip()), "")[:60].replace('"', "'")
+            piece = REPEAT_MARK.format(n=n, a=line_at[k], b=line_at[k] + n - 1, start=start)
+            blocks += 1
+            lines_cut += n
+            i += length
+            piece += seps[i - 1]
+        else:
+            line_at[i] = lines_now
+            piece = paras[i] + seps[i]
+            i += 1
+        out.append(piece)
+        lines_now += piece.count("\n")
+    sent = "".join(out)
+    saved = len(text) - len(sent)
+    if saved < min_chars // 2 or expand_repeats(sent) != text:     # the mark line itself is ~200 chars
+        return text, dict(_NO_REPEATS)
+    return sent, {"blocks": blocks, "lines": lines_cut, "chars": saved}
+
+
 class GateRefused(Exception):
     """The gate refused the text (send() refuses forged or changed messages the same way)."""
 
@@ -1087,15 +1260,32 @@ def _issue(messages) -> str:
     return hmac.new(_TICKET_KEY, _canon(messages), hashlib.sha256).hexdigest()
 
 
+def user_text(task: str, expected: str = "") -> str:
+    """The user message as the gate saw it, before any repeat is left out."""
+    user = task.strip()
+    if (expected or "").strip():
+        user += "\n\nWhat a good answer looks like: " + expected.strip()
+    return user
+
+
 def gated_messages(task, expected: str = "", fields: dict | None = None, sensitive_check=None,
-                   max_chars: int = DEFAULTS["max_task_chars"], system: str | None = SYSTEM, privacy: str = "strict"):
+                   max_chars: int = DEFAULTS["max_task_chars"], system: str | None = SYSTEM, privacy: str = "strict",
+                   repeats: dict | None = None, files=None):
     """(ok, why, messages, ticket). The gate runs on the task, the expected answer and every other field; only when
     it passes are the messages built (system prompt, the task, the expected answer) and a ticket issued for them.
-    privacy: "strict" (the default here) or "loose" (offload.privacy, see gate())."""
-    ok, why = gate(task, expected, sensitive_check, max_chars, fields=fields, privacy=privacy)
+    privacy: "strict" (the default here) or "loose" (offload.privacy, see gate()).
+    repeats: None = the task goes whole. A dict {"min_chars": n} = exact repeats of n characters or more in the task
+    are sent once (leave_out_repeats, after the gate passed the whole text); the counts are written back into it."""
+    ok, why = gate(task, expected, sensitive_check, max_chars, fields=fields, privacy=privacy, files=files)
     if not ok:
         return False, why, None, None
-    user = task.strip()
+    body = task.strip()
+    if files:
+        body += "\n\n" + "\n\n".join(file_block(n, t) for n, t in files)
+    if isinstance(repeats, dict):
+        body, counts = leave_out_repeats(body, repeats.get("min_chars", REPEAT_MIN_CHARS))
+        repeats.update(counts)
+    user = body
     if (expected or "").strip():
         user += "\n\nWhat a good answer looks like: " + expected.strip()
     messages = ([{"role": "system", "content": system}] if system else []) + [{"role": "user", "content": user}]
@@ -1138,6 +1328,609 @@ def send(ticket: str, messages: list[dict], prov: dict, model: dict, key: str, m
     if not isinstance(got, dict):
         raise relay_core.ProviderError("the answer was not readable", "error")
     return got
+
+
+# --------------------------------------------------------------------------- files (offload.reach "wide" only)
+#
+# The owner, 4 Dec 2026: "more can be sent to it to save token usage". With reach "wide" a task may name up to 8
+# text files; this process (the MCP server) reads them, so Claude neither reads nor retypes them. Each file is added
+# to the task as a fenced block headed by its file name only, and the privacy gate then reads the whole joined text
+# exactly as it reads a typed task.
+
+class FileRefused(Exception):
+    """A `files` entry that may not be read or sent. The message names the file by its name only, never its text."""
+
+
+_SECRET_DIRS = frozenset({".ssh", ".aws", ".gnupg", ".gpg", ".git", ".kube", ".docker", ".azure", ".config/gcloud",
+                          ".password-store"})
+_SECRET_NAMES = (
+    ".env*", "*.env", "env.*",                                            # environment files (.env, .env.local, .envrc)
+    ".claude.json", "settings.local.json", "local.properties", "google-services.json",   # app configs with keys
+    "*.pem", "*.key", "*.p12", "*.pfx", "*.jks", "*.keystore", "*.kdbx", "*.ppk", "*.asc", "*.gpg", "*.p8",
+    "*.ovpn", "*.rdp",                                                    # keys, vault files, connection files
+    "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", "id_ed448*", "*_rsa", "*_ed25519", "*_ecdsa",   # ssh keys
+    "*credential*", "secrets*", "*secrets.*", "secret.*", "*.secret", "passwords*", "passwd*", "shadow",
+    ".netrc", "_netrc", ".npmrc", ".pypirc", ".git-credentials", ".gitcredentials", ".pgpass", ".my.cnf", ".htpasswd",
+    ".dockercfg", "kubeconfig*", "*.tfstate", "*.tfstate.*", "*.tfvars", "terraform.tfvars*",
+    "known_hosts", "authorized_keys", "wallet.dat", "*.wallet", "*.seed", "*.mnemonic", "login data", "cookies",
+    "cookies.sqlite", "key3.db", "key4.db", "logins.json", "signons.sqlite", "service-account*.json",
+    "*serviceaccount*.json", "client_secret*.json",
+)
+
+
+def _secret_path(path: Path) -> bool:
+    """True when a folder or the file name says secret material (checked on the given and the real path). Matching
+    is on the lower-cased name only, so Windows and POSIX spellings, case and a trailing dot or space all count."""
+    import fnmatch
+    parts = [str(p).lower().rstrip(". ") or str(p).lower() for p in path.parts]
+    if any(p in _SECRET_DIRS for p in parts):
+        return True
+    joined = "/".join(parts)
+    if any(f"/{d}/" in f"/{joined}/" for d in _SECRET_DIRS if "/" in d):
+        return True
+    name = parts[-1] if parts else ""
+    if any(fnmatch.fnmatchcase(name, pat) for pat in _SECRET_NAMES):
+        return True
+    return _secret_name_words(str(path.parts[-1]) if path.parts else "")
+
+
+# A file name whose words (split on . _ - and every other non-letter, on digits and on camelCase) include one of these
+# says secret material by its class, whatever the rest of the name is: auth.json, oauth_creds.json, private_terms.txt.
+_SECRET_WORDS = frozenset({"token", "tokens", "auth", "oauth", "secret", "secrets", "cred", "creds", "credential",
+                           "credentials", "private", "password", "passwords", "apikey", "apikeys"})
+
+
+def _secret_name_words(name: str) -> bool:
+    """True when the file name's words name a secret class: one of _SECRET_WORDS, or key / keys next to api
+    (api_keys.txt, API-Key.md, apiKey.json). Whole words only, so keyboard.md and author.txt still pass."""
+    spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", name)    # authToken, IDToken, APIKey
+    words = re.findall(r"[a-z]+|[0-9]+", spaced.lower())
+    if any(w in _SECRET_WORDS for w in words):
+        return True
+    return any((a == "api" and b in ("key", "keys")) or (a in ("key", "keys") and b == "api")
+               for a, b in zip(words, words[1:]))
+
+
+def _network_or_device_path(given: str) -> bool:
+    """True for a UNC path (\\\\server\\share, //server/share), a device or extended path (\\\\?\\, \\\\.\\, //?/, //./)
+    or any path that starts with a backslash. Decided by the text alone, before anything touches the disk:
+    resolving or opening a UNC path would make Windows contact that server and send the user's sign-in hash."""
+    t = given.strip()
+    return t.startswith("\\") or t.replace("\\", "/").startswith("//")
+
+
+def _link_target(p: Path) -> str | None:
+    """The target text of the symlink or junction at p, else None. Reads the link itself only: what it points to is
+    never opened. Tests replace this to fake a link."""
+    try:
+        return os.readlink(p)
+    except (OSError, ValueError, NotImplementedError):
+        return None
+
+
+def _local_link_target(target: str) -> str | None:
+    """A link's target as a plain path, or None when it is a network (UNC) or device path. Windows gives a local
+    junction or link as \\\\?\\C:\\..., a drive path; \\\\?\\UNC\\server\\share and every other device form are None."""
+    for pre in ("\\\\?\\", "\\??\\", "//?/"):
+        if target.startswith(pre):
+            rest = target[len(pre):]
+            if not re.match(r"[A-Za-z]:[\\/]", rest):
+                return None
+            target = rest
+            break
+    return None if _network_or_device_path(target) else target
+
+
+def _expand_links(path: Path) -> Path | None:
+    """The absolute path with every symlink or junction in it replaced by its target, one part at a time and before
+    anything is resolved, or None when a link leads to a network (UNC) or device path: resolving that would make
+    Windows contact the server and send the user's sign-in hash. OSError for a loop of links."""
+    cur, todo, hops = Path(path.anchor), list(path.parts[1:]), 0
+    while todo:
+        part = todo.pop(0)
+        if part in ("", "."):
+            continue
+        if part == "..":
+            cur = cur.parent
+            continue
+        nxt = cur / part
+        target = _link_target(nxt)
+        if target is None:
+            cur = nxt
+            continue
+        hops += 1
+        if hops > 40:
+            raise OSError("too many links")
+        local = _local_link_target(target)
+        if local is None:
+            return None
+        t = Path(local)
+        if t.is_absolute():
+            cur, todo = Path(t.anchor), list(t.parts[1:]) + todo
+        elif t.drive or t.root:
+            return None                         # C:name or \name: drive- or root-relative, never followed
+        else:
+            todo = list(t.parts) + todo         # relative to the link's own folder
+    return cur
+
+
+def file_roots(s: dict) -> list[Path]:
+    """The folders `files` may read from: this process's working folder and offload.file_roots, as real paths."""
+    roots = [Path.cwd()]
+    for r in s.get("file_roots") or []:
+        if isinstance(r, str) and r.strip() and not _network_or_device_path(os.path.expanduser(r.strip())):
+            roots.append(Path(os.path.expanduser(r.strip())))
+    out = []
+    for r in roots:
+        try:
+            local = _expand_links(r if r.is_absolute() else Path.cwd() / r)
+            if local is not None:                 # a root that links to a network path is left out, never resolved
+                out.append(local.resolve(strict=True))
+        except (OSError, RuntimeError):
+            continue
+    return out
+
+
+def _under(path: Path, root: Path) -> bool:
+    try:
+        path.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+def read_task_file(given, s: dict) -> tuple[str, str]:
+    """(file name, text) for one `files` entry, else FileRefused. UTF-8 text only, no NUL byte, at most
+    offload.max_file_chars characters, the real path (links followed) under file_roots(), never secret material."""
+    if not isinstance(given, str) or not given.strip() or "\0" in given:
+        raise FileRefused("each `files` entry must be a path")
+    if _network_or_device_path(given) or _network_or_device_path(os.path.expanduser(given.strip())):
+        raise FileRefused("a network (UNC) or device path is never read; use a path on this PC's own drive")
+    raw = Path(os.path.expanduser(given.strip()))
+    name = re.sub(r"[\x00-\x1f\x7f`]", "", raw.name or given.strip())[:200] or "file"
+    if not raw.is_absolute():
+        raw = Path.cwd() / raw
+    if _secret_path(raw):
+        raise FileRefused(f"file {name}: its name or folder says secret material, which never leaves the PC")
+    if ":" in raw.name:
+        raise FileRefused(f"file {name}: a name with a colon is not read")
+    try:
+        local = _expand_links(raw)
+    except (OSError, RuntimeError):
+        raise FileRefused(f"file {name}: not found") from None
+    if local is None:
+        raise FileRefused(f"file {name}: a link in it leads to a network (UNC) or device path, which is never read")
+    try:
+        real = local.resolve(strict=True)
+    except (OSError, RuntimeError):
+        raise FileRefused(f"file {name}: not found") from None
+    if _network_or_device_path(str(real)):
+        raise FileRefused(f"file {name}: it leads to a network (UNC) or device path, which is never read")
+    if _secret_path(real):
+        raise FileRefused(f"file {name}: it leads to secret material, which never leaves the PC")
+    if not any(_under(real, root) for root in file_roots(s)):
+        raise FileRefused(f"file {name}: it lies outside the working folder and offload.file_roots (links are "
+                          "followed)")
+    if not real.is_file():
+        raise FileRefused(f"file {name}: not a regular file")
+    try:
+        limit = max(1, int(s.get("max_file_chars") or DEFAULTS["max_file_chars"]))
+    except (TypeError, ValueError):
+        limit = DEFAULTS["max_file_chars"]
+    try:
+        with open(real, "rb") as f:
+            data = f.read(limit * 4 + 4)
+    except OSError as e:
+        raise FileRefused(f"file {name}: could not be read ({type(e).__name__})") from None
+    if b"\0" in data:
+        raise FileRefused(f"file {name}: not a text file (it holds a NUL byte)")
+    if len(data) > limit * 4:
+        raise FileRefused(f"file {name}: over {limit:,} characters (offload.max_file_chars)")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise FileRefused(f"file {name}: not UTF-8 text") from None
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    if len(text) > limit:
+        raise FileRefused(f"file {name}: over {limit:,} characters (offload.max_file_chars)")
+    return name, text
+
+
+def file_block(name: str, text: str) -> str:
+    """One file as the free model sees it: its name, then a fence longer than any run of backticks inside."""
+    longest = max((len(m) for m in re.findall(r"`+", text)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return f"{name}:\n{fence}\n{text}\n{fence}"
+
+
+def attach_files(task: str, files, s: dict) -> tuple[str, list[tuple[str, str]]]:
+    """(the task with every file added as a block, [(name, text)]). FileRefused names the first bad file."""
+    if not isinstance(files, list) or not all(isinstance(f, str) for f in files):
+        raise FileRefused("`files` must be a list of paths")
+    if len(files) > FILES_MAX:
+        raise FileRefused(f"`files` takes at most {FILES_MAX} paths")
+    got = [read_task_file(f, s) for f in files]
+    if not got:
+        return task, []
+    return task.rstrip() + "\n\n" + "\n\n".join(file_block(n, t) for n, t in got), got
+
+
+# --------------------------------------------------------------------------- code_piece (5 Dec 2026)
+#
+# The owner, 5 Dec 2026: offload real pieces of code with a clear spec and a cheap check, not small tasks. Claude's
+# output costs about 5 times its input: a free model writing a 200-line piece keeps about 3,000 output tokens off
+# Claude, which still writes the spec (300 to 500) and reads the code (about 3,000 input, worth about 600 output). A
+# regex or a 10-line function saves nothing after that, so a piece under offload.code_min_lines is refused, and so is
+# a spec longer than half the code. The check here never runs the code or its tests: it parses (Python ast and
+# compile; node --check; the PowerShell parser on Windows; else it says the step was skipped), looks for every name
+# and signature the spec writes in backticks, refuses calls from a fixed list the spec did not name, and checks the
+# code is whole and of about the expected length. Claude runs the project's own tests.
+
+CODE_KIND = "code_piece"
+CODE_LANGUAGES = ("python", "javascript", "typescript", "powershell", "bash", "sql", "html", "css")
+_CODE_ALIASES = {"py": "python", "js": "javascript", "node": "javascript", "ts": "typescript", "ps": "powershell",
+                 "ps1": "powershell", "pwsh": "powershell", "sh": "bash", "shell": "bash"}
+CODE_TOKENS_PER_LINE = 15        # the design's figure: 200 lines are about 3,000 output tokens
+CODE_LINES_RANGE = (0.4, 3.0)    # the code's length against expected_lines
+CODE_PROVIDERS = 2               # providers tried for one piece, each with one retry on the same model
+CODE_TOO_SMALL = "too small to save anything; write it yourself or use a Haiku helper"
+CODE_SPEC_TOO_LONG = "the spec is longer than half the expected code, so nothing is saved; write it yourself"
+CODE_RUN_TESTS = "Run the tests before using it."
+CODE_SYSTEM = ("You write one self-contained piece of code to a spec for a programmer. Everything you need is in the "
+               "task. Reply with the code only, in one code block: no explanation, no questions back. Use exactly the "
+               "names and signatures the spec gives.")
+
+# Calls the code may not make unless the spec names them: (label, code pattern, what in the spec allows it).
+CODE_FORBIDDEN = (
+    ("subprocess", r"\bsubprocess\b|\bchild_process\b|\bStart-Process\b|\bxp_cmdshell\b|\bPopen\b|\bexecSync\b|"
+                   r"\bspawnSync\b",
+     r"\bsubprocess\b|\bchild_process\b|\bStart-Process\b|\bxp_cmdshell\b"),
+    ("os.system", r"\bos\.(?:system|popen|exec[lv]p?e?|spawn[lv]p?e?)\s*\(", r"\bos\.(?:system|popen)\b"),
+    ("eval", r"(?<![\w.$])eval\s*\(|\bnew\s+Function\s*\(|\bInvoke-Expression\b|(?<![\w$-])iex\b",
+     r"\beval\b|\bInvoke-Expression\b"),
+    ("exec", r"(?<![\w.$])exec\s*\(|\b__import__\s*\(|\bimportlib\b", r"\bexec\b|\bimportlib\b|\b__import__\b"),
+    ("network call", r"^\s*(?:import|from)\s+(?:urllib|requests|httpx|aiohttp|http\.client|socket|ftplib|smtplib|"
+                     r"telnetlib|websockets?|paramiko)\b|\brequire\(\s*['\"](?:node:)?(?:https?|http2|net|dgram|tls|"
+                     r"axios|node-fetch)['\"]|\bfrom\s+['\"](?:node:)?(?:https?|http2|net|dgram|tls|axios|node-fetch)"
+                     r"['\"]|(?<![\w.$])fetch\s*\(|\bXMLHttpRequest\b|\bWebSocket\s*\(|\bsendBeacon\b|"
+                     r"\bInvoke-(?:WebRequest|RestMethod)\b|\bNet\.(?:WebClient|Http|Sockets)\b|\b(?:curl|wget)\s",
+     r"\bnetwork\b|\burllib\b|\brequests\b|\bhttpx\b|\bsocket\b|\bfetch\b|\bXMLHttpRequest\b|\bWebSocket\b|\baxios\b|"
+     r"\bInvoke-(?:WebRequest|RestMethod)\b|\bcurl\b|\bwget\b|\bHTTP requests?\b"),
+    ("file delete", r"\bos\.(?:remove|unlink|rmdir|removedirs)\s*\(|\bshutil\.rmtree\b|\.(?:unlink|rmdir)\s*\(|"
+                    r"\b(?:unlinkSync|rmSync|rmdirSync)\b|\bfs(?:\.promises)?\.(?:unlink|rm|rmdir)\b|\bRemove-Item\b|"
+                    r"(?:^|[;&|]\s*)rm\s+-|\bDROP\s+(?:TABLE|DATABASE|SCHEMA)\b|\bTRUNCATE\s+TABLE\b",
+     r"\b(?:delete|remove)s? (?:the |a |any |old )?(?:files?|folders?|director(?:y|ies))\b|\bunlink\b|\brmtree\b|"
+     r"\bRemove-Item\b|\bDROP\s+TABLE\b|\bTRUNCATE\b"),
+    ("registry write", r"\bwinreg\b|\b(?:Set|New|Remove)-ItemProperty\b|\bHK(?:LM|CU|CR|U)\s*:|"
+                       r"\breg(?:\.exe)?\s+(?:add|delete|import)\b|\bRegistry::|\bMicrosoft\.Win32\.Registry\b",
+     r"\bregistry\b|\bwinreg\b|\bHKCU\b|\bHKLM\b"),
+)
+_CODE_SPAN = re.compile(r"```[^\n]*\n(.*?)```|`([^`\n]+)`", re.S)
+_PARAMS = r"\(([^()]*(?:\([^()]*\)[^()]*)*)\)"
+_DEF_FORM = re.compile(r"\b(async\s+def|def|function|class|interface)\s+([A-Za-z_$][\w$-]*)\s*(?:" + _PARAMS + ")?")
+_CALL_FORM = re.compile(r"^\s*(?:async\s+)?([A-Za-z_$][\w$.]*)\s*" + _PARAMS)
+_FENCE_LINE = re.compile(r"^[ \t]*```", re.M)
+_CODE_BLOCK = re.compile(r"^[ \t]*```[^\n]*\n(.*?)^[ \t]*```[ \t]*$", re.S | re.M)
+# the main bracket that must close, per language, after strings and comments are taken out (only when no parser ran)
+_BALANCE = {
+    "javascript": ("{", "}", r"//[^\n]*|/\*.*?\*/|'(?:\\.|[^'\\\n])*'|\"(?:\\.|[^\"\\\n])*\"|`(?:\\.|[^`\\])*`"),
+    "typescript": ("{", "}", r"//[^\n]*|/\*.*?\*/|'(?:\\.|[^'\\\n])*'|\"(?:\\.|[^\"\\\n])*\"|`(?:\\.|[^`\\])*`"),
+    "css": ("{", "}", r"/\*.*?\*/|'(?:\\.|[^'\\\n])*'|\"(?:\\.|[^\"\\\n])*\""),
+    "sql": ("(", ")", r"--[^\n]*|/\*.*?\*/|'(?:''|[^'])*'|\"[^\"]*\""),
+    "powershell": ("{", "}", r"<#.*?#>|(?:^|(?<=\s))#[^\n]*|'(?:''|[^'])*'|\"(?:`.|[^\"`])*\""),
+    "bash": ("{", "}", r"(?:^|(?<=\s))#[^\n]*|'[^']*'|\"(?:\\.|[^\"\\])*\""),
+}
+
+
+def code_piece_on(s: dict) -> bool:
+    """offload.code_piece is true AND this is the owner's own copy (offload_plan.owners_copy): every pack keeps it off,
+    whatever its config says. Any error is off."""
+    if s.get("code_piece") is not True:
+        return False
+    try:
+        import offload_plan
+        return bool(offload_plan.owners_copy())
+    except Exception:
+        return False
+
+
+def _param_names(text: str) -> tuple:
+    parts, depth, cur = [], 0, ""
+    for ch in text or "":
+        if ch in "([{<":
+            depth += 1
+        elif ch in ")]}>":
+            depth = max(0, depth - 1)
+        if ch == "," and depth == 0:
+            parts.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    parts.append(cur)
+    out = []
+    for p in parts:
+        p = re.sub(r"^\s*\[[^\]]*\]\s*", "", p.strip())                    # a PowerShell type
+        p = re.sub(r"^(?:public|private|protected|readonly)\s+", "", p).lstrip("*.&$ ")
+        m = re.match(r"[A-Za-z_][\w$]*", p)
+        if m and m.group(0) not in ("self", "cls", "this") and m.group(0) not in out:
+            out.append(m.group(0))
+    return tuple(out)
+
+
+def spec_signatures(spec: str) -> list[tuple[str, tuple, bool]]:
+    """[(name, parameter names, is a class)] for every name the spec writes in code form: `def f(a, b)`,
+    `function g(x)`, `class Box`, `parse_rows(rows, strict)` in backticks, or a def / function / class line in a fenced
+    block. Prose is never read for names."""
+    out: dict[str, tuple[tuple, bool]] = {}
+    for m in _CODE_SPAN.finditer(spec or ""):
+        block, inline = m.group(1), m.group(2)
+        found = [(d.group(2), d.group(3), d.group(1) in ("class", "interface"))
+                 for d in _DEF_FORM.finditer(block if block is not None else inline)]
+        if inline is not None and not found:
+            c = _CALL_FORM.match(inline)
+            if c:
+                found = [(c.group(1).split(".")[-1], c.group(2), False)]
+        for name, params, is_class in found:
+            params = () if is_class or params is None else _param_names(params)
+            if name not in out or (params and not out[name][0]):
+                out[name] = (params, is_class)
+    return [(n, p, c) for n, (p, c) in out.items()]
+
+
+def code_request(spec: dict, s: dict) -> tuple[dict | None, str]:
+    """(the piece, "") or (None, the reason in one line). Refuses a piece under offload.code_min_lines and a spec
+    longer than half the expected code (no saving)."""
+    text = spec.get("spec")
+    if not isinstance(text, str) or not text.strip():
+        return None, "code_piece needs `spec`: what to write (names, signatures, inputs, outputs, edge cases, style)"
+    lang = str(spec.get("language") or "").strip().lower()
+    lang = _CODE_ALIASES.get(lang, lang)
+    if lang not in CODE_LANGUAGES:
+        return None, f"`language` must be one of {', '.join(CODE_LANGUAGES)}"
+    tests = spec.get("tests") or ""
+    if not isinstance(tests, str):
+        return None, "`tests` must be text"
+    lines = spec.get("expected_lines")
+    try:
+        expected = int(lines) if not isinstance(lines, bool) else 0
+    except (TypeError, ValueError):
+        expected = 0
+    if expected < 1:
+        return None, "code_piece needs `expected_lines`: about how many lines the code will have"
+    try:
+        floor = int(s.get("code_min_lines") or DEFAULTS["code_min_lines"])
+    except (TypeError, ValueError):
+        floor = DEFAULTS["code_min_lines"]
+    reasons = []
+    if expected < floor:
+        reasons.append(f"{expected} expected lines is under offload.code_min_lines ({floor}): {CODE_TOO_SMALL}")
+    spec_tokens, code_tokens = est_tokens(text), expected * CODE_TOKENS_PER_LINE
+    if spec_tokens * 2 > code_tokens:
+        reasons.append(f"{CODE_SPEC_TOO_LONG} (spec about {spec_tokens} tokens, code about {code_tokens})")
+    if reasons:
+        return None, "; ".join(reasons)
+    task = (f"Write one self-contained piece of {lang} code, about {expected} lines, to the spec below. Reply with the "
+            f"code only, in one code block.\n\n" + file_block("Spec", text.strip()))
+    if tests.strip():
+        task += "\n\nTests the code must pass (do not repeat them in the answer):\n\n" + file_block("Tests", tests.strip())
+    return {"language": lang, "spec": text, "tests": tests, "expected_lines": expected,
+            "names": spec_signatures(text), "task": task, "spec_tokens": spec_tokens}, ""
+
+
+def code_body(answer: str) -> tuple[str, bool]:
+    """(the code in the answer, every code fence closed). Several closed blocks are joined; an unclosed fence is
+    a sign the answer was cut off."""
+    text = (answer or "").strip("\n")
+    closed = len(_FENCE_LINE.findall(text)) % 2 == 0
+    blocks = _CODE_BLOCK.findall(text)
+    if blocks:
+        return "\n\n".join(b.rstrip("\n") for b in blocks), closed
+    if not closed:
+        return text.split("\n", 1)[1] if "\n" in text else "", False
+    return text, True
+
+
+def _parser_run(cmd: list[str], code: str, suffix: str, timeout: float = 20.0, env_extra: dict | None = None):
+    """Run a parser (never the code) on the code in a fresh temp folder, with no keys in its environment.
+    (returncode or None on a timeout or error, output)."""
+    import subprocess
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="relay_piece_") as tmp:
+        path = Path(tmp) / ("piece" + suffix)
+        path.write_text(code, encoding="utf-8")
+        env = {k: os.environ[k] for k in ("PATH", "SYSTEMROOT", "SystemRoot", "WINDIR", "TEMP", "TMP", "HOME",
+                                          "USERPROFILE", "PSModulePath") if k in os.environ}
+        env.update({k: (str(path) if v == "{path}" else v) for k, v in (env_extra or {}).items()})
+        try:
+            got = subprocess.run([str(path) if c == "{path}" else c for c in cmd], cwd=tmp, env=env,
+                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
+        except (OSError, subprocess.SubprocessError):
+            return None, ""
+        out = (got.stderr or "") + "\n" + (got.stdout or "")
+        return got.returncode, out.replace(str(path), "piece" + suffix).replace(tmp, ".")
+
+
+_PS_PARSE = ("$t=$null; $e=$null; [void][System.Management.Automation.Language.Parser]::ParseFile($env:RELAY_PIECE, "
+             "[ref]$t, [ref]$e); foreach ($x in $e) { 'line ' + $x.Extent.StartLineNumber + ': ' + $x.Message }; "
+             "if ($e.Count -gt 0) { exit 3 }")
+
+
+def syntax_check(code: str, language: str) -> tuple[str, str]:
+    """("ok" | "failed" | "skipped", one line). Parses only; nothing here runs the code."""
+    import shutil
+    if language == "python":
+        try:
+            import ast
+            ast.parse(code)
+            compile(code, "<code_piece>", "exec")
+            return "ok", "parses and compiles as Python"
+        except (SyntaxError, ValueError, RecursionError, MemoryError) as e:
+            where = f" at line {e.lineno}" if getattr(e, "lineno", None) else ""
+            return "failed", f"does not parse as Python{where} ({type(e).__name__}: {str(getattr(e, 'msg', e))[:80]})"
+    if language in ("javascript", "typescript"):
+        node = shutil.which("node")
+        if not node:
+            return "skipped", "syntax not checked: node was not found on this PC"
+        module = re.search(r"^\s*(?:import|export)\b", code, re.M)
+        suffix = {("javascript", False): ".js", ("javascript", True): ".mjs", ("typescript", False): ".ts",
+                  ("typescript", True): ".mts"}[(language, bool(module))]
+        rc, out = _parser_run([node, "--check", "{path}"], code, suffix)
+        if rc == 0:
+            return "ok", f"node --check passes ({language})"
+        if rc is not None and "SyntaxError" in out:
+            line = next((ln.strip() for ln in out.splitlines() if "SyntaxError" in ln), "SyntaxError")
+            return "failed", f"node --check: {line[:160]}"
+        return "skipped", f"syntax not checked: node could not check {language} here"
+    if language == "powershell":
+        if os.name != "nt":
+            return "skipped", "syntax not checked: the PowerShell parser runs only on Windows"
+        ps = shutil.which("powershell") or shutil.which("pwsh")
+        if not ps:
+            return "skipped", "syntax not checked: PowerShell was not found"
+        rc, out = _parser_run([ps, "-NoProfile", "-NonInteractive", "-Command", _PS_PARSE], code, ".ps1",
+                              env_extra={"RELAY_PIECE": "{path}"})
+        if rc == 0:
+            return "ok", "the PowerShell parser reads it"
+        if rc == 3:
+            first = next((ln.strip() for ln in out.splitlines() if ln.strip().startswith("line ")), "parse error")
+            return "failed", f"PowerShell parser: {first[:160]}"
+        return "skipped", "syntax not checked: the PowerShell parser could not run"
+    return "skipped", f"syntax not checked: no parser for {language} here"
+
+
+def _unclosed(code: str, language: str) -> str | None:
+    """A cut-off sign when no parser ran: the language's main bracket left open, or an HTML page never closed."""
+    if language == "html":
+        for tag in ("html", "body"):
+            if re.search(rf"<{tag}\b", code, re.I) and not re.search(rf"</{tag}\s*>", code, re.I):
+                return f"<{tag}> is never closed: the code looks cut off"
+        return None
+    if language not in _BALANCE:
+        return None
+    op, cl, strip = _BALANCE[language]
+    bare = re.sub(strip, "", code, flags=re.S | re.M)
+    n = bare.count(op) - bare.count(cl)
+    return f"{n} '{op}' never closed: the code looks cut off" if n > 0 else None
+
+
+def _py_defs(code: str) -> dict | None:
+    """{name: [parameter names, or None when not known]} of every def, class and plain assignment, or None."""
+    try:
+        import ast
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return None
+    out: dict[str, list] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            a = node.args
+            names = {x.arg for x in a.posonlyargs + a.args + a.kwonlyargs}
+            names |= {x.arg for x in (a.vararg, a.kwarg) if x is not None}
+            out.setdefault(node.name, []).append(names)
+        elif isinstance(node, ast.ClassDef):
+            out.setdefault(node.name, []).append(None)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            for t in (node.targets if isinstance(node, ast.Assign) else [node.target]):
+                if isinstance(t, ast.Name):
+                    out.setdefault(t.id, []).append(None)
+    return out
+
+
+def missing_names(code: str, language: str, names) -> list[str]:
+    """What the code lacks of the spec's names and signatures, one short line each."""
+    problems = []
+    defs = _py_defs(code) if language == "python" else None
+    flags = re.M | (re.I if language in ("powershell", "sql", "html", "css") else 0)
+    for name, params, is_class in names:
+        n = re.escape(name)
+        if defs is not None:
+            entries = defs.get(name)
+            if not entries:
+                problems.append(f"`{name}` is missing")
+                continue
+            if params and not any(e is None or set(params) <= e for e in entries):
+                lack = [p for p in params if p not in next(e for e in entries if e is not None)]
+                problems.append(f"`{name}` lacks parameter(s) {', '.join(lack)}")
+            continue
+        pats = (rf"\b(?:function\*?|class|interface|type|enum|def)\s+{n}(?![\w$-])",
+                rf"(?<![\w$.]){n}\s*(?::[^=\n]*)?=\s*(?:async\s*)?(?:function\b|\(|[A-Za-z_$][\w$]*\s*=>)",
+                rf"^[ \t]*(?:(?:export|default|async|static|public|private|protected|readonly|get|set|override)\s+)*"
+                rf"\*?{n}\s*(?:<[^>\n]*>)?\s*\(",
+                rf"\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:\w+\s+)?(?:TABLE|VIEW|FUNCTION|PROCEDURE|INDEX|TRIGGER|TYPE)\s+"
+                rf"(?:IF\s+NOT\s+EXISTS\s+)?(?:[\w\"`\[\]]+\.)?[\"`\[]?{n}\b")
+        if not any(re.search(p, code, flags) for p in pats):
+            problems.append(f"`{name}` is missing")
+            continue
+        if not params or language in ("bash", "html", "css"):
+            continue
+        if language == "powershell":
+            have = {w.lower() for w in re.findall(r"\$([A-Za-z_]\w*)", code)}
+        else:
+            head = re.search(rf"(?<![\w$]){n}\s*(?::[^=\n(]*)?(?:=\s*(?:async\s*)?(?:function\s*)?)?(?:<[^>\n]*>)?\s*"
+                             + _PARAMS, code, flags)
+            have = {w.lower() for w in re.findall(r"[A-Za-z_$][\w$]*", head.group(1))} if head else set()
+        lack = [p for p in params if p.lower() not in have]
+        if lack:
+            problems.append(f"`{name}` lacks parameter(s) {', '.join(lack)}")
+    return problems
+
+
+def forbidden_calls(code: str, spec: str) -> list[str]:
+    """Labels from CODE_FORBIDDEN the code uses and the spec did not name."""
+    return [label for label, used, allowed in CODE_FORBIDDEN
+            if re.search(used, code, re.I | re.M) and not re.search(allowed, spec or "", re.I)]
+
+
+def code_check(answer: str, piece: dict, finish: str | None = None):
+    """The cheap check, on this PC, with no code run: (passed, what passed, what failed, what was not checked, the
+    code, its line count)."""
+    passed, failed, skipped = [], [], []
+    code, closed = code_body(answer)
+    if not code.strip():
+        return False, passed, ["the answer holds no code"], skipped, code, 0
+    lines = len(code.strip("\n").splitlines())
+    lang = piece["language"]
+    if finish == "length":
+        failed.append("the code was cut off at max_tokens")
+    elif not closed:
+        failed.append("the code block was never closed: the code looks cut off")
+    else:
+        passed.append("complete")
+    state, msg = syntax_check(code, lang)
+    {"ok": passed, "failed": failed}.get(state, skipped).append(msg)
+    if state == "skipped":
+        cut = _unclosed(code, lang)
+        if cut:
+            failed.append(cut)
+    names = piece.get("names") or []
+    if names:
+        problems = missing_names(code, lang, names)
+        if problems:
+            failed.extend(problems)
+        else:
+            passed.append(f"all {len(names)} name(s) and signature(s) of the spec present")
+    else:
+        skipped.append("names not checked: the spec gives none in backticks")
+    bad = forbidden_calls(code, piece.get("spec") or "")
+    if bad:
+        failed.append("uses what the spec did not allow: " + ", ".join(bad))
+    else:
+        passed.append("no forbidden calls")
+    expected = int(piece["expected_lines"])
+    lo, hi = math.floor(expected * CODE_LINES_RANGE[0]), math.ceil(expected * CODE_LINES_RANGE[1])
+    if lo <= lines <= hi:
+        passed.append(f"{lines} lines (expected about {expected})")
+    else:
+        failed.append(f"{lines} lines; expected about {expected} ({lo} to {hi} allowed)")
+    return not failed, passed, failed, skipped, code, lines
+
+
+def retry_task(task: str, problems: list[str]) -> str:
+    """The original task plus the check's messages, for one retry on the same model. The model's earlier answer is not
+    sent back; the whole text goes through gated_messages() again."""
+    return (task.rstrip() + "\n\nTake care: the code is checked automatically and must not have any of these faults: " +
+            "; ".join(p[:200] for p in problems[:8]) + ". Reply with the whole code only, in one code block.")
 
 
 # --------------------------------------------------------------------------- the runner
@@ -1293,10 +2086,39 @@ class Offloader:
         finally:
             con.close()
 
+    def _file_culprit(self, task: str, expected: str, fields: dict, attached, privacy_level: str) -> str | None:
+        """Which part made the gate refuse a task with files: the typed task alone, or the first file that is
+        refused next to it ("file NAME: reason", never its text). None when only the whole is refused."""
+        ok, why = gate(task, expected, self.sensitive_check, int(self.s["max_task_chars"]), fields=fields,
+                       privacy=privacy_level)
+        if not ok:
+            return why
+        for name, text in attached:
+            ok, why = gate(task, expected, self.sensitive_check, int(self.s["max_task_chars"]), fields=fields,
+                           privacy=privacy_level, files=[(name, text)])
+            if not ok:
+                return f"file {name}: {why}"
+        return None
+
     # ---------------- one task
 
     def _run(self, spec: dict, index: int) -> dict:
         import offload_gate as og
+        code = None
+        if str(spec.get("kind") or "").strip().lower() == CODE_KIND:
+            if not code_piece_on(self.s):
+                return {"offloaded": False, "kind": CODE_KIND,
+                        "reason": "code_piece is off on this copy (offload.code_piece); write it yourself"}
+            code, why = code_request(spec, self.s)
+            if code is None:
+                self.store.add(status="refused", kind=CODE_KIND, reason=why[:120])
+                return {"offloaded": False, "kind": CODE_KIND, "reason": why}
+            # the spec and the tests travel inside the task, so the gate reads them there (and the files below)
+            spec = {k: v for k, v in spec.items() if k in ("files", "quality", "claude_model", "max_tokens", "private",
+                                                           "public_ok")}
+            spec.update(task=code["task"], kind=CODE_KIND)
+            if not spec.get("max_tokens"):
+                spec["max_tokens"] = code["expected_lines"] * CODE_TOKENS_PER_LINE * 2
         task = spec.get("task")
         expected = spec.get("expected_output") or ""
         if not isinstance(expected, str):
@@ -1306,14 +2128,43 @@ class Offloader:
         except ValueError as e:
             return {"offloaded": False, "reason": str(e)}
         quality = "fast" if str(spec.get("quality") or "good").lower() == "fast" else "good"
-        kind = task_kind(task if isinstance(task, str) else "", spec.get("kind"))
-        fields = {k: v for k, v in spec.items() if k not in ("task", "expected_output") and k not in CONTROL_KEYS}
+        kind = CODE_KIND if code else task_kind(task if isinstance(task, str) else "", spec.get("kind"))
+        attached: list[tuple[str, str]] = []
+        sent_task = task                         # the task the gate reads and the model gets (with any files)
+        if spec.get("files") is not None:
+            if not wide(s=self.s):
+                return {"offloaded": False, "kind": kind,
+                        "reason": "the `files` input works only with offload.reach \"wide\"; put the text in `task`"}
+            if not loose_like(self.s):
+                return {"offloaded": False, "kind": kind,
+                        "reason": "the `files` input works only with offload.privacy \"loose\" or \"open\" (strict "
+                                  "never sends local files); put the text in `task`"}
+            if isinstance(task, str) and task.strip():
+                try:
+                    sent_task, attached = attach_files(task, spec.get("files"), self.s)
+                except FileRefused as e:
+                    why = str(e)
+                    self.store.add(status="refused", kind=kind, quality=quality, reason=why[:120])
+                    return {"offloaded": False, "reason": why, "kind": kind}
+        fields = {k: v for k, v in spec.items() if k not in ("task", "expected_output", "files") and
+                  k not in CONTROL_KEYS}
         if spec.get("check") is not None:
             fields["check"] = spec.get("check")
-        loose = self.s.get("privacy") == "loose"
-        ok, why, messages, ticket = gated_messages(task, expected, fields, self.sensitive_check, self.s["max_task_chars"],
-                                                   privacy="loose" if loose else "strict")
+        loose = loose_like(self.s)
+        privacy_level = self.s.get("privacy") if loose else "strict"
+        repeats = ({"min_chars": self.s.get("repeats_min_chars", REPEAT_MIN_CHARS)}
+                   if self.s.get("repeats_once") is not False and kind in REPEAT_KINDS else None)
+        if attached and len(user_text(sent_task, expected)) > int(self.s["max_task_chars"]):
+            why = (f"too large ({len(user_text(sent_task, expected)):,} characters with the files, limit "
+                   f"{int(self.s['max_task_chars']):,})")
+            self.store.add(status="refused", kind=kind, quality=quality, reason=why[:120])
+            return {"offloaded": False, "reason": why, "kind": kind}
+        ok, why, messages, ticket = gated_messages(task, expected, fields, self.sensitive_check,
+                                                   self.s["max_task_chars"], privacy=privacy_level, repeats=repeats,
+                                                   files=attached, system=CODE_SYSTEM if code else SYSTEM)
         if not ok:
+            if attached:
+                why = self._file_culprit(task, expected, fields, attached, privacy_level) or why
             self.store.add(status="refused", kind=kind, quality=quality, reason=why[:120])
             return {"offloaded": False, "reason": why, "kind": kind}
         n, rate = self.store.kind_rate(kind)
@@ -1328,17 +2179,19 @@ class Offloader:
         max_tokens = max(64, min(max_tokens, int(self.s["max_tokens_cap"])))
         user = messages[-1]["content"]          # built by gated_messages, after the gate passed it
         need = est_tokens(SYSTEM + user) + max_tokens
+        left_out = {k: int((repeats or {}).get(k) or 0) for k in ("blocks", "lines", "chars")}
+        whole = user_text(sent_task, expected)  # the privacy checks below always read the whole text, never the trim
         # Strict: private is the default. Providers that may train on what they get are used only for public
         # material: public_ok true (or a short impersonal instruction with no data), and the stricter check.
         # Loose (4 Dec 2026: a provider may train on what it gets): any free provider, unless private: true.
-        _, data_block = og.split_task(task)
+        _, data_block = og.split_task(sent_task)
         public_asked = spec.get("public_ok") is True
         public_why = None
         if loose:
             private = spec.get("private") is True
         else:
             if public_asked or (not data_block and spec.get("private") is not True):
-                public_why = og.public_problem(user + "\n" + "\n".join(t for _, t in _strings(fields)))
+                public_why = og.public_problem(whole + "\n" + "\n".join(t for _, t in _strings(fields)))
             private = not ((public_asked or not data_block) and spec.get("private") is not True and public_why is None)
         chain = self.chain(quality, kind, need, start=index, private=private)
         if not chain:
@@ -1350,6 +2203,9 @@ class Offloader:
                     reason = ("only providers that may train on what they get are ready, and this task is private by "
                               "default" + (f" (it holds {public_why})" if public_why else
                                            "; pass public_ok: true only for public, non-personal material"))
+            elif attached and self.chain(quality, kind, 0, start=index, private=private):
+                reason = (f"too large (about {need:,} tokens with the files and the answer budget; no ready free "
+                          "model has that much context)")
             else:
                 reason = ("no free provider is ready (no key, today's free quota used, or the task is too big for "
                           "their context)")
@@ -1357,7 +2213,16 @@ class Offloader:
         import relay as relay_core
         secrets = [k for _, _, k in chain]
         fam, known = claude_family(spec.get("claude_model"), str(self.s.get("claude_model") or ""))
-        task_tokens = est_tokens(user)
+        # what Claude would have written: the typed task only (file text Claude never read is counted in file_chars)
+        task_tokens = est_tokens(user_text(task, expected))
+        file_chars = sum(len(t) for _, t in attached)
+        if code:
+            def regate(problems):
+                return gated_messages(retry_task(task, problems), expected, fields, self.sensitive_check,
+                                      self.s["max_task_chars"], privacy=privacy_level, files=attached,
+                                      system=CODE_SYSTEM)
+            return self._run_code(code, chain, messages, ticket, regate, max_tokens, secrets, fam, known, task_tokens,
+                                  file_chars, quality, private)
         attempts: list[str] = []
         check_fails = 0
         tried = set()
@@ -1401,7 +2266,7 @@ class Offloader:
                 self.usage.block(name, mid, until, why)
             passed, ok_list, fail_list = run_checks(text, check, got.get("finish"))
             if passed and self.s.get("answer_check") is not False:
-                invented = answer_check(task + "\n" + expected + "\n" + "\n".join(t for _, t in _strings(fields)),
+                invented = answer_check(sent_task + "\n" + expected + "\n" + "\n".join(t for _, t in _strings(fields)),
                                         text, kind)
                 if invented:
                     passed = False
@@ -1423,14 +2288,18 @@ class Offloader:
             oid = self.store.add(status="done", kind=kind, quality=quality, provider=name, model=mid,
                                  in_tokens=got.get("in_tokens"), out_tokens=got.get("out_tokens"),
                                  task_tokens=task_tokens, answer_tokens=answer_tokens, ms=ms,
-                                 checks=f"passed {len(ok_list)} check(s)", claude_model=fam, saved_usd=0.0,
-                                 spent_usd=0.0, cap_tokens=max_tokens)
+                                 checks=f"passed {len(ok_list)} check(s)" + (
+                                     f"; {left_out['blocks']} repeat(s) left out, {left_out['chars']} chars"
+                                     if left_out["blocks"] else ""),
+                                 claude_model=fam, saved_usd=0.0, spent_usd=0.0, cap_tokens=max_tokens,
+                                 file_chars=file_chars)
             return {"offloaded": True, "result": text, "provider": name, "model": mid,
                     "label": prov.get("label") or name, "kind": kind,
                     "tokens": {"in": got.get("in_tokens"), "out": got.get("out_tokens"), "answer": answer_tokens},
                     "ms": ms, "checks_passed": ok_list, "offload_id": oid, "attempts": attempts,
                     "saved_usd": if_accepted, "saved_inr": round(if_accepted * INR_PER_USD, 3), "spent_usd": 0.0,
-                    "claude_model": fam, "claude_model_known": known, "private": private}
+                    "claude_model": fam, "claude_model_known": known, "private": private,
+                    "repeats_left_out": left_out}
         if check_fails:
             reason = "the free models' answers failed the check"
         elif attempts:
@@ -1439,6 +2308,112 @@ class Offloader:
             reason = "no free provider is ready right now"
         self.store.add(status="failed", kind=kind, quality=quality, reason=reason[:120])
         return {"offloaded": False, "reason": reason, "attempts": attempts, "kind": kind}
+
+    # ---------------- one code piece (kind code_piece)
+
+    def _code_call(self, prov, model, key, ticket, messages, limit, secrets, attempts):
+        """One call: (the answer, ms), or (None, 0) after an error or a used-up limit (written to attempts)."""
+        import relay as relay_core
+        name, mid = prov["name"], model["id"]
+        with self._sem(name):
+            rowid = self._reserve_call(prov, model)
+            if rowid is None:
+                attempts.append(f"{name}/{mid}: skipped (today's free requests are used up)")
+                return None, 0
+            t0 = time.time()
+            try:
+                got = send(ticket, messages, prov, model, key, limit,
+                           float(prov.get("timeout") or self.s["timeout"]), prov.get("_url"), caller=self.caller)
+            except relay_core.ProviderError as e:
+                note = mask_all(f"{e.kind}: {_safe_note(str(e))}", secrets)
+                self._finish_call(rowid, False, note, seconds=time.time() - t0)
+                self._rules._handle_failure(prov, model, e)
+                attempts.append(f"{name}/{mid}: {note[:120]}")
+                return None, 0
+            except Exception as e:      # anything else from the transport: the next provider
+                note = f"error: {type(e).__name__}"
+                self._finish_call(rowid, False, note, seconds=time.time() - t0)
+                attempts.append(f"{name}/{mid}: {note}")
+                return None, 0
+        ms = int((time.time() - t0) * 1000)
+        self._finish_call(rowid, True, "", got.get("in_tokens"), got.get("out_tokens"), ms / 1000)
+        blocked = header_block(got.get("headers"))
+        if blocked:
+            wait, why = blocked
+            now = self.usage.clock()
+            until = relay_core.next_utc_midnight(now) if wait < 0 else now + min(wait, RETRY_CAP_S)
+            self.usage.block(name, mid, until, why)
+        return got, ms
+
+    def _run_code(self, code, chain, messages, ticket, regate, max_tokens, secrets, fam, known, task_tokens,
+                  file_chars, quality, private) -> dict:
+        """A failed cheap check gets one retry on the same model with the check's messages, then the next free
+        provider (CODE_PROVIDERS providers at most); then the piece goes back to Claude with the reason."""
+        attempts: list[str] = []
+        failed_providers: set[str] = set()
+        tried = set()
+        for prov, model, key in chain:
+            if len(failed_providers) >= CODE_PROVIDERS or len(attempts) >= 2 * int(self.s["max_attempts"]):
+                break
+            name, mid = prov["name"], model["id"]
+            if name in failed_providers or (name, mid) in tried or self.usage.blocked_reason(name, mid) or \
+                    self.usage.blocked_reason(name, "*"):
+                continue
+            tried.add((name, mid))
+            limit = max(max_tokens + int(model.get("reasoning_tokens") or 0), int(model.get("min_tokens") or 0))
+            msgs, tk = messages, ticket
+            for round_no in (1, 2):
+                got, ms = self._code_call(prov, model, key, tk, msgs, limit, secrets, attempts)
+                if got is None:
+                    break
+                text = clean_answer(got.get("text") or "", secrets)
+                ok, ok_list, fail_list, skipped, body, lines = code_check(text, code, got.get("finish"))
+                answer_tokens = est_tokens(body)
+                if ok:
+                    if round_no == 2:
+                        ok_list = ok_list + ["passed after one retry"]
+                    if_accepted = saving_usd(fam, answer_tokens, task_tokens, None, max_tokens)
+                    oid = self.store.add(status="done", kind=CODE_KIND, quality=quality, provider=name, model=mid,
+                                         in_tokens=got.get("in_tokens"), out_tokens=got.get("out_tokens"),
+                                         task_tokens=task_tokens, answer_tokens=answer_tokens, ms=ms,
+                                         checks=f"passed {len(ok_list)} check(s), skipped {len(skipped)}" +
+                                                ("; after one retry" if round_no == 2 else ""),
+                                         claude_model=fam, saved_usd=0.0, spent_usd=0.0, cap_tokens=max_tokens,
+                                         file_chars=file_chars, lines=lines)
+                    return {"offloaded": True, "result": body, "provider": name, "model": mid,
+                            "label": prov.get("label") or name, "kind": CODE_KIND,
+                            "tokens": {"in": got.get("in_tokens"), "out": got.get("out_tokens"),
+                                       "answer": answer_tokens},
+                            "ms": ms, "checks_passed": ok_list, "checks_skipped": skipped, "offload_id": oid,
+                            "attempts": attempts, "saved_usd": if_accepted,
+                            "saved_inr": round(if_accepted * INR_PER_USD, 3), "spent_usd": 0.0,
+                            "claude_model": fam, "claude_model_known": known, "private": private,
+                            "lines": lines, "language": code["language"], "retried": round_no == 2,
+                            "repeats_left_out": dict(_NO_REPEATS)}
+                self.store.add(status="check_failed", kind=CODE_KIND, quality=quality, provider=name, model=mid,
+                               in_tokens=got.get("in_tokens"), out_tokens=got.get("out_tokens"),
+                               task_tokens=task_tokens, ms=ms,
+                               checks=f"failed {len(fail_list)} check(s)" + ("; after one retry" if round_no == 2
+                                                                             else ""),
+                               claude_model=fam, spent_usd=0.0, saved_usd=0.0, cap_tokens=max_tokens, lines=lines)
+                attempts.append(f"{name}/{mid}: check failed{' again after the retry' if round_no == 2 else ''} "
+                                f"({'; '.join(fail_list)[:200]})")
+                if round_no == 1:
+                    ok, why, msgs, tk = regate(fail_list)
+                    if not ok:
+                        attempts.append(f"{name}/{mid}: no retry ({why[:120]})")
+                        failed_providers.add(name)
+                        break
+                else:
+                    failed_providers.add(name)
+        if failed_providers or any("check failed" in a for a in attempts):
+            reason = "the free models' code failed the cheap check"
+        elif attempts:
+            reason = "every free provider failed or is out of free quota"
+        else:
+            reason = "no free provider is ready right now"
+        self.store.add(status="failed", kind=CODE_KIND, quality=quality, reason=reason[:120])
+        return {"offloaded": False, "reason": reason, "attempts": attempts, "kind": CODE_KIND}
 
     # ---------------- several tasks at once
 
@@ -1550,9 +2525,16 @@ def format_result(res: dict, nonce: str | None = None) -> str:
     lines = [head]
     for a in res.get("attempts") or []:
         lines.append(f"- first tried {a}")
-    lines.append("DRAFT from a free model, weaker than you: check it before use (logic, edge cases, facts, that it does "
-                 f"what the task asked). Then call record_comparison with offload_id={res['offload_id']} and verdict "
-                 "accepted, fixed or rejected.")
+    if res.get("kind") == CODE_KIND:
+        if res.get("checks_skipped"):
+            lines.append("Not checked: " + "; ".join(res["checks_skipped"]) + ".")
+        lines.append(CODE_RUN_TESTS)
+        lines.append(f"Then call record_comparison with offload_id={res['offload_id']} and verdict accepted, fixed or "
+                     "rejected.")
+    else:
+        lines.append("DRAFT from a free model, weaker than you: check it before use (logic, edge cases, facts, that it "
+                     f"does what the task asked). Then call record_comparison with offload_id={res['offload_id']} and "
+                     "verdict accepted, fixed or rejected.")
     lines.append(UNTRUSTED)
     body = clean_answer(res.get("result", ""))
     if len(body) > RESULT_MAX_CHARS:   # a provider that ignores max_tokens must not flood Claude's context
@@ -1627,15 +2609,68 @@ TOOL_LOOSE_DESCRIPTION = (
     "For several independent tasks pass `tasks` (run in parallel). \"not offloaded\" means do it yourself.")
 
 
+FILES_DESCRIPTION = (
+    " Files: instead of reading a text file and pasting it, pass its path in `files` (up to 8, under the working "
+    "folder or offload.file_roots). Relay reads it, adds it to the task as a block headed by the file name, and the "
+    "privacy gate reads all of it. Write the instruction about \"the text below\", not \"this file\", \"the file\" or "
+    "\"attached\" (the gate refuses those words).")
+FILES_SCHEMA = {"type": "array", "items": {"type": "string"}, "maxItems": FILES_MAX,
+                "description": "Up to 8 paths of UTF-8 text files. Relay reads them and adds them to the task, so "
+                               "you do not read or retype them."}
+
+
+def _open_words(text: str) -> str:
+    """The loose wording, with money taken out of the refused list (privacy "open")."""
+    return (text.replace("government id numbers, health details or money details such as salary or balances (Relay "
+                         "refuses those)", "government id numbers or health details (Relay refuses those; plain "
+                         "amounts of money may go)")
+            .replace("card, bank or id numbers, health or money details", "card, bank or id numbers, health details"))
+
+
 def tool_spec(cfg: dict | None = None) -> dict:
-    """The `offload` tool as Claude sees it, worded for the privacy setting in use."""
-    if settings(cfg).get("privacy") != "loose":
-        return TOOL
-    props = dict(TOOL["inputSchema"]["properties"])
-    props["private"] = {"type": "boolean", "description": "True: only providers that never train on data get the "
-                                                         "task (fewer models)."}
-    props.pop("public_ok", None)
-    return {**TOOL, "description": TOOL_LOOSE_DESCRIPTION, "inputSchema": {**TOOL["inputSchema"], "properties": props}}
+    """The `offload` tool as Claude sees it, worded for the privacy setting in use. `files` only with reach wide."""
+    s = settings(cfg)
+    if not loose_like(s):
+        spec = TOOL
+    else:
+        props = dict(TOOL["inputSchema"]["properties"])
+        props["private"] = {"type": "boolean", "description": "True: only providers that never train on data get the "
+                                                             "task (fewer models)."}
+        props.pop("public_ok", None)
+        desc = TOOL_LOOSE_DESCRIPTION if s.get("privacy") == "loose" else _open_words(TOOL_LOOSE_DESCRIPTION)
+        spec = {**TOOL, "description": desc, "inputSchema": {**TOOL["inputSchema"], "properties": props}}
+    if wide(s=s) and loose_like(s):     # strict never sends local files, so the tool does not offer `files`
+        props = dict(spec["inputSchema"]["properties"])
+        props["files"] = FILES_SCHEMA
+        props["max_tokens"] = {"type": "integer", "description": f"Answer budget (default {s.get('max_tokens')}, at "
+                                                                 f"most {s.get('max_tokens_cap')})."}
+        props["tasks"] = {"type": "array", "description": "Several independent tasks at once (same fields as above, "
+                                                          "`files` too).", "items": {"type": "object"}}
+        spec = {**spec, "description": spec["description"] + FILES_DESCRIPTION,
+                "inputSchema": {**spec["inputSchema"], "properties": props}}
+    if code_piece_on(s):
+        props = dict(spec["inputSchema"]["properties"])
+        props["kind"] = {"type": "string", "enum": list(KINDS) + [CODE_KIND]}
+        props.update(CODE_SCHEMA)
+        spec = {**spec, "description": spec["description"] + CODE_DESCRIPTION.format(n=s.get("code_min_lines")),
+                "inputSchema": {**spec["inputSchema"], "properties": props}}
+    return spec
+
+
+CODE_DESCRIPTION = (
+    " Code (kind \"code_piece\"): for one self-contained piece of {n} lines or more, pass `spec`, `language`, "
+    "`expected_lines` and optional `tests` instead of `task`. In `spec` write every name and signature in backticks "
+    "(`def parse_rows(rows, strict=False)`), the inputs, outputs, edge cases and style; keep it under half the code's "
+    "length. Relay parses the code (never runs it), checks the names, the length, that it is whole, and refuses "
+    "subprocess, os.system, eval, exec, network calls, file deletes and registry writes unless the spec names them. "
+    "Smaller code: write it yourself.")
+CODE_SCHEMA = {
+    "spec": {"type": "string", "description": "code_piece: what to write (names and signatures in backticks, inputs, "
+                                              "outputs, edge cases, style)."},
+    "language": {"type": "string", "enum": list(CODE_LANGUAGES)},
+    "tests": {"type": "string", "description": "code_piece: test code the piece must pass (Relay never runs it)."},
+    "expected_lines": {"type": "integer", "description": "code_piece: about how many lines the code will have."},
+}
 
 
 MCP_INSTRUCTIONS_LOOSE = (
@@ -1648,7 +2683,20 @@ MCP_INSTRUCTIONS_LOOSE = (
 
 
 def mcp_instructions(cfg: dict | None = None) -> str:
-    return MCP_INSTRUCTIONS_LOOSE if settings(cfg).get("privacy") == "loose" else MCP_INSTRUCTIONS
+    privacy = settings(cfg).get("privacy")
+    if privacy == "open":
+        return _open_words(MCP_INSTRUCTIONS_LOOSE)
+    return MCP_INSTRUCTIONS_LOOSE if privacy == "loose" else MCP_INSTRUCTIONS
+
+
+def _plan_note(text: str, cfg: dict | None, reading: dict | None) -> str | None:
+    """What a smaller plan adds to the note for this message (offload_plan.py), or None. Always None on "max20" (the
+    default), in a friend copy and in the public edition. Never raises."""
+    try:
+        import offload_plan
+        return offload_plan.extra_note(text, cfg, reading)
+    except Exception:
+        return None
 
 
 MCP_INSTRUCTIONS = (
@@ -1666,6 +2714,15 @@ def tool_offload(args: dict, offloader_factory=None) -> tuple[str, bool]:
         return "offload needs an object of arguments.", True
     factory = offloader_factory or Offloader
     tasks = args.get("tasks")
+    if tasks is not None and args.get("files") is not None:
+        shared_files = args.get("files")
+        if isinstance(args.get("task"), str) and args["task"].strip():
+            pass                                     # the top-level task gets them below, as its own `files`
+        elif isinstance(tasks, list) and all(isinstance(t, dict) for t in tasks):
+            # no top-level task: `files` is a default for each task that has none of its own
+            tasks = [t if t.get("files") is not None else {**t, "files": shared_files} for t in tasks]
+        else:
+            return "`files` goes with a `task` or inside each task of `tasks`.", True
     if tasks is not None:
         if not isinstance(tasks, list) or not tasks or not all(isinstance(t, dict) for t in tasks):
             return "`tasks` must be a non-empty list of task objects.", True
@@ -1674,7 +2731,8 @@ def tool_offload(args: dict, offloader_factory=None) -> tuple[str, bool]:
         if isinstance(args.get("task"), str) and args["task"].strip():
             specs.insert(0, {**shared, **{k: v for k, v in args.items() if k != "tasks"}})
         return format_batch(factory().run_batch(specs)), False
-    if not isinstance(args.get("task"), str) or not args["task"].strip():
+    if (not isinstance(args.get("task"), str) or not args["task"].strip()) and \
+            str(args.get("kind") or "").strip().lower() != CODE_KIND:
         return "offload needs `task` (or `tasks`): the complete task text.", True
     return format_result(factory().run(args)), False
 
@@ -1698,29 +2756,76 @@ NOTE_LOOSE = (
     "sees only the task text. Never send passwords, keys, codes, card, bank or id numbers, health or money details. "
     "Review its draft. Do not mention this note.")
 HINT_MIN_CHARS = 40
+# offload.reach "wide" (owner, 4 Dec 2026: "send a lot of stuff to these free models"): given for every message that
+# is not a slash command, not a short reply and not sensitive. At most 70 words (a test counts them).
+NOTE_WIDE = (
+    "[Relay offload] Before doing these yourself, hand them to `offload`, then check the answer: summarising or "
+    "pulling facts from text, logs or files (give paths in `files`; do not read them); rewording, translating, "
+    "reformatting, converting; boilerplate, test data, docstrings, comments; sorting or tagging; drafting a small "
+    "self-contained function, compile-checked; explaining error messages. Not for decisions, work needing this chat, "
+    "or anything risky or secret. Send several at once in `tasks`.")
+
+NOTE_WIDE_STRICT = NOTE_WIDE.replace(
+    "summarising or pulling facts from text, logs or files (give paths in `files`; do not read them); ",
+    "summarising or pulling facts from text you paste in; ")      # strict: no files
+
+# 5 Dec 2026 (owner), used only while code_piece is on (else the two notes above): fewer, bigger hand-offs; a small
+# task saves nothing after Claude writes the spec and reads the answer, so this one names only big pieces.
+NOTE_WIDE_CODE = (
+    "[Relay offload] Send to `offload`, then check: a self-contained piece of code of 60 lines or more with a clear "
+    "spec; summarising or pulling facts from long text, logs or files (give paths in `files`; do not read them). Do "
+    "not offload small tasks (a regex, a short function, a one-line answer); do them yourself or use a Haiku helper. "
+    "Never decisions, this chat's context or secrets.")
+
+NOTE_WIDE_CODE_STRICT = NOTE_WIDE_CODE.replace(
+    "summarising or pulling facts from long text, logs or files (give paths in `files`; do not read them).",
+    "summarising or pulling facts from long text you paste in.")      # strict: no files
 
 
-def hint(text: str, cfg: dict | None = None, key_lookup=None, sensitive_check=None) -> str | None:
+def hint(text: str, cfg: dict | None = None, key_lookup=None, sensitive_check=None, reading: dict | None = None) -> str | None:
     """The short note for a UserPromptSubmit hook, or None. None whenever offload is off, has no key, the message is
-    short, has no sign of offloadable work, or holds anything sensitive. Never raises."""
+    short, has no sign of offloadable work, or holds anything sensitive. Never raises.
+
+    `reading` is the hook's level reading of the message, when it has one. It is used only by a smaller plan
+    (offload.plan "max5" or "pro", offload_plan.py), which offers the note for a few more kinds of message; on
+    "max20", the default, nothing here differs from before.
+
+    offload.reach "wide": NOTE_WIDE for every message that is not a slash command, short or sensitive (the word list
+    and the plan's extra note are not used)."""
     try:
         if not isinstance(text, str) or len(text.strip()) < HINT_MIN_CHARS:
             return None
-        if not _OFFLOADABLE_RE.search(text):
-            return None
+        reach_wide = wide(cfg)
+        if reach_wide:
+            if text.lstrip().startswith("/"):
+                return None
+            plan_note = None
+        else:
+            plan_note = _plan_note(text, cfg, reading)
+            if not _OFFLOADABLE_RE.search(text) and not plan_note:
+                return None
         if not active(cfg, key_lookup):
             return None
         if settings(cfg).get("hint") is False:
             return None
+        privacy = settings(cfg).get("privacy")
         if sensitive_check is not None:
             check = sensitive_check
-        elif settings(cfg).get("privacy") == "loose":
+        elif privacy == "open":
+            check = open_check
+        elif privacy == "loose":
             check = extreme_check
         else:
             check = _privacy_check
         if check(text[:20_000]):
             return None
-        return NOTE if settings(cfg).get("privacy") != "loose" else NOTE_LOOSE
+        if reach_wide:
+            full, strict = ((NOTE_WIDE_CODE, NOTE_WIDE_CODE_STRICT) if code_piece_on(settings(cfg))
+                            else (NOTE_WIDE, NOTE_WIDE_STRICT))
+            return full if privacy in ("loose", "open") else strict   # strict never sends files
+        note = NOTE if privacy not in ("loose", "open") else (NOTE_LOOSE if privacy == "loose" else
+                                                             _open_words(NOTE_LOOSE))
+        return note + " " + plan_note if plan_note else note
     except Exception:
         return None
 
@@ -1756,6 +2861,22 @@ def allowance(cfg: dict | None = None, usage=None, key_lookup=None) -> list[dict
     return out
 
 
+def _plan_words(cfg: dict | None) -> str:
+    """ "" on plan "max20" (the line stays as it was), else the plan word and what it adds."""
+    try:
+        import offload_plan
+        return offload_plan.status_words(cfg)
+    except Exception:
+        return ""
+
+
+def _kept_words(t: dict) -> str:
+    """reach "wide": tokens kept off Claude, the answers plus the file text Claude did not read (an estimate)."""
+    files = int(math.ceil(int(t.get("file_chars") or 0) / 4))
+    return (f"about {int(t.get('answer_tokens') or 0) + files:,} tokens kept off Claude (estimate, 4 characters = 1 "
+            f"token; {files:,} of them file text Claude did not read)")
+
+
 def status_line(cfg: dict | None = None, key_lookup=None) -> str | None:
     """One line for `relay status` and relay_status, or None when offload is off (nothing changes then)."""
     try:
@@ -1766,9 +2887,13 @@ def status_line(cfg: dict | None = None, key_lookup=None) -> str | None:
             return "Free offload: on, but no provider key is set (run: relay offload)."
         today = Store().summary(ist_day())
         total = Store().summary()
+        if wide(cfg):
+            return (f"Free offload: on, {n} provider{'s' if n != 1 else ''} with a key. Today {today['done']} tasks, "
+                    f"{_kept_words(today)}, about Rs {today['saved_inr']:.2f} saved (all time {total['done']} tasks, "
+                    f"{_kept_words(total)}, Rs {total['saved_inr']:.2f}).") + _plan_words(cfg)
         return (f"Free offload: on, {n} provider{'s' if n != 1 else ''} with a key. Today {today['done']} tasks, "
                 f"{today['answer_tokens']:,} tokens kept off Claude, about Rs {today['saved_inr']:.2f} saved "
-                f"(all time {total['done']} tasks, Rs {total['saved_inr']:.2f}).")
+                f"(all time {total['done']} tasks, Rs {total['saved_inr']:.2f}).") + _plan_words(cfg)
     except Exception as e:
         return f"Free offload: status unavailable ({type(e).__name__})."
 
@@ -1806,9 +2931,21 @@ def status_text(cfg: dict | None = None, key_lookup=None, usage=None) -> str:
             if m["blocked"]:
                 bit += f", paused ({m['blocked']})"
             lines.append(bit)
+    if on and any(r.get("has_key") for r in rows):   # the Relay window's Free models card reads exactly this line
+        try:
+            d = Store().summary(ist_day()) if (data_dir() / DB_NAME).exists() else {}
+            kept = int(d.get("answer_tokens") or 0) + int(math.ceil(int(d.get("file_chars") or 0) / 4))
+            lines.append(f"Today {int(d.get('done') or 0)} tasks, {kept:,} tokens kept off Claude")
+        except Exception:
+            pass
     try:
         t = Store().summary() if (data_dir() / DB_NAME).exists() else {"done": 0, "refused": 0, "failed": 0}
-        if t["done"] or t["refused"] or t["failed"]:
+        if (t["done"] or t["refused"] or t["failed"]) and wide(cfg):
+            v = t.get("verdicts") or {}
+            lines.append(f"So far: {t['done']} tasks done, {t['refused']} refused by the gate, {t['failed']} failed; "
+                         f"{_kept_words(t)}, about Rs {t['saved_inr']:.2f} saved; Claude's verdicts: " +
+                         (", ".join(f"{k} {n}" for k, n in sorted(v.items())) or "none yet") + ".")
+        elif t["done"] or t["refused"] or t["failed"]:
             v = t.get("verdicts") or {}
             lines.append(f"So far: {t['done']} tasks done, {t['refused']} refused by the gate, {t['failed']} failed; "
                          f"{t['answer_tokens']:,} answer tokens kept off Claude, about Rs {t['saved_inr']:.2f} saved; "
