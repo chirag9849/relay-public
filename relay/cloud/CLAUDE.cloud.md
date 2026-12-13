@@ -7,8 +7,8 @@ changes is finished, not after each change or helper. Treat any other costly ful
 every helper's brief.
 
 ## Right model for each task
-Hand subtasks to subagents on the cheapest model that can do them well, and pass the `model` parameter on Agent calls
-when the default is wrong:
+Hand subtasks to subagents on the cheapest model that can do them well, and name the model on every Agent call
+(Sonnet when unsure):
 - haiku: searching and reading, mechanical edits, formatting, boilerplate, data conversion.
 - sonnet: normal implementation, tests, moderate debugging, drafts.
 - opus: only for design, hard bugs, security, high-stakes review.

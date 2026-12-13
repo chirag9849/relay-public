@@ -657,11 +657,10 @@ class TestSavings(Base):
         self.write([self.day(1)])
         self.assertEqual(self.mk(savings=False).sync_savings()["status"], "disabled")
         self.assertEqual(self.mk(enabled=False).sync_savings()["status"], "disabled")
-        (self.data / "learning_switch.json").write_text(json.dumps({"state": "off"}), encoding="utf-8")
-        self.assertEqual(self.mk().sync_savings()["status"], "learning_off")
         self.assertEqual(self.svc.posts, [])
-        os.remove(self.data / "learning_switch.json")
-        self.assertEqual(self.mk(savings=True).sync_savings()["status"], "sent")      # and on when it says so
+        # free totals, not learning: the owner's learning switch no longer stops them (rule 236)
+        (self.data / "learning_switch.json").write_text(json.dumps({"state": "off"}), encoding="utf-8")
+        self.assertEqual(self.mk(savings=True).sync_savings()["status"], "sent")
 
     def test_a_missing_or_old_file_is_made_first_a_fresh_one_is_not(self):
         c = self.mk(runner=self.runner([self.day(1)]))

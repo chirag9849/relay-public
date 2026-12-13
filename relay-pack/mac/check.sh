@@ -69,7 +69,32 @@ else
   case "$code" in ""|000) row FAIL "Server" "nothing answers at http://127.0.0.1:8765 (log: $TARGET/data/logs/server.err.log)" ;; *) row PASS "Server" "answers at http://127.0.0.1:8765 (HTTP $code)" ;; esac
 fi
 
+# Only the parts chosen at install are checked (data/parts.json; no file = an older install with every part).
+PARTS_NOW="code,extras,browser"
+if [ -n "$PY" ] && [ -x "$PY" ] && [ -f "$TARGET/relay_setup.py" ]; then
+  got="$("$PY" -I "$TARGET/relay_setup.py" parts-get --relay "$TARGET" --platform mac 2>/dev/null)" && [ -n "$got" ] && PARTS_NOW="$got"
+fi
+row PASS "Parts" "$PARTS_NOW (add or remove one: run install.sh --parts ..., or uninstall.sh --part NAME)"
+# One row per Chromium browser profile (13 Dec 2026): did Relay hear from the extension in it? Never a FAIL: adding it to a
+# profile is the person's choice (the Relay app's Browsers item, or run: relay-python browsers.py add BROWSER FOLDER).
+case ",$PARTS_NOW," in *,browser,*)
+if [ -n "$PY" ] && [ -x "$PY" ] && [ -f "$TARGET/browsers.py" ]; then
+  MENU="$("$PY" -I "$TARGET/browsers.py" list --menu --relay "$TARGET" 2>/dev/null)"
+  if [ -z "$MENU" ]; then row SKIP "Browsers" "no Chromium browser found in Applications"
+  else
+    TAB="$(printf '\t')"
+    printf '%s\n' "$MENU" | while IFS="$TAB" read -r _id _folder _label _state; do
+      [ -n "$_id" ] || continue
+      if [ "$_state" = seen ]; then echo "PASS${TAB}$_label${TAB}Relay saw the extension working"; else echo "SKIP${TAB}$_label${TAB}not added (optional)"; fi
+    done > "${TMPDIR:-/tmp}/relay-browsers.$$"
+    while IFS="$TAB" read -r _st _lb _dt; do row "$_st" "Browser: $_lb" "$_dt"; done < "${TMPDIR:-/tmp}/relay-browsers.$$"
+    rm -f "${TMPDIR:-/tmp}/relay-browsers.$$"
+  fi
+fi
+;;
+esac
 S="$HOME/.claude/settings.json"
+case ",$PARTS_NOW," in *,code,*)
 if [ -f "$S" ] && grep -qF "$TARGET/hooks/route_hook.py" "$S" && grep -qF "$TARGET/hooks/turn_done_hook.py" "$S"; then row PASS "Claude Code hooks" "Relay's hooks are in ~/.claude/settings.json"
 else row FAIL "Claude Code hooks" "Relay's hooks are not in ~/.claude/settings.json; run the installer again"; fi
 # Terminal status line (4 Dec 2026): information only. Yours is never replaced.
@@ -81,6 +106,9 @@ if [ -n "$PY" ] && [ -f "$TARGET/relay_setup.py" ]; then
     "STATUSLINE: none") row PASS "Terminal" "status line off; each message still shows Relay's line" ;;
   esac
 fi
+;;
+*) row SKIP "Claude Code hooks" "the Claude Code part is not chosen" ;;
+esac
 
 if command -v security >/dev/null 2>&1; then
   [ -s "$TARGET/macos_ca.pem" ] && row PASS "Certificates" "macos_ca.pem present" || row FAIL "Certificates" "macos_ca.pem missing (HTTPS may fail with python.org Python)"

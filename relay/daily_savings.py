@@ -39,6 +39,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sqlite3
 import statistics
 from collections import defaultdict
@@ -369,6 +370,88 @@ def offload_savings(path=None):
         return None
 
 
+def free_answer_savings(path=None):
+    """Free answers on the chip (free_answer.py, rule 237): the Claude replies a free model wrote in their place, kept
+    apart from the replay figures like offload's. saved_inr counts answers he copied and did not mark Not good;
+    possible_inr every answer given. None when the button never offered anything (no data/free_answer.db): the file
+    is then exactly as before."""
+    path = Path(path or budget.data_dir() / "free_answer.db")
+    try:
+        import free_answer
+        return free_answer.savings(path)
+    except Exception:
+        return None
+
+
+FREE_ESTIMATE_NAME = "free_estimate.json"
+SURFACE_RX = re.compile(r"^[a-z][a-z0-9_]{0,23}$")
+
+
+def _num(v, lo=0.0, hi=1e9):
+    return round(float(v), 4) if isinstance(v, (int, float)) and not isinstance(v, bool) and lo <= v <= hi else None
+
+
+def _by_surface(v, keys):
+    """{surface: {key: number}} for the named keys only, surface names a short lowercase id, at most 8; numbers only."""
+    out = {}
+    for name, row in (v.items() if isinstance(v, dict) else []):
+        if len(out) < 8 and isinstance(name, str) and SURFACE_RX.match(name) and isinstance(row, dict):
+            out[name] = {k: _num(row.get(k)) for k in keys}
+    return out
+
+
+def _flat(v, hi):
+    """{surface: number} with short lowercase surface ids, at most 8, numbers up to hi."""
+    return {n: _num(x, 0, hi) for n, x in list((v or {}).items())[:8]
+            if isinstance(v, dict) and isinstance(n, str) and SURFACE_RX.match(n) and _num(x, 0, hi) is not None}
+
+
+def free_estimate_block(path=None):
+    """The sample study's rough estimate (data/free_estimate.json, written by another helper): numbers and a date only,
+    rebuilt from a whitelist, never text. None when the file is missing or has no estimate."""
+    path = Path(path or budget.data_dir() / FREE_ESTIMATE_NAME)
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    est = _num(raw.get("estimate_inr_after_haircut"))
+    if est is None:
+        return None
+    gen = raw.get("generated_at")
+    return {"generated_at": gen if isinstance(gen, str) and len(gen) <= 40 else None,
+            "samples": _flat(raw.get("samples"), 10**7), "free_share": _flat(raw.get("free_share"), 1),
+            "part_share": _flat(raw.get("part_share"), 1),
+            "pass_rate": _num(raw.get("pass_rate"), 0, 1),
+            "monthly_inr_avoidable": _num(raw.get("monthly_inr_avoidable")),
+            "haircut": _num(raw.get("haircut"), 0, 1),
+            "estimate_pct_after_haircut": _num(raw.get("estimate_pct_after_haircut"), 0, 100),
+            "estimate_inr_after_haircut": est,
+            "basis": raw.get("basis") if raw.get("basis") in ("sample", "measured") else "sample"}
+
+
+def free_brain_block(days=30):
+    """free_brain.summary(days) when that module exists (guarded import: it is built on another branch). Numbers only:
+    counts by surface and verdict and the rupees saved. None when absent, all zero or failing; offload pieces only
+    while offload is on, so the file keeps its old shape with nothing switched on."""
+    try:
+        import free_brain
+        raw = free_brain.summary(days, offload=offload_on())
+    except Exception:
+        return None
+    if not isinstance(raw, dict):
+        return None
+    ver = ("good", "fixed", "bad", "accepted", "rejected", "asked", "answered")
+    out = {"days": _num(raw.get("days", days), 0, 3650), "saved_inr": _num(raw.get("saved_inr")),
+           "by_surface": _by_surface(raw.get("by_surface"), ("asked", "answered", "saved_inr") + ver),
+           "verdicts": {k: _num((raw.get("verdicts") or {}).get(k)) for k in ver} if isinstance(raw.get("verdicts"), dict) else {}}
+    if not (out["saved_inr"] or any(x for row in out["by_surface"].values() for x in row.values())
+            or any(out["verdicts"].values())):
+        return None
+    return out
+
+
 def offload_on() -> bool:
     """True only while free offload is switched on (offload.enabled). Off, or offload.py missing: False."""
     try:
@@ -431,6 +514,15 @@ def run(root=None, db=None, out=None, base=None, window_now_k=None, details=None
     off = offload_savings() if offload_on() else None   # the file keeps its old shape while offload is off
     if off:
         payload["offload"] = off
+    fa = free_answer_savings()                           # rule 237: only once the Free answer button was used
+    if fa:
+        payload["free_answer"] = fa
+    fe = free_estimate_block()                           # rough estimate from the sample study, labelled as one
+    if fe:
+        payload["free_estimate"] = fe
+    fb = free_brain_block(30)
+    if fb:
+        payload["free_brain"] = fb
     sc = score_block(days, convs, root, db, start, base) if score_on() else None   # sprint: only with "score" on
     if sc:
         payload["score"] = sc
@@ -441,6 +533,12 @@ def run(root=None, db=None, out=None, base=None, window_now_k=None, details=None
     try:                       # true savings (4 Dec 2026): its own file, after this one; off = config true_savings
         import true_savings
         true_savings.refresh(convs, fresh, root, db, base, start, out=out.with_name(true_savings.NAME))
+    except Exception:
+        pass
+    try:                       # what claude-mem costs (counts only), his PC only; never changes the savings file
+        if not os.path.lexists(ROOT / activation.POLICY_NAME):
+            import plugin_effects
+            plugin_effects.write(out.with_name(plugin_effects.NAME), projects_dir=root)
     except Exception:
         pass
     return payload

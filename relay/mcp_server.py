@@ -743,7 +743,15 @@ def _tools_list() -> list[dict]:
 
 
 def _instructions() -> str:
-    return INSTRUCTIONS + (_offload().mcp_instructions() if _offload_active() else "")
+    if not _offload_active():
+        return INSTRUCTIONS
+    off = _offload()
+    text = off.mcp_instructions()
+    try:
+        first = off.instructions_first()
+    except Exception:
+        first = False
+    return text + INSTRUCTIONS if first else INSTRUCTIONS + text   # push on: the offload words first
 
 
 

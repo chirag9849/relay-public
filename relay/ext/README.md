@@ -128,8 +128,12 @@ in the box, you press send, then click **Use this summary**.
 
 ## Search your past chats (Relay Memory)
 
-When Relay Memory (Chat Search) is installed on this computer, the chip's top line has a **Search chats** button, and
-**Alt+M** on claude.ai opens the same panel. Type at least two letters: the closest chats come as you type, with the
+When Relay Memory (Chat Search) is installed on this computer, a small round **search button** with a magnifying glass
+sits at a fixed place in the top bar area of claude.ai (top right, left of the page's own buttons; a class in `chip.css`,
+never over the chat text; tooltip "Search my chats (Alt+M)"), and **Alt+M** opens the same panel. The panel opens under
+the button. (13 Dec 2026: this replaces the old Search chats button inside the movable chip, which he found a weird box.)
+Dragging the button is optional; its place is kept in the browser (`relayDockPos`), a double-click puts it back, and it
+is always kept inside the window. A second click on it closes the panel. Type at least two letters: the closest chats come as you type, with the
 matched words in bold. Up and Down move, Enter opens (Ctrl+Enter in a new tab), Esc or a click outside closes it and
 the cursor goes back into the message box. A Claude Code session opens on Relay Memory's own page in a new tab and
 has a **Copy resume command** button. If Relay Memory is not running, **Start it** starts it. The words and the

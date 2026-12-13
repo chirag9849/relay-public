@@ -63,6 +63,12 @@ class FakeServer:
         self.memory_status_gets = 0
         self.memory_status_delays = []        # seconds each next /memory/status answer is late (consumed in order)
         self.memory_clients = []              # the X-Relay-Client header of every /memory/* request
+        # Free answer (rule 237): None = HTTP 404, the same as a Relay without that route
+        self.free_brain = None                # POST /free_brain answer (dict); None = 404, the old offer rule stands
+        self.free_brain_posts = []
+        self.free_answer_reply = None         # POST /free_answer op "answer" answer (dict); None = 404
+        self.free_answer_posts = []           # every /free_answer body, the "verdict" ones included
+        self.free_clients = []                # the X-Relay-Client header of every /free_* request
         outer = self
 
         class H(BaseHTTPRequestHandler):
@@ -139,6 +145,17 @@ class FakeServer:
                 elif self.path == "/chat_turn":
                     outer.chat_turns.append(body)
                     data = b'{"ok": true, "stored": true}'
+                elif self.path in ("/free_brain", "/free_answer"):
+                    outer.free_clients.append(self.headers.get("X-Relay-Client"))
+                    if self.path == "/free_brain":
+                        outer.free_brain_posts.append(body)
+                        answer = outer.free_brain
+                    else:
+                        outer.free_answer_posts.append(body)
+                        answer = {"ok": True} if body.get("op") == "verdict" else outer.free_answer_reply
+                    if answer is None:
+                        self.send_response(404); self.end_headers(); return
+                    data = json.dumps(answer).encode()
                 else:
                     self.send_response(404); self.end_headers(); return
                 self.send_response(200)
@@ -709,6 +726,24 @@ class DeskHelperTests(Base):
         time.sleep(4)
         self.assertNotIn("This chat is long", self.chip_text())
         self.assertEqual(len(self.events("long_chat")), 1, "the warning is once per chat")
+        self.assertNoKeys()
+
+    def test_long_chat_warning_can_be_hidden_for_this_chat(self):
+        # Owner, 13 Dec 2026: "Don't show this again for this chat". Only a hash of the chat is kept; the helper starts
+        # again with the file and the chat stays quiet. (Needs Windows: written here, not run on Linux.)
+        self.server.reply = plan("opus", 0.95, "high")
+        self.start_standin("-Messages", "12", "-MessageChars", "22000")
+        self.start_helper()
+        self.set_draft("and one more question about the same thing")
+        self.wait(lambda: "This chat is long" in self.chip_text(), 30, "no long-chat warning")
+        self.press("Hide")
+        self.wait(lambda: "This chat is long" not in self.chip_text(), 15, "the warning should go")
+        quiet = self.tmp / "deskhelper_quiet.json"
+        self.wait(quiet.exists, 5, "no quiet file")
+        saved = json.loads(quiet.read_text(encoding="utf-8"))
+        self.assertEqual(len(saved), 1)
+        self.assertRegex(saved[0], r"^[0-9a-f]{64}$")
+        self.assertNotIn("question", quiet.read_text(encoding="utf-8"))
         self.assertNoKeys()
 
 
@@ -2898,7 +2933,7 @@ def mem_answer(rows, clear=True):
 
 
 class MemoryTests(Base):
-    """Relay Memory from the app (the 'Search chats' button, Alt+M, the search window). The real hot key is never taken
+    """Relay Memory from the app (the round search button, Alt+M, the search window). The real hot key is never taken
     here (-AssumeFront): the window is opened by posting WM_HOTKEY to the helper's own key window. Nothing is ever opened:
     -OpenFile receives the address the helper would start. Keys go only to the helper's own search box."""
 
@@ -2926,6 +2961,10 @@ class MemoryTests(Base):
 
     def search_title(self):
         return self.chip_title + " search"
+
+    def dock_title(self):
+        """The round search button's own window (13 Dec 2026): fixed in the app's top bar, not a line of the chip."""
+        return self.chip_title + " search button"
 
     def open_window(self):
         self.wait(lambda: self.st("memory_installed") is True, 15, "status never said installed")
@@ -2959,9 +2998,9 @@ class MemoryTests(Base):
         self.mem_start(status={"ok": True, "installed": False, "running": False, "chats": 0, "page": "http://127.0.0.1:8740/"})
         self.wait(lambda: self.server.memory_status_gets >= 1, 15, "status never asked")
         time.sleep(1.5)
-        self.assertNotIn("memory", self.layout())
+        self.assertNotIn("memory", self.layout(), "the chip never has a Search chats line any more")
+        self.assertFalse(self.st("memory_button"), "no search button")
         self.assertFalse(self.st("memory_installed"))
-        self.assertNotIn("Search chats", self.driver("texts"))
         self.driver("post", self.HOTKEY, window=self.chip_title + " keys")
         time.sleep(1.5)
         self.assertFalse(self.st("memory_open"), "not installed: the key opens nothing")
@@ -2973,7 +3012,7 @@ class MemoryTests(Base):
         self.mem_start()
         self.wait(lambda: self.server.memory_status_gets >= 1, 15, "status never asked")
         self.wait(lambda: self.server.memory_status_gets >= 2, 25, "a timed-out status was not asked again soon")
-        self.wait(lambda: "memory" in self.layout() and self.st("memory_installed") is True, 15, "no Search chats button")
+        self.wait(lambda: self.st("memory_button") is True and self.st("memory_installed") is True, 15, "no search button")
         self.assertTrue(self.server.memory_clients)
         self.assertEqual(set(self.server.memory_clients), {"deskhelper"}, "every /memory call names the helper")
 
@@ -2981,30 +3020,39 @@ class MemoryTests(Base):
         self.mem_start(status={"ok": "true", "installed": "true"})       # strings, not true
         self.wait(lambda: self.server.memory_status_gets >= 1, 15, "status never asked")
         time.sleep(1.5)
-        self.assertNotIn("memory", self.layout())
-        self.assertNotIn("Search chats", self.driver("texts"))
+        self.assertFalse(self.st("memory_button"))
         self.assertEqual(self.st("memory_hotkey"), "off")
 
-    def test_button_shows_when_installed_and_opens_the_window(self):
+    def test_search_button_sits_fixed_in_the_top_bar_and_opens_the_window_under_it(self):
         self.mem_start()
-        self.wait(lambda: "memory" in self.layout() and "Search chats" in self.driver("texts"), 15, "no Search chats button")
-        self.assertEqual(self.layout()[-1], "memory", "the button is the chip's last line")
+        self.wait(lambda: self.st("memory_button") is True, 15, "no search button")
+        self.assertNotIn("memory", self.layout(), "it is not a line of the chip")
         self.assertEqual(self.st("memory_hotkey"), "skipped", "tests never take the real Alt+M")
-        self.assertEqual(self.st("clipped"), [], "the button fits the chip and lies on nothing")
-        self.press("Search chats")
+        self.assertFalse(self.st("memory_dock_dragged"), "he has not moved it")
+        dock = self.st("memory_dock_rect")
+        self.assertEqual(dock[2], dock[3], "round: as wide as it is tall")
+        self.press("Search my chats", window=self.dock_title())
         self.wait(lambda: self.st("memory_open") is True, 10, "the button did not open the window")
         self.assertEqual(self.st("memory_state"), "type")
         self.assertIn("Type to search your chats", self.driver("texts", window=self.search_title()))
-        self.assertIn("1234 chats · Open Relay Memory", self.driver("texts", window=self.search_title()))
+        self.assertIn("1234 chats \u00b7 Open Relay Memory", self.driver("texts", window=self.search_title()))
+        rect, claude = self.st("memory_rect"), self.st("memory_claude_rect")
+        self.assertLessEqual(dock[1] - claude[1], dock[3] * 2, "the button is in the top bar of the Claude window")
+        self.assertGreaterEqual(rect[1], dock[1] + dock[3], "the window opens under the button")
+        self.assertLessEqual(abs((rect[0] + rect[2]) - (dock[0] + dock[2])), 2, "right edges lined up")
         self.assertNoKeys()
+        self.press("Search my chats", window=self.dock_title())
+        self.wait(lambda: self.st("memory_open") is False, 10, "a second press did not close it")
 
     def test_posted_hot_key_opens_the_window_and_typed_words_draw_the_rows(self):
         self.mem_start(search=lambda q: mem_answer([mem_row(), CODE_ROW]))
         self.open_window()
         rect, claude = self.st("memory_rect"), self.st("memory_claude_rect")
         self.assertLessEqual(rect[2], claude[2], "never wider than the Claude window")
-        self.assertLessEqual(abs((rect[0] + rect[2] / 2) - (claude[0] + claude[2] / 2)), 2, "not centred across")
-        self.assertLessEqual(abs((rect[1] + rect[3] / 2) - (claude[1] + claude[3] / 2)), 2, "not centred down")
+        dock = self.st("memory_dock_rect")
+        self.assertGreaterEqual(rect[1], dock[1] + dock[3], "not under the search button")
+        self.assertLessEqual(rect[0] + rect[2], claude[0] + claude[2] + 2, "past the right edge of the Claude window")
+        self.assertGreaterEqual(rect[0], claude[0] - 2, "past the left edge of the Claude window")
         # rule 106: the search window is fully see-through and clicks pass through it
         user32 = ctypes.windll.user32
         user32.FindWindowW.restype = ctypes.c_void_p
@@ -3030,6 +3078,19 @@ class MemoryTests(Base):
         self.key("Escape")
         self.wait(lambda: self.st("memory_open") is False, 5, "Esc did not close it")
         self.assertEqual(self.opened_lines(), [])
+
+    def test_search_button_is_see_through_in_tests_and_never_takes_the_focus(self):
+        self.mem_start()
+        self.wait(lambda: self.st("memory_button") is True, 15, "no search button")
+        user32 = ctypes.windll.user32
+        user32.FindWindowW.restype = ctypes.c_void_p
+        hwnd = ctypes.c_void_p(user32.FindWindowW(None, self.dock_title()))
+        self.assertTrue(hwnd.value, "search button window not found")
+        key, alpha, flags = ctypes.c_uint(), ctypes.c_ubyte(255), ctypes.c_uint()
+        self.assertTrue(user32.GetLayeredWindowAttributes(hwnd, ctypes.byref(key), ctypes.byref(alpha), ctypes.byref(flags)))
+        self.assertEqual(alpha.value, 0, "the test search button can be seen (rule 106)")
+        self.assertTrue(user32.GetWindowLongW(hwnd, -20) & 0x08000000, "it can take the focus (WS_EX_NOACTIVATE missing)")
+        self.assertNoKeys()
 
     def test_an_answer_for_older_words_is_thrown_away(self):
         self.mem_start(search=lambda q: mem_answer([mem_row(id="x%d" % i) for i in range(5)] if q == "ab" else [mem_row()]))
@@ -3130,6 +3191,233 @@ class MemoryTests(Base):
         self.open_window()
         kill(self.standin)
         self.wait(lambda: self.st("memory_open") is False, 10, "the window stayed after the app window closed")
+
+
+FREE_REASON = "A plain rewrite of a short paragraph."
+FREE_ANSWER = "Here is the paragraph, rewritten so the main point comes first."
+
+
+def free_reply(eligible=True, reason=FREE_REASON):
+    """A /route reply in the v4.2 shape with the server's free offer on it (rule 237)."""
+    r = grid_reply()
+    r["free_answer"] = {"eligible": eligible, "kind": "rewrite" if eligible else None, "code": None if eligible else "context",
+                        "reason": reason, "claude_inr": 0.42 if eligible else None}
+    return r
+
+
+class FreeAnswerTests(Base):
+    """Rule 237 in the desktop Chat tab: the "Free answer" row on the chip, the brain's word on it, and the answer panel
+    beside the composer with Copy, "Ask Claude instead" (closes only) and "Not good". Nothing is typed or sent: the free
+    answer is only shown, and Copy writes the test clip file."""
+
+    def free_title(self):
+        return self.chip_title + " free answer"
+
+    def st(self, key):
+        return (self.helper_state() or {}).get(key)
+
+    def ready(self, brain=None, reply=None, *standin):
+        self.server.reply = reply or free_reply()
+        self.server.free_brain = brain
+        self.server.free_answer_reply = {"ok": True, "answer": FREE_ANSWER, "kind": "rewrite", "provider": "groq",
+                                         "model": "free-model", "ms": 900, "tokens": 120, "id": 7, "claude_inr": 0.42}
+        self.start_standin(*(standin or ("-Messages", "2")))
+        self.start_helper()
+        self.set_draft(LONG_DRAFT)
+        self.wait(lambda: self.table_up(), 20, "the table never appeared")
+
+    def open_panel(self):
+        self.wait(lambda: self.st("free_row") == "lit", 10, "the Free answer row is not lit")
+        self.press("Free answer")
+        self.wait(lambda: self.st("free_state") == "ok", 15, "no free answer in the panel")
+        self.wait(lambda: self.driver("exists", window=self.free_title()).get("exists"), 10, "the panel window is missing")
+
+    def verdicts(self):
+        return [p for p in self.server.free_answer_posts if p.get("op") == "verdict"]
+
+    def test_the_lit_row_comes_first_with_the_saving(self):
+        self.ready()
+        self.wait(lambda: self.st("free_row") == "lit", 10, "the row is not lit")
+        lay = self.layout()
+        self.assertEqual(lay[:2], ["header", "free"], lay)
+        texts = self.driver("texts")
+        self.assertIn("Free answer", texts)
+        self.assertTrue(any("saves about Rs 0.42" in t for t in texts), texts)
+        self.assertEqual(self.server.free_answer_posts, [], "nothing is asked before his click")
+        self.assertNoKeys()
+
+    def test_a_dimmed_row_says_why_after_the_table(self):
+        self.ready(reply=free_reply(False, "It needs the earlier chat."))
+        self.wait(lambda: self.st("free_row") == "dim", 10, "the row is not dimmed")
+        lay = self.layout()
+        self.assertGreater(lay.index("free"), lay.index("table"), lay)
+        self.assertIn("It needs the earlier chat.", self.driver("texts"))
+        self.press("Free answer")          # a dimmed button looks pressable but does nothing
+        time.sleep(1.0)
+        self.assertFalse(self.st("free_open"))
+        self.assertEqual(self.server.free_answer_posts, [])
+        self.assertNoKeys()
+
+    def test_without_the_brain_route_the_old_offer_stands(self):
+        self.ready(brain=None)
+        self.wait(lambda: len(self.server.free_brain_posts) == 1, 10, "the brain was never asked")
+        time.sleep(1.0)
+        self.assertEqual(self.st("free_row"), "lit")
+        self.assertEqual(self.st("free_brain"), "")
+        b = self.server.free_brain_posts[0]
+        self.assertEqual(b["text"], LONG_DRAFT)
+        self.assertEqual(b["surface"], "desktop_chat")
+        self.assertIn("deskhelper", self.server.free_clients)
+
+    def test_the_brain_saying_claude_dims_the_row_with_its_reason(self):
+        self.ready(brain={"verdict": "claude", "kind": None, "reason": "This needs Claude's judgement.", "pieces": [],
+                          "context_needed": False, "private": False, "offer": False})
+        self.wait(lambda: self.st("free_brain") == "claude", 10, "the brain's word never arrived")
+        self.wait(lambda: self.st("free_row") == "dim", 10, "the brain's no did not dim the row")
+        self.assertIn("This needs Claude's judgement.", self.driver("texts"))
+
+    def test_the_brain_saying_free_shows_its_reason(self):
+        self.ready(brain={"verdict": "free", "kind": "rewrite", "reason": "Short and self-contained.", "pieces": [],
+                          "context_needed": False, "private": False, "offer": True})
+        self.wait(lambda: self.st("free_brain") == "free", 10, "the brain's word never arrived")
+        self.wait(lambda: any("Saves about Rs 0.42. Short and self-contained." in t for t in self.driver("texts")), 10,
+                  "the brain's reason is not on the row")
+        self.assertEqual(self.st("free_row"), "lit")
+
+    def test_the_panel_shows_the_answer_and_copy_sends_copied(self):
+        self.ready()
+        self.open_panel()
+        ask = self.server.free_answer_posts[0]
+        self.assertEqual(ask["op"], "answer")
+        self.assertEqual(ask["surface"], "desktop")
+        self.assertEqual(ask["text"], LONG_DRAFT)
+        self.assertNotIn("prior_turns", ask)
+        self.assertTrue(all(c == "deskhelper" for c in self.server.free_clients), self.server.free_clients)
+        texts = self.driver("texts", window=self.free_title())
+        for t in (FREE_ANSWER, "Copy", "Ask Claude instead", "Not good", "From groq. Not sent to Claude."):
+            self.assertIn(t, texts)
+        self.assertEqual(self.st("free_answer_chars"), len(FREE_ANSWER))
+        self.press("Copy", window=self.free_title())
+        self.wait(lambda: (self.tmp / "clip.txt").exists(), 10, "Copy wrote nothing")
+        self.assertEqual((self.tmp / "clip.txt").read_text(encoding="utf-8"), FREE_ANSWER)
+        self.wait(lambda: len(self.verdicts()) == 1, 10, "no verdict was sent")
+        self.assertEqual(self.verdicts()[0], {"op": "verdict", "id": 7, "verdict": "copied"})
+        self.wait(lambda: "Copied" in (self.st("free_buttons") or []), 10, "Copy did not say Copied")
+        self.assertNoKeys()
+
+    def test_not_good_is_sent_once(self):
+        self.ready()
+        self.open_panel()
+        self.press("Not good", window=self.free_title())
+        self.wait(lambda: len(self.verdicts()) == 1, 10, "no verdict was sent")
+        self.assertEqual(self.verdicts()[0]["verdict"], "not_good")
+        self.wait(lambda: "Noted" in (self.st("free_buttons") or []), 10, "Not good did not say Noted")
+        self.press("Not good", window=self.free_title())   # pressed again (it reads Noted now): still one verdict
+        time.sleep(1.0)
+        self.assertEqual(len(self.verdicts()), 1)
+        self.assertNoKeys()
+
+    def test_ask_claude_instead_only_closes_the_panel(self):
+        self.ready()
+        self.open_panel()
+        self.press("Ask Claude instead", window=self.free_title())
+        self.wait(lambda: self.st("free_open") is False, 10, "the panel stayed open")
+        self.wait(lambda: not self.driver("exists", window=self.free_title()).get("exists"), 10, "the panel window stayed")
+        self.assertEqual(self.verdicts(), [], "closing sends no verdict")
+        self.assertNoKeys()
+
+    def test_a_refusal_shows_its_reason_and_no_copy(self):
+        self.ready()
+        self.server.free_answer_reply = {"ok": False, "code": "no_model", "reason": "No free model took it."}
+        self.wait(lambda: self.st("free_row") == "lit", 10)
+        self.press("Free answer")
+        self.wait(lambda: self.st("free_state") == "error", 15, "no error in the panel")
+        self.wait(lambda: "Ask Claude instead" in (self.st("free_buttons") or []), 10)
+        texts = self.driver("texts", window=self.free_title())
+        self.assertIn("No free model took it.", texts)
+        self.assertNotIn("Copy", self.st("free_buttons"))
+        self.assertNoKeys()
+
+    def test_the_panel_closes_when_the_draft_changes(self):
+        self.ready()
+        self.open_panel()
+        self.set_draft(LONG_DRAFT + " and also check the spelling please")
+        self.wait(lambda: self.st("free_open") is False, 10, "the panel stayed for an old draft")
+
+    def test_prior_turns_go_only_when_the_brain_needs_them(self):
+        self.ready({"verdict": "free", "kind": "explain", "reason": "Follows on from the chat.", "pieces": [],
+                    "context_needed": True, "private": False, "offer": True}, None, "-Chat", "-Url", CHAT_URL)
+        # the page shows one earlier exchange; the brain is asked again for a new draft
+        self.chat("user", "Earlier question about tea")
+        self.chat("claude", "Earlier answer about tea")
+        self.set_draft(LONG_DRAFT + " about the tea")
+        self.wait(lambda: any(p["text"].endswith("about the tea") for p in self.server.free_brain_posts), 20,
+                  "the brain was not asked about the new draft")
+        b = [p for p in self.server.free_brain_posts if p["text"].endswith("about the tea")][-1]
+        turns = b.get("prior_turns") or []
+        self.assertEqual([t["role"] for t in turns][-2:], ["user", "assistant"], turns)
+        self.assertIn("Earlier question about tea", turns[-2]["text"])
+        self.assertIn("Earlier answer about tea", turns[-1]["text"])
+        self.assertTrue(all(len(t["text"]) <= 2000 for t in turns))
+        self.wait(lambda: self.st("free_turns") >= 2, 10, "the turns were not kept for the answer")
+        self.open_panel()
+        ask = [p for p in self.server.free_answer_posts if p.get("op") == "answer"][-1]
+        self.assertEqual([t["role"] for t in ask["prior_turns"]][-2:], ["user", "assistant"])
+        self.assertNoKeys()
+
+    def test_no_prior_turns_when_the_brain_does_not_need_them(self):
+        self.ready({"verdict": "free", "kind": "rewrite", "reason": "Self-contained.", "pieces": [],
+                    "context_needed": False, "private": False, "offer": True}, None, "-Chat", "-Url", CHAT_URL)
+        self.chat("user", "Earlier question about tea")
+        self.chat("claude", "Earlier answer about tea")
+        self.set_draft(LONG_DRAFT + " about the tea")
+        self.wait(lambda: any(p["text"].endswith("about the tea") for p in self.server.free_brain_posts), 20)
+        self.wait(lambda: self.st("free_brain") == "free", 10)
+        self.open_panel()
+        ask = [p for p in self.server.free_answer_posts if p.get("op") == "answer"][-1]
+        self.assertNotIn("prior_turns", ask)
+
+    def test_a_temporary_chat_sends_nothing_to_the_brain_and_dims_the_row(self):
+        self.ready({"verdict": "free", "kind": "rewrite", "reason": "x", "pieces": [], "context_needed": True,
+                    "private": False, "offer": True}, None, "-Chat", "-Url", CHAT_URL)
+        self.chat("private", "on")
+        n = len(self.server.free_brain_posts)
+        self.set_draft(LONG_DRAFT + " in a temporary chat")
+        self.wait(lambda: self.st("free_row") == "dim" and
+                  "It holds private details, which stay on this PC." in self.driver("texts"), 20, "the row was not dimmed")
+        time.sleep(1.0)
+        self.assertEqual(len(self.server.free_brain_posts), n, "a temporary chat's words went to the brain")
+        self.assertEqual(self.server.free_answer_posts, [])
+        self.assertNoKeys()
+
+    def test_no_free_row_in_the_code_tab(self):
+        self.server.reply = free_reply()
+        self.start_standin()
+        self.start_helper()
+        self.set_tab("code")
+        self.wait(lambda: self.standin_state()["tab"] == "code", 5)
+        self.set_draft(LONG_DRAFT)
+        self.wait(lambda: self.table_up(), 20, "the table never appeared in the Code tab")
+        time.sleep(1.0)
+        self.assertEqual(self.st("free_row"), "")
+        self.assertNotIn("free", self.layout())
+        self.assertNotIn("Free answer", self.driver("texts"))
+        self.assertEqual(self.server.free_brain_posts, [])
+
+    def test_the_panel_cannot_be_seen_in_tests(self):
+        self.ready()
+        self.open_panel()
+        user32 = ctypes.windll.user32
+        user32.FindWindowW.restype = ctypes.c_void_p
+        hwnd = ctypes.c_void_p(user32.FindWindowW(None, self.free_title()))
+        self.assertTrue(hwnd.value, "panel window not found")
+        key, alpha, flags = ctypes.c_uint(), ctypes.c_ubyte(255), ctypes.c_uint()
+        self.assertTrue(user32.GetLayeredWindowAttributes(hwnd, ctypes.byref(key), ctypes.byref(alpha), ctypes.byref(flags)))
+        self.assertEqual(alpha.value, 0, "the test panel can be seen")
+        ex = self.driver("exstyle", window=self.free_title())
+        self.assertTrue(ex["noactivate"], ex)
+        self.assertNotEqual(self.driver("foreground").get("pid"), self.helper.pid, "the panel must never be the front window")
+
 
 
 if __name__ == "__main__":

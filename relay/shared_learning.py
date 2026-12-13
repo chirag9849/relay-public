@@ -23,7 +23,8 @@ data/shared_ratings.json. learning.confidence adds it through pool_evidence().
 Saving totals (29 Nov 2026, friends' PCs only, sync_savings): when the numbers of data/daily_savings.json changed, Relay
 posts them for the last SAVINGS_DAYS days to /v1/savings: per day the request count and US$ at list prices with and
 without Relay (and the four parts of the difference). No text, path, chat id or name. It is off when shared.savings is
-false, and under the same conditions as the counts above. daily_savings.py is run first, hidden and at low priority,
+false, and under the same conditions as the counts above, except the owner's learning switch (since 13 Dec 2026, rule 236:
+free totals, not learning). daily_savings.py is run first, hidden and at low priority,
 when its file is missing or older than SAVINGS_MAX_AGE_S.
 
 Daily use counts (4 Dec 2026, rule 117, friends' PCs only, sync_friend_stats): per local day since this PC's activation,
@@ -31,7 +32,7 @@ for the last FRIEND_DAYS days, posted to /v1/friend_stats with the Relay version
 (Code tab and Chat tab turns in learning.db), how many had Relay's pick on screen (pick_record.py), of those how many
 have a known model and how many followed it (msg_stats.followed), and the picks by model. Counts only: no text, hash,
 path, chat id, time finer than the day or name. Off when shared.friend_stats is false, and under the same conditions as
-the counts above. The owner reads them per invite on /v1/friend_stats (his key only).
+the counts above, except the owner's learning switch (rule 236). The owner reads them per invite on /v1/friend_stats (his key only).
 """
 from __future__ import annotations
 
@@ -418,6 +419,8 @@ class SharedLearning:
         self._proof_fn = proof_fn          # tests; normally activation.proof() for this PC's data folder
         self._savings_runner = savings_runner   # tests; normally run_daily_savings
         self.cfg = cfg.get("shared", cfg) if isinstance(cfg.get("shared", cfg), dict) else {}
+        # learning.closed (judge.learning_closed, rule 236): message_share sends nothing. The free counts below stay.
+        self.closed = isinstance(cfg.get("learning"), dict) and cfg["learning"].get("closed") is True
         self.data_dir = Path(data_dir)
         self.db_path = Path(db_path) if db_path else self.data_dir / "learning.db"
         self.clock = clock
@@ -577,9 +580,7 @@ class SharedLearning:
         try:
             if not self.enabled or self.cfg.get("savings") is False:
                 return {"status": "disabled"}
-            import learning_switch
-            if not learning_switch.is_on(self.data_dir):
-                return {"status": "learning_off"}
+            # free counts, not learning: the owner's learning switch no longer stops them (rule 236, 13 Dec 2026)
             proof = self._proof()
             if not proof:                                # activation not ok, or the owner's PC
                 return {"status": "no_proof"}
@@ -633,9 +634,7 @@ class SharedLearning:
         try:
             if not self.enabled or self.cfg.get("friend_stats") is False:
                 return {"status": "disabled"}
-            import learning_switch
-            if not learning_switch.is_on(self.data_dir):
-                return {"status": "learning_off"}
+            # free counts, not learning: the owner's learning switch no longer stops them (rule 236, 13 Dec 2026)
             proof = self._proof()
             if not proof:
                 return {"status": "no_proof"}

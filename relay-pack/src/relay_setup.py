@@ -14,7 +14,11 @@ files (settings.json, .claude.json, CLAUDE.md, config.json) are done here. Every
     python relay_setup.py statusline-add    --settings F --python PY --relay DIR [--wrap]
     python relay_setup.py statusline-remove --settings F --relay DIR
     python relay_setup.py statusline-check  --settings F --relay DIR
-    python relay_setup.py free-models-apply --relay DIR [--owner]
+    python relay_setup.py free-models-apply --relay DIR [--owner] [--providers groq,gemini]
+    python relay_setup.py parts-get    --relay DIR --platform windows|mac [--save]
+    python relay_setup.py parts-set    --relay DIR --platform P --parts all|none|code,extras,...
+    python relay_setup.py parts-menu   --platform P --current LIST
+    python relay_setup.py parts-answer --platform P --current LIST --answer TEXT
 
 Exit codes: 0 done (or nothing to do), 2 a file could not be read or understood (nothing was changed).
 """
@@ -496,7 +500,8 @@ def cmd_claude_md_remove(a) -> int:
 # ---- config.json
 
 # sections added after the first packs; an update keeps config.json, so an older one lacks them
-UPGRADE_SECTIONS = ("judge", "shared", "helpers", "switch")   # switch: real steps for the switch question (5.2, rule 219)
+# switch: real steps for the switch question (5.2, rule 219); picker: the one fixed picker of the final version (rule 236)
+UPGRADE_SECTIONS = ("judge", "shared", "helpers", "switch", "picker")
 # keys added later inside router_v5: added when missing, never changed (the values friends get from a new pack)
 ROUTER_V5_KEYS = {"send_private": False, "code_followups": "chat", "first_haiku_min": 0.92, "first_think": True,
                   "first_effort": {"haiku": "high"}}
@@ -534,8 +539,17 @@ def cmd_config_upgrade(a) -> int:
         if r5.get("code_followups") == "lr" and "send_private" not in r5:
             r5_new["code_followups"] = ROUTER_V5_KEYS["code_followups"]
         r5_new.update({k: v for k, v in ROUTER_V5_KEYS.items() if k not in r5 and k not in r5_new})
-    if not added and not savings and not r5_new:
+    # learning.closed (rule 236, final version): a pack that ships it true closes learning in an installed copy too.
+    # One way only: an update never opens learning that is closed, and a pack without it changes nothing.
+    lr = cfg.get("learning")
+    close = (isinstance(new.get("learning"), dict) and new["learning"].get("closed") is True
+             and (not isinstance(lr, dict) or lr.get("closed") is not True))
+    if not added and not savings and not r5_new and not close:
         return 0
+    if close:
+        if not isinstance(lr, dict):
+            lr = cfg["learning"] = {}
+        lr["closed"] = True
     if r5_new:
         r5.update(r5_new)
     for s in added:
@@ -543,7 +557,9 @@ def cmd_config_upgrade(a) -> int:
     if savings:
         cfg["shared"]["savings"] = new["shared"]["savings"]
     _save_config(a.config, cfg)
-    if "judge" in added:
+    if close:
+        print("learning is now closed: Relay no longer pays for reply checks or other learning on your key")
+    if "judge" in added and new["judge"].get("enabled") is not False and not close:
         week1, week2 = new["judge"].get("week_total_inr", [400, 250])
         print(f"reply checks are now on for two weeks, at most Rs {week1} in the first and Rs {week2} in the second, "
               'on your own key, then none. To turn them off, set "judge": {"enabled": false} in config.json')
@@ -606,7 +622,13 @@ def statusline_command(python_exe: str, relay_dir: str) -> str:
 
 
 def _is_ours(line, relay_dir: str) -> bool:
-    return isinstance(line, dict) and _command_mentions(line.get("command"), _hook_path(relay_dir, STATUSLINE_SCRIPT))
+    """Relay's line names its statusline.py by the long path, or by the 8.3 short form statusline_command writes when the
+    folder has a space in its name (14 Dec 2026: before this, Check Relay called it someone else's and an
+    uninstall left it in settings.json pointing at a deleted folder)."""
+    if not isinstance(line, dict):
+        return False
+    script = _hook_path(relay_dir, STATUSLINE_SCRIPT)
+    return any(_command_mentions(line.get("command"), p) for p in {script, _short_path(script)})
 
 
 def _next_path(relay_dir: str) -> str:
@@ -713,9 +735,31 @@ def _relay_cli(relay_dir: str, argv: list[str]) -> int:
             sys.path.remove(relay_dir)
 
 
-def free_models_apply(relay_dir: str, owner: bool, cli=None) -> list[str]:
-    """offload.reach "wide" (and offload.privacy "open" on the owner's copy only) in this copy's config.json, then
-    `relay offload on`. Raises SetupError when the config cannot be written (then it is not switched on)."""
+FREE_CHOICE = "free_models.json"   # data/ in the copy: the copy's own opt-in (relay/free_models.py), kept by updates
+FREE_PROVIDERS = ("groq", "gemini", "openrouter")
+
+
+def free_choice_write(relay_dir: str, on: bool, providers=None, by: str = "install") -> str:
+    """data/free_models.json in the copy (atomic): on / off, the provider names whose key was tested (names only, never a
+    key), the date and who wrote it. Returns the path."""
+    d = os.path.join(relay_dir, "data")
+    os.makedirs(d, exist_ok=True)
+    ist = dt.timezone(dt.timedelta(hours=5, minutes=30))
+    rec = {"on": bool(on), "providers": [p for p in (providers or []) if p in FREE_PROVIDERS],
+           "set": dt.datetime.now(ist).strftime("%Y-%m-%d"), "by": by}
+    path = os.path.join(d, FREE_CHOICE)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(rec, f)
+    os.replace(tmp, path)
+    return path
+
+
+def free_models_apply(relay_dir: str, owner: bool, cli=None, providers=None) -> list[str]:
+    """offload.reach "wide" (and offload.privacy "open" on the owner's copy only) in this copy's config.json, the
+    `relay offload on`, then the copy's own choice data/free_models.json "on" (13 Dec 2026: what turns free models on in
+    a friend copy, since the pack's config carries them off). Raises SetupError when the config cannot be written (then
+    it is not switched on)."""
     path = os.path.join(relay_dir, "config.json")
     cfg = _load_config(path)
     if not isinstance(cfg, dict):
@@ -733,12 +777,145 @@ def free_models_apply(relay_dir: str, owner: bool, cli=None) -> list[str]:
         raise SetupError(f"relay offload on did not run ({type(e).__name__})")
     if rc != 0:
         raise SetupError(f"relay offload on answered with code {rc}")
+    try:   # last, so a failed switch above leaves no "on" behind
+        free_choice_write(relay_dir, True, providers)
+    except OSError as e:
+        raise SetupError(f"data/{FREE_CHOICE} could not be written ({type(e).__name__})")
     return ["free models: switched on (reach " + FREE_REACH + (", privacy " + FREE_OWNER_PRIVACY if owner else "") + ")"]
 
 
 def cmd_free_models_apply(a) -> int:
-    for line in free_models_apply(a.relay, bool(a.owner)):
+    provs = [p for p in (a.providers or "").split(",") if p.strip()]
+    for line in free_models_apply(a.relay, bool(a.owner), providers=[p.strip() for p in provs]):
         print(line)
+    return 0
+
+
+# ---- parts a friend can choose (owner, 10 Dec 2026: "options to choose which one they want and then an option to
+# remove them also. Make it simple."). The core (server, Relay window, key, activation) is always installed.
+# Relay-Common.ps1 has the same list for Windows ($RelayParts); a test keeps the two the same.
+PARTS_FILE = "parts.json"   # in the install folder's data/
+PARTS = (
+    ("code", "Claude Code", "Relay's pick on each message in the Code tab and the terminal (hooks, tools, status line)",
+     ("windows", "mac")),
+    ("extras", "Helpers for Claude Code", "four helper agents, two skills and Relay's working rules in your CLAUDE.md",
+     ("windows", "mac")),
+    ("desk", "Desktop app chip", "the Relay chip in the Claude desktop app's Chat tab", ("windows",)),
+    ("browser", "Browser chip", "the Relay chip on claude.ai in Brave or Chrome (you add it to the browser by hand)",
+     ("windows", "mac")),
+)
+
+
+def part_ids(platform: str) -> list[str]:
+    if platform not in ("windows", "mac"):
+        raise SetupError(f"unknown system '{platform}' (windows or mac)")
+    return [p[0] for p in PARTS if platform in p[3]]
+
+
+def parse_parts(text: str, platform: str) -> dict:
+    """'all', 'none' or a list like 'code,extras' -> {id: bool} for every part on this system."""
+    ids = part_ids(platform)
+    words = [w for w in re.split(r"[\s,;]+", (text or "").strip().lower()) if w]
+    if words == ["all"]:
+        return {i: True for i in ids}
+    if words in ([], ["none"]):
+        return {i: False for i in ids}
+    every = [p[0] for p in PARTS]
+    for w in words:
+        if w not in every:
+            raise SetupError(f"'{w}' is not a part. The parts are: {', '.join(ids)} (or all, none)")
+        if w not in ids:
+            raise SetupError(f"'{w}' is not offered on {'a Mac' if platform == 'mac' else 'Windows'}")
+    return {i: i in words for i in ids}
+
+
+def parts_text(parts: dict) -> str:
+    on = [i for i, v in parts.items() if v]
+    return ",".join(on) if on else "none"
+
+
+def _parts_path(relay_dir: str) -> str:
+    return os.path.join(relay_dir, "data", PARTS_FILE)
+
+
+def read_parts(relay_dir: str, platform: str) -> dict | None:
+    """The saved choice, or None when there is none (an install made before parts existed). A part the file does
+    not name (one added in a later version) counts as chosen."""
+    try:
+        with open(_parts_path(relay_dir), "r", encoding="utf-8-sig") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    saved = data.get("parts") if isinstance(data, dict) else None
+    if not isinstance(saved, dict):
+        return None
+    return {i: bool(saved.get(i, True)) for i in part_ids(platform)}
+
+
+def write_parts(relay_dir: str, platform: str, parts: dict) -> None:
+    data = {"version": 1, "platform": platform, "parts": {i: bool(parts.get(i, False)) for i in part_ids(platform)}}
+    path = _parts_path(relay_dir)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(data, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, path)
+
+
+def get_parts(relay_dir: str, platform: str) -> dict:
+    """The saved choice. An install made before parts existed has no file: every part was installed then, so every
+    part stays (an update never takes one away)."""
+    return read_parts(relay_dir, platform) or {i: True for i in part_ids(platform)}
+
+
+def parts_menu(platform: str, parts: dict) -> list[str]:
+    lines = []
+    for n, (i, name, plain, systems) in enumerate([p for p in PARTS if platform in p[3]], 1):
+        lines.append(f"  {n}. [{'x' if parts.get(i) else ' '}] {name}: {plain}")
+    return lines
+
+
+def parts_answer(platform: str, parts: dict, answer: str) -> dict:
+    """Enter keeps the list; numbers switch those parts on or off; 'all', 'none' or names set it."""
+    ids = part_ids(platform)
+    words = [w for w in re.split(r"[\s,;]+", (answer or "").strip().lower()) if w]
+    if not words:
+        return dict(parts)
+    if all(w.isdigit() for w in words):
+        out = dict(parts)
+        for w in words:
+            n = int(w)
+            if not 1 <= n <= len(ids):
+                raise SetupError(f"There is no part {n}. Type a number from 1 to {len(ids)}.")
+            out[ids[n - 1]] = not out.get(ids[n - 1], False)
+        return out
+    return parse_parts(answer, platform)
+
+
+def cmd_parts_get(a) -> int:
+    parts = get_parts(a.relay, a.platform)
+    if a.save and read_parts(a.relay, a.platform) is None:
+        write_parts(a.relay, a.platform, parts)
+    print(parts_text(parts))
+    return 0
+
+
+def cmd_parts_set(a) -> int:
+    parts = parse_parts(a.parts, a.platform)
+    write_parts(a.relay, a.platform, parts)
+    print(parts_text(parts))
+    return 0
+
+
+def cmd_parts_menu(a) -> int:
+    for line in parts_menu(a.platform, parse_parts(a.current, a.platform)):
+        print(line)
+    return 0
+
+
+def cmd_parts_answer(a) -> int:
+    print(parts_text(parts_answer(a.platform, parse_parts(a.current, a.platform), a.answer)))
     return 0
 
 
@@ -794,11 +971,27 @@ def main(argv=None) -> int:
     p = sub.add_parser("free-models-apply")
     p.add_argument("--relay", required=True)
     p.add_argument("--owner", action="store_true")
+    p.add_argument("--providers", default="", help="comma list of the providers whose key was tested (names only)")
     p.set_defaults(fn=cmd_free_models_apply)
     for name, fn in (("statusline-remove", cmd_statusline_remove), ("statusline-check", cmd_statusline_check)):
         p = sub.add_parser(name)
         p.add_argument("--settings", required=True)
         p.add_argument("--relay", required=True)
+        p.set_defaults(fn=fn)
+    for name, fn in (("parts-get", cmd_parts_get), ("parts-set", cmd_parts_set), ("parts-menu", cmd_parts_menu),
+                     ("parts-answer", cmd_parts_answer)):
+        p = sub.add_parser(name)
+        p.add_argument("--platform", required=True, choices=("windows", "mac"))
+        if name in ("parts-get", "parts-set"):
+            p.add_argument("--relay", required=True)
+        if name == "parts-get":
+            p.add_argument("--save", action="store_true")
+        if name == "parts-set":
+            p.add_argument("--parts", required=True)
+        if name in ("parts-menu", "parts-answer"):
+            p.add_argument("--current", required=True)
+        if name == "parts-answer":
+            p.add_argument("--answer", default="")
         p.set_defaults(fn=fn)
     a = ap.parse_args(argv)
     try:

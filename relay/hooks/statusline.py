@@ -143,7 +143,9 @@ def main() -> int:
     if not lines:
         return 0
     try:
-        sys.stdout.write("\n".join(lines) + "\n")
+        # Always UTF-8 bytes: on Windows a piped stdout uses the ANSI code page, and the
+        # "·" came out as byte 0xb7, which Claude Code reads as a broken character (13 Dec 2026).
+        sys.stdout.buffer.write(("\n".join(lines) + "\n").encode("utf-8"))
         sys.stdout.flush()
     except Exception:
         pass

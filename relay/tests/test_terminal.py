@@ -167,7 +167,7 @@ class TestStatusLine(unittest.TestCase):
         self.save()
         r, secs = self.run_script(json.dumps(self.info).encode())
         self.assertEqual(r.returncode, 0)
-        self.assertEqual(r.stdout.decode().strip(), "Relay: Sonnet high for the last message · you: Opus high · /model, s")
+        self.assertEqual(r.stdout.decode("utf-8").strip(), "Relay: Sonnet high for the last message · you: Opus high · /model, s")
         t0 = time.perf_counter()
         for _ in range(200):
             statusline.relay_line(self.info, self.base)
@@ -176,7 +176,7 @@ class TestStatusLine(unittest.TestCase):
     def test_script_bad_input_still_exit_0(self):
         r, _ = self.run_script(b"not json")
         self.assertEqual(r.returncode, 0)
-        self.assertTrue(r.stdout.decode().startswith("Relay"))
+        self.assertTrue(r.stdout.decode("utf-8").startswith("Relay"))
 
     @unittest.skipIf(os.name == "nt", "uses sh")
     def test_wraps_his_own_status_line(self):

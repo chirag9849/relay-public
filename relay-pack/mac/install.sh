@@ -1,6 +1,6 @@
 #!/bin/bash
 # Relay installer for macOS (bash 3.2 compatible). No sudo, no admin, nothing is sent to anyone.
-#   bash install.sh [--source DIR] [--target DIR] [--no-key] [--key-from-env] [--skip-key-test] [--no-start] [--no-link] [--pin XXXX-XXXX] [--yes]
+#   bash install.sh [--source DIR] [--target DIR] [--no-key] [--key-from-env] [--skip-key-test] [--no-start] [--no-link] [--pin XXXX-XXXX] [--parts LIST] [--free yes|no] [--yes]
 # --source DIR       folder holding Relay's files (default: ../../relay in the repo, or ./Relay inside a built pack)
 # --target DIR       install folder (default "$HOME/Library/Application Support/Relay")
 # --no-key           do not ask for or store an API key
@@ -9,6 +9,8 @@
 # --no-start         do not load the background server (the LaunchAgent file is still written)
 # --no-link          do not link the relay command into /usr/local/bin (if writable) or ~/.local/bin
 # --pin XXXX-XXXX    the invite PIN (8 characters; one given before 4 Dec 2026 has 6 digits) (only a copy from an invite asks for one; the public edition never does)
+# --parts LIST       the parts you want: all, none, or names like code,extras,browser (default: asked, or kept on an update)
+# --free yes|no     the free AI models choice (a first install asks; yes takes any GROQ_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY from the environment when no one can be asked)
 # --yes              no questions (assume yes)
 # --any-os           allow a test run on a system that is not macOS (most macOS steps are then skipped)
 # Safe to run again: an update keeps your data/ folder and config.json.
@@ -17,7 +19,7 @@ set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SOURCE=""
 TARGET="$HOME/Library/Application Support/Relay"
-PIN=""; NO_KEY=0; KEY_ENV=0; SKIP_TEST=0; NO_START=0; NO_LINK=0; ANY_OS=0; YES=0
+PIN=""; PARTS=""; FREE=""; NO_KEY=0; KEY_ENV=0; SKIP_TEST=0; NO_START=0; NO_LINK=0; ANY_OS=0; YES=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -29,9 +31,11 @@ while [ $# -gt 0 ]; do
     --no-start) NO_START=1; shift ;;
     --no-link) NO_LINK=1; shift ;;
     --pin) [ -n "${2:-}" ] || { echo "$1 needs a value" >&2; exit 2; }; PIN="$2"; shift 2 ;;
+    --parts) [ -n "${2:-}" ] || { echo "$1 needs a value" >&2; exit 2; }; PARTS="$2"; shift 2 ;;
+    --free) case "${2:-}" in yes|no) FREE="$2" ;; *) echo "--free needs yes or no" >&2; exit 2 ;; esac; shift 2 ;;
     --any-os) ANY_OS=1; shift ;;
     --yes|-y) YES=1; shift ;;
-    -h|--help) sed -n 2,14p "$0"; exit 0 ;;
+    -h|--help) sed -n 2,15p "$0"; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -166,10 +170,41 @@ and run the installer again:
   fi
 fi
 
+# ---- 2c. The parts you want (owner, 10 Dec 2026). Relay itself (the server, the Relay app and your key) is always
+# installed. A first install asks; an update keeps the saved choice (data/parts.json). An install made before parts
+# existed had every part, so every part stays. --parts sets them in any run. The desktop app chip is Windows-only.
+FRESH=0; [ -f "$TARGET/config.json" ] || FRESH=1
+parts_say() { "$PY" -I "$SETUP" "$@" --platform mac; }
+PARTS_BEFORE=""
+if [ "$FRESH" = 0 ]; then PARTS_BEFORE="$(parts_say parts-get --relay "$TARGET")" || die "Could not read the parts you chose before." "$PARTS_BEFORE"; fi
+if [ -n "$PARTS" ]; then
+  PARTS_NOW="$(parts_say parts-answer --current none --answer "$PARTS")" || die "--parts: ${PARTS_NOW#PROBLEM: }"
+elif [ -n "$PARTS_BEFORE" ]; then
+  PARTS_NOW="$PARTS_BEFORE"
+else
+  PARTS_NOW="$(parts_say parts-answer --current all --answer "")" || die "Could not list Relay's parts." "$PARTS_NOW"
+fi
+if [ -z "$PARTS" ] && [ "$YES" = 0 ] && [ -t 0 ]; then
+  step "2c. Which parts of Relay you want"
+  say "Relay itself (the server, the Relay app and your key) is always installed. You choose the rest."
+  say "You can add or remove a part later: run this installer again."
+  n=0
+  while [ $n -lt 8 ]; do
+    parts_say parts-menu --current "$PARTS_NOW"
+    printf '  Press Return to keep these, or type numbers to switch parts on or off (for example: 2 3): '
+    read -r a || break
+    [ -n "$a" ] || break
+    if got="$(parts_say parts-answer --current "$PARTS_NOW" --answer "$a")"; then PARTS_NOW="$got"; say "Now:"
+    else say "${got#PROBLEM: }"; fi
+    n=$((n+1))
+  done
+fi
+has_part() { case ",$PARTS_NOW," in *",$1,"*) return 0 ;; *) return 1 ;; esac; }
+say "Parts: $PARTS_NOW"
+
 # ---- 3. Install folder
 step "3. Copying Relay to $TARGET"
 ask_yes "Install Relay into '$TARGET'?" || die "Cancelled. Nothing was changed."
-FRESH=0; [ -f "$TARGET/config.json" ] || FRESH=1
 mkdir -p "$TARGET/data/logs" "$TARGET/bin" || die "Cannot create $TARGET."
 OUT="$("$PY" -I "$COPIER" "$SOURCE" "$TARGET")" || die "Copying Relay's files failed." "$OUT"
 say "$OUT"
@@ -182,6 +217,12 @@ printf '%s\n' "$PY" > "$TARGET/python.path"
 # files copied from a downloaded folder must not carry the browser's quarantine mark
 command -v xattr >/dev/null 2>&1 && xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null
 did "Relay's files copied to $TARGET ($OUT; your data/ and config.json are kept)"
+# A part that was installed and is no longer chosen goes now (uninstall.sh --part), then the choice is saved.
+for p in code extras browser; do
+  case ",$PARTS_BEFORE," in *",$p,"*) has_part "$p" || bash "$TARGET/uninstall.sh" --part "$p" --target "$TARGET" --yes ;; esac
+done
+parts_say parts-set --relay "$TARGET" --parts "$PARTS_NOW" >/dev/null || die "Could not save the parts you chose."
+did "parts: $PARTS_NOW (saved; an update keeps them)"
 
 # config: a new install gets the testing period; an update only gains new settings
 if [ "$FRESH" = 1 ]; then
@@ -234,6 +275,19 @@ echo
 read -r -p "Press Return to close this window. " _
 exit \$status
 WRAP
+# "Free model key" in the Relay app (13 Dec 2026): one file per provider, since 'open' passes no arguments. The key is
+# typed in Terminal and goes to the Keychain through standard input (free_keys.py).
+for fp in groq gemini openrouter; do
+  cat > "$TARGET/bin/Free Key $fp.command" <<WRAP
+#!/bin/bash
+"$TARGET/bin/relay" key --provider $fp
+status=\$?
+echo
+read -r -p "Press Return to close this window. " _
+exit \$status
+WRAP
+  chmod +x "$TARGET/bin/Free Key $fp.command"
+done
 chmod +x "$TARGET/bin/relay-python" "$TARGET/bin/relay" "$TARGET/bin/Update Relay.command" "$TARGET/bin/Change Key.command"
 did "the 'relay' command: $TARGET/bin/relay"
 
@@ -303,6 +357,31 @@ PYEOF
   KEY=""
 fi
 
+# ---- 5b. Free AI models: "Free models (optional)" (a first install only; owner, 13 Dec 2026: the same choice as on
+# Windows; "You can ask people to set it up or skip it"). A yes with a working key writes data/free_models.json, the
+# copy's own choice, which updates keep.
+# free_keys.py asks, tests each key with one tiny free call and saves it in the login Keychain through standard input
+# (never on a command line or in a file). Nothing changes unless the answer is yes AND a key works. An update never asks;
+# --free yes / no is the only way to run it on one. It never stops the install.
+if [ "$FRESH" = 1 ] || [ -n "$FREE" ]; then
+  if [ -f "$TARGET/free_keys.py" ]; then
+    step "5b. Free models (optional)"
+    FREE_ARGS=""; [ ! -f "$SOURCE/activation_policy.json" ] && [ ! -f "$SOURCE/edition.json" ] && FREE_ARGS="--owner"
+    if [ "$FRESH" = 1 ] && [ -z "$FREE" ] && { [ "$YES" = 1 ] || [ "$NO_KEY" = 1 ]; } ; then FREE="no"; fi
+    [ -t 0 ] || FREE_ARGS="$FREE_ARGS --no-ask"
+    (
+      if [ -s "$TARGET/macos_ca.pem" ]; then export SSL_CERT_FILE="$TARGET/macos_ca.pem"; fi
+      # shellcheck disable=SC2086
+      "$PY" -I "$TARGET/free_keys.py" install --relay "$TARGET" --free "$FREE" $FREE_ARGS
+    )
+    if [ "$FREE" = "no" ]; then skip "free models (left off; relay key --provider groq, then relay free on)"
+    elif [ -f "$TARGET/data/free_models.json" ] && grep -q '"on": true' "$TARGET/data/free_models.json" 2>/dev/null; then did "free models are switched on (see the lines above; relay free off turns them off)"
+    else skip "free models stay off (skipped or no working key; relay key --provider groq, then relay free on)"; fi
+  else
+    skip "free AI models (free_keys.py is not in this pack)"
+  fi
+fi
+
 # ---- 6. Claude Code settings
 step "6. Claude Code hooks, tools and rules"
 CLAUDE_DIR="$HOME/.claude"
@@ -334,6 +413,7 @@ if not os.path.exists(rec):
         out["subagent_set"] = out["subagent_set"] and env.get("CLAUDE_CODE_SUBAGENT_MODEL") != "sonnet"
     json.dump(out, open(rec, "w", encoding="utf-8"), indent=2)
 PYEOF
+if has_part code; then
 # Both files are read first, so a broken ~/.claude.json stops the install before settings.json is changed.
 "$PY" -I - "$SETUP" "$CLAUDE_DIR/settings.json" "$HOME/.claude.json" <<'PYEOF' || die "Claude Code's settings could not be read; nothing in them was changed."
 import os, sys
@@ -353,12 +433,18 @@ did "Claude Code hooks and the Code tab add-on added to ~/.claude/settings.json"
 # Terminal (4 Dec 2026): Relay's status line for the `claude` command, only where there is none (yours is kept).
 [ "${RELAY_NO_STATUSLINE:-}" = 1 ] || "$PY" -I "$SETUP" statusline-add --settings "$CLAUDE_DIR/settings.json" --python "$PY" --relay "$TARGET" || true
 did "Relay tools (MCP server 'relay') added to ~/.claude.json"
+else
+  skip "Claude Code hooks, tools and status line (the Claude Code part is not chosen)"
+fi
 # each helper agent or skill Relay puts in ~/.claude is noted with a fingerprint; uninstall.sh removes it only if unchanged
 fingerprint() { (cd "$1" 2>/dev/null && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum 2>/dev/null) | shasum | cut -c1-40; }
 note_extra() {
   if [ -d "$1" ]; then f="$(fingerprint "$1")"; else f="$(shasum "$1" | cut -c1-40)"; fi
   printf '%s\t%s\n' "$f" "$1" >> "$TARGET/mac_extras.txt"
 }
+if ! has_part extras; then
+  skip "helper agents, skills and CLAUDE.md rules (the helpers part is not chosen)"
+else
 if [ -f "$EXTRAS/claude-md-section.md" ]; then
   "$PY" -I "$SETUP" claude-md-add --file "$CLAUDE_DIR/CLAUDE.md" --section "$EXTRAS/claude-md-section.md" && did "Relay's working rules added to ~/.claude/CLAUDE.md"
 else
@@ -381,6 +467,7 @@ if [ -d "$EXTRAS/skills" ]; then
   done
   did "skills in place"
 else skip "skills (optional extra, only in a built pack)"; fi
+fi
 
 # ---- 7. Background server (LaunchAgent)
 step "7. Starting Relay's server at sign-in"
@@ -481,6 +568,36 @@ printf '%s' "$DONE_LIST"
 [ -n "$SKIP_LIST" ] && printf '%s' "$SKIP_LIST"
 printf '\nRelay is installed in: %s\n' "$TARGET"
 say "Check it any time:  \"$TARGET/check.sh\""
-say "Remove it:          \"$TARGET/uninstall.sh\""
+say "Remove it:          \"$TARGET/uninstall.sh\"   (one part only: add --part code, extras or browser)"
+if has_part browser; then
+  # A first install with a person at the keyboard offers every Chromium browser profile found, one after another, each
+  # skippable (13 Dec 2026). A browser cannot take an unpacked extension silently: the step copies the folder's path and
+  # opens that profile's extensions page. Anything else (an update, no terminal, none found) prints the steps once.
+  OFFERED=0
+  if [ "$FRESH" = 1 ] && [ "$YES" = 0 ] && [ -t 0 ] && [ "$IS_MAC" = 1 ] && [ -f "$TARGET/browsers.py" ]; then
+    MENU="$("$PY" -I "$TARGET/browsers.py" list --menu --relay "$TARGET" 2>/dev/null)"
+    if [ -n "$MENU" ]; then
+      OFFERED=1
+      step "Add the Relay chip to your browsers"
+      say "Relay found these browser profiles. Add the extension to each one you use, and skip any."
+      TAB="$(printf '\t')"
+      printf '%s\n' "$MENU" > "${TMPDIR:-/tmp}/relay-menu.$$"
+      while IFS="$TAB" read -r _id _folder _label _state <&3; do
+        [ -n "$_id" ] || continue
+        [ "$_state" = seen ] && { say "$_label: Relay already saw the extension. Skipped."; continue; }
+        printf '  Add Relay to %s? [Y/n, s = skip the rest] ' "$_label"; read -r a
+        case "$a" in s|S) break ;; n|N|no|NO) continue ;; esac
+        "$PY" -I "$TARGET/browsers.py" add "$_id" "$_folder" --text --relay "$TARGET"
+        printf '  Press Return when the card "Relay model picker" is there. '; read -r _
+      done 3< "${TMPDIR:-/tmp}/relay-menu.$$"
+      rm -f "${TMPDIR:-/tmp}/relay-menu.$$"
+      say "More profiles any time: the Relay app, item Browsers."
+    fi
+  fi
+  if [ "$OFFERED" = 0 ]; then
+    say "The browser chip is added in the browser itself: open chrome://extensions (or brave://extensions),"
+    say "turn on Developer mode, click Load unpacked and choose: $TARGET/ext"
+  fi
+fi
 say "Restart Claude Code so it picks up the new hooks."
 exit 0

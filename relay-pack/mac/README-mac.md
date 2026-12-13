@@ -25,13 +25,19 @@ The surest way, on every macOS version (nothing to allow, no right-click tricks)
 3. If macOS asks "Terminal would like to access files in your Downloads folder", click **Allow**.
 4. Paste your API key when asked (typing is hidden). Press Return to skip and add it later.
    A copy from an invite then asks for your PIN.
+   Then choose the parts you want (all are ticked; press Return to keep them, or type a number to untick one):
+   - Claude Code: Relay's pick on each message in the Code tab and the terminal (hooks, tools, status line).
+   - Helpers for Claude Code: four helper agents, two skills and Relay's working rules in your CLAUDE.md.
+   - Browser chip: the Relay chip on claude.ai in Brave or Chrome (you add it to the browser by hand).
+   Relay itself (the server, the Relay app and your key) is always installed.
 5. Restart Claude Code. Open **Relay** from `~/Applications` (status, Pause or Start, Open chat, Check Relay).
 
 Double-clicking **Install Relay.command** also works, but macOS blocks it the first time, because it came from the
 internet and is not signed by Apple. See "If macOS blocks it" below.
 
 The installer is safe to run again: an update keeps your `data` folder and `config.json`.
-Options: `--target DIR`, `--no-key`, `--key-from-env`, `--no-start`, `--pin XXXX-XXXX`, `--yes`.
+Options: `--target DIR`, `--no-key`, `--key-from-env`, `--no-start`, `--pin XXXX-XXXX`, `--parts LIST`, `--yes`.
+An update keeps the parts you chose. `--parts code,extras,browser` (or `all`, `none`) sets them in any run.
 If Python 3.12 or newer is missing, the installer stops before it changes anything and says how to get it.
 
 Relay lives in `~/Library/Application Support/Relay`. The `relay` command is in `bin/` there; it is also linked into
@@ -69,7 +75,7 @@ opens without any of this. Nothing in Relay is signed or notarized.
   `127.0.0.1:8765` only. If you turn it off in System Settings > General > Login Items & Extensions, Check Relay
   shows the LaunchAgent as FAIL.
 - **Network**: Relay calls the Anthropic API (and the free providers you add keys for). Nothing goes to Relay's authors.
-  Free model offload is off until you add a provider key and run `relay offload on`. Use free-tier keys only: Relay
+  Free models are off until you add a Groq or Gemini key (`relay key --provider groq`) and run `relay free on` (or say yes at install). Use free-tier keys only: Relay
   calls only free models, but a key on a paid (billed) plan could still be charged by that provider.
 
 ## Check, pause, remove
@@ -79,6 +85,10 @@ opens without any of this. Nothing in Relay is signed or notarized.
 - Remove everything: `bash "$HOME/Library/Application Support/Relay/uninstall.sh"`. It stops and removes the LaunchAgent,
   takes Relay's hooks out of Claude Code's files (only what Relay added), deletes the app, the Keychain item and the
   folder. `--keep-data` keeps your `data` folder and `config.json`; `--keep-key` keeps the Keychain item.
+  It does not remove the browser chip: remove that in the browser (`chrome://extensions`, Remove on "Relay model picker").
+- Remove one part and keep Relay: `bash "$HOME/Library/Application Support/Relay/uninstall.sh" --part code` (or
+  `extras`, `browser`). It takes out only what Relay added for that part. Add a part back by running `install.sh`
+  again: it shows your parts with the current ones ticked.
 
 ## Updates
 

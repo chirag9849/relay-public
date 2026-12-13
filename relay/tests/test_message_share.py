@@ -378,6 +378,19 @@ class Sending(Base):
         self.assertEqual(r["status"], "disabled")
         self.assertEqual(self.svc.posts, [])
 
+    def test_learning_closed_sends_nothing_and_clears_the_queue(self):      # rule 236, the final version
+        self.code()
+        self.queue([self.item()])
+        sl = self.sl()
+        sl.closed = True
+        r = M.sync(sl, refresh_fn=lambda d: None, sensitive_fn=lambda t: False)
+        self.assertEqual(r["status"], "closed")
+        self.assertEqual(self.svc.posts, [])
+        self.assertFalse((self.dir / "share_queue.jsonl").exists())
+        full = SL.SharedLearning({"shared": {"enabled": True, "endpoint": "https://x.invalid"},
+                                  "learning": {"closed": True}}, data_dir=self.dir)
+        self.assertTrue(full.closed)
+
     def route(self, task, **kw):
         row = {"ts": NOW, "task": task, "surface": "code", "first": False, **kw}
         with open(self.dir / "v5_routes.jsonl", "a", encoding="utf-8") as f:

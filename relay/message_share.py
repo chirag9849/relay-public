@@ -414,6 +414,9 @@ def sync(sl, refresh_fn=None, ask_fn=None, sensitive_fn=None) -> dict:
         if not sl.enabled or sl.cfg.get("messages") is False:
             _clear_queue(data)
             return {"status": "disabled"}
+        if getattr(sl, "closed", False):               # learning.closed (rule 236): no learning, so no messages either
+            _clear_queue(data)
+            return {"status": "closed"}
         proof = sl._proof()
         if not proof:                                   # the owner's PC, or access not ok: never asks, never sends
             _clear_queue(data)

@@ -14,7 +14,8 @@ itself (rule 131). This module adds the two free sources of real evidence and no
    is already Opus at high or above.
 3. Hardest messages (owner's choice, 4 Dec 2026; only with router_v5.fable_top true as well). Relay's own pick is
    already Opus at high or above and the message is one of the hardest: the router's own effort is xhigh or max, its
-   class is "risk", its category is in HARDEST_CATEGORIES, or level.explicit (words only, no call) says level 3 or
+   class is "risk", its category is in HARDEST_CATEGORIES (writing only over 25 words or with something attached, 13
+   Dec 2026), or level.explicit (words only, no call) says level 3 or
    risky. Fable at the router's own effort (max only when that was max). Checked after sources 1 and 2.
 
 Never over a Haiku or Sonnet pick, never for a light or simple message, never from the estimate. The chip never
@@ -61,6 +62,10 @@ HARDEST_CATEGORIES = {                     # learning.categorize kinds where the
     "analysis_reasoning": "a judgement or analysis question",     # his words: "advice, design, judgement"
     "planning_personal": "advice on a decision or plan",
 }
+# A short message (25 words or fewer, nothing attached) of these kinds is ordinary, not one of the hardest: every
+# "write an email to ..." draft is writing_long (13 Dec 2026, message 250). Legal, finance and the rest still count:
+# "Draft the indemnity clauses ..., we sign tomorrow" is short and hard.
+SHORT_NOT_HARDEST = ("writing_long",)
 SURFACE_OF_ROUTE = {"extension": "web", "desktop": "desktop", "code": "code"}   # /route surface -> ledger surface
 NAMES = {"low": "Low", "medium": "Medium", "high": "High", "xhigh": "Extra", "max": "Max"}
 _LOCK = threading.Lock()
@@ -408,15 +413,25 @@ def decide(req: dict, rec_model, rec_effort, category, cfg: dict, data_dir, v5_c
                     return {"source": "your_fable", "effort": effort_of(rec_effort), "uses": n}
         # 3. one of the hardest messages, when Relay's own pick is already Opus at high or above (router_v5.fable_top)
         if top_enabled(cfg) and _strong(rec_effort):
-            return _hardest(text, effort_of(rec_effort), category, v5_class)
+            return _hardest(text, effort_of(rec_effort), category, v5_class, short=_short(req, text))
         return None
     except Exception:
         return None
 
 
-def _hardest(text: str, effort: str, category, v5_class) -> dict | None:
+def _short(req: dict, text: str) -> bool:
+    """A short message with nothing attached (the router's short-opener length, 25 words): a kind in
+    SHORT_NOT_HARDEST alone does not make it one of the hardest (13 Dec 2026, message 250: "help write an email to my
+    professor" got Fable because every write-an-email draft is writing_long)."""
+    import router_v5_wire
+    return (len(text.split()) <= router_v5_wire.SHORT_OPENER_WORDS and not req.get("attachments")
+            and not req.get("pasted_chars") and not req.get("files"))
+
+
+def _hardest(text: str, effort: str, category, v5_class, short: bool = False) -> dict | None:
     """Source 3 from what is already known (no API call, no network): the router's own effort, its class, the
-    category and the free words check. None for a short reply or a model named in the message."""
+    category and the free words check. None for a short reply or a model named in the message. short: a
+    SHORT_NOT_HARDEST category does not count (risk, Extra / Max effort and the free words still do)."""
     hooks = str(Path(__file__).resolve().parent / "hooks")
     if hooks not in sys.path:
         sys.path.insert(0, hooks)
@@ -439,7 +454,7 @@ def _hardest(text: str, effort: str, category, v5_class) -> dict | None:
         matched.append(f"Relay itself picked {NAMES[effort]} effort")
     if v5_class in HARDEST_CLASSES:
         matched.append("a risky message")
-    if category in HARDEST_CATEGORIES:
+    if category in HARDEST_CATEGORIES and not (short and category in SHORT_NOT_HARDEST):
         matched.append(HARDEST_CATEGORIES[category])
     if isinstance(words, dict) and (words.get("level") == 3 or words.get("risky") is True):
         matched.append("your words ask for the best answer")

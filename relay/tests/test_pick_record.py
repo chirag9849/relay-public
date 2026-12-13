@@ -269,6 +269,8 @@ class Recovery(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory(prefix="relay-recover-")
         self.addCleanup(self.tmp.cleanup)
         self.d = Path(self.tmp.name)
+        if not (RELAY / "eval" / "recover_picks.py").exists():
+            self.skipTest("eval/recover_picks.py is private (not in the public copy)")
         self.learn = learning.Learning(self.d / "learning.db")
         sys.path.insert(0, str(RELAY / "eval"))
         self.addCleanup(sys.path.remove, str(RELAY / "eval"))
@@ -311,6 +313,8 @@ class Recovery(unittest.TestCase):
 
 class PackShipsIt(unittest.TestCase):
     def test_pick_record_is_on_the_pack_allow_list(self):
+        if not (RELAY.parent / "relay-pack" / "build_pack.py").exists():
+            self.skipTest("build_pack.py is private (not in the public copy)")
         sys.path.insert(0, str(RELAY.parent / "relay-pack"))
         self.addCleanup(sys.path.remove, str(RELAY.parent / "relay-pack"))
         import build_pack

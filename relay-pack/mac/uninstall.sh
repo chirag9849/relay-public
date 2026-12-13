@@ -1,11 +1,12 @@
 #!/bin/bash
 # Removes Relay from this Mac. Safe to run again. No sudo.
-#   bash uninstall.sh [--target DIR] [--keep-data] [--keep-key] [--yes]
+#   bash uninstall.sh [--target DIR] [--keep-data] [--keep-key] [--part NAME] [--yes]
 # --keep-data  keep the data/ folder and config.json inside the install folder
 # --keep-key   keep the API key in the Keychain
+# --part NAME  remove one part only and keep Relay: code, extras or browser (add it back: install.sh --parts ...)
 set -u
 SELF="$0"
-TARGET=""; KEEP_DATA=0; KEEP_KEY=0; YES=0; COPY=0
+TARGET=""; KEEP_DATA=0; KEEP_KEY=0; YES=0; COPY=0; PART=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --target) [ -n "${2:-}" ] || { echo "$1 needs a value" >&2; exit 2; }; TARGET="$2"; shift 2 ;;
@@ -13,7 +14,8 @@ while [ $# -gt 0 ]; do
     --keep-key) KEEP_KEY=1; shift ;;
     --yes|-y) YES=1; shift ;;
     --from-copy) COPY=1; shift ;;
-    -h|--help) sed -n 2,6p "$0"; exit 0 ;;
+    --part) [ -n "${2:-}" ] || { echo "$1 needs a value" >&2; exit 2; }; PART="$2"; shift 2 ;;
+    -h|--help) sed -n 2,7p "$0"; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -32,8 +34,13 @@ fi
 case "$TARGET" in ""|"/"|"$HOME"|"$HOME/") echo "Refusing to remove '$TARGET'." >&2; exit 1 ;; esac
 case "$HOME/" in "$TARGET"/*) echo "Refusing to remove '$TARGET': it holds your home folder." >&2; exit 1 ;; esac
 
-# running from inside the folder that is about to go: carry on from a temporary copy
-if [ "$COPY" = 0 ]; then
+case "$PART" in ""|code|extras|browser) ;;
+  desk) echo "The desktop app chip is Windows-only; there is nothing to remove on a Mac." >&2; exit 2 ;;
+  *) echo "'$PART' is not a part. The parts are: code, extras, browser." >&2; exit 2 ;;
+esac
+
+# running from inside the folder that is about to go: carry on from a temporary copy (one part only: the folder stays)
+if [ "$COPY" = 0 ] && [ -z "$PART" ]; then
   case "$HERE/" in "$TARGET"/*)
     TMP="$(mktemp "${TMPDIR:-/tmp}/relay-uninstall.XXXXXX")" && cp "$SELF" "$TMP" && chmod +x "$TMP"
     set -- --from-copy --target "$TARGET"
@@ -46,8 +53,12 @@ fi
 [ "$COPY" = 1 ] && trap 'rm -f "$SELF"' EXIT
 
 say() { printf '%s\n' "$*"; }
+PART_NAME=""
+case "$PART" in code) PART_NAME="Relay in Claude Code (hooks, tools, status line)" ;;
+  extras) PART_NAME="the helpers for Claude Code (agents, skills, CLAUDE.md rules)" ;; browser) PART_NAME="the browser chip" ;; esac
 if [ "$YES" = 0 ] && [ -t 0 ]; then
-  printf "Remove Relay from '%s'? [y/N] " "$TARGET"; read -r a
+  if [ -n "$PART" ]; then printf "Remove %s? Relay itself stays. [y/N] " "$PART_NAME"; else printf "Remove Relay from '%s'? [y/N] " "$TARGET"; fi
+  read -r a
   case "$a" in y|Y|yes) ;; *) say "Cancelled."; exit 0 ;; esac
 fi
 
@@ -55,6 +66,48 @@ PY=""
 [ -f "$TARGET/python.path" ] && PY="$(head -n 1 "$TARGET/python.path")"
 [ -n "$PY" ] && [ -x "$PY" ] || PY="$(command -v python3.13 || command -v python3.12 || command -v python3 || true)"
 [ "$PY" = "/usr/bin/python3" ] && PY=""   # Apple's stub
+SETUP="$TARGET/relay_setup.py"
+fingerprint() { (cd "$1" 2>/dev/null && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum 2>/dev/null) | shasum | cut -c1-40; }
+remove_code() {
+  "$PY" -I "$SETUP" statusline-remove --settings "$HOME/.claude/settings.json" --relay "$TARGET" || true
+  "$PY" -I "$SETUP" settings-remove --settings "$HOME/.claude/settings.json" --relay "$TARGET" || ok=0
+  "$PY" -I "$SETUP" mcp-remove --file "$HOME/.claude.json" --relay "$TARGET" || ok=0
+}
+remove_extras() { # the CLAUDE.md block, then the agents and skills Relay put in ~/.claude (mac_extras.txt) if unchanged
+  "$PY" -I "$SETUP" claude-md-remove --file "$HOME/.claude/CLAUDE.md" || ok=0
+  [ -f "$TARGET/mac_extras.txt" ] || return 0
+  : > "$TARGET/mac_extras.txt.left"
+  while IFS="$(printf '\t')" read -r f p; do
+    [ -n "$p" ] && [ -e "$p" ] || continue
+    case "$p" in "$HOME/.claude/agents/"*|"$HOME/.claude/skills/"*) ;; *) continue ;; esac
+    if [ -d "$p" ]; then now="$(fingerprint "$p")"; else now="$(shasum "$p" | cut -c1-40)"; fi
+    if [ "$now" = "$f" ]; then rm -rf "$p"; say "removed ${p#$HOME/}"; else say "kept ${p#$HOME/} (you changed it)"; printf '%s\t%s\n' "$f" "$p" >> "$TARGET/mac_extras.txt.left"; fi
+  done < "$TARGET/mac_extras.txt"
+  mv "$TARGET/mac_extras.txt.left" "$TARGET/mac_extras.txt"
+}
+browser_steps() {
+  say "A browser extension can only be removed in the browser:"
+  say "  1. Open chrome://extensions (or brave://extensions)."
+  say "  2. On the \"Relay model picker\" card, click Remove."
+}
+
+# ---- one part only (owner, 10 Dec 2026): that part goes, Relay and the other parts stay, the choice is saved
+if [ -n "$PART" ]; then
+  [ -f "$TARGET/relay.py" ] || { say "'$TARGET' does not hold Relay; nothing was changed."; exit 1; }
+  if [ "$PART" != browser ] && { [ -z "$PY" ] || [ ! -f "$SETUP" ]; }; then
+    say "Python or relay_setup.py was not found, so this part cannot be removed now. Nothing was changed."; exit 1
+  fi
+  ok=1
+  say "Removing $PART_NAME:"
+  case "$PART" in code) remove_code ;; extras) remove_extras ;; browser) browser_steps ;; esac
+  if [ -n "$PY" ] && [ -f "$SETUP" ]; then
+    left="$("$PY" -I "$SETUP" parts-get --relay "$TARGET" --platform mac)" && left="$(printf ',%s,' "$left" | sed -e "s/,$PART,/,/" -e 's/^,//' -e 's/,$//')"
+    [ -n "$left" ] || left=none
+    "$PY" -I "$SETUP" parts-set --relay "$TARGET" --platform mac --parts "$left" >/dev/null || ok=0
+  fi
+  if [ "$ok" = 1 ]; then say "Done: $PART_NAME is removed. Add it back: bash \"$TARGET/install.sh\" --parts ..."; exit 0; fi
+  say "Not finished: see the lines above."; exit 1
+fi
 
 LABEL="com.relay.server"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
@@ -64,18 +117,15 @@ if command -v launchctl >/dev/null 2>&1; then
 fi
 if [ -f "$PLIST" ]; then rm -f "$PLIST"; say "removed the LaunchAgent"; else say "no LaunchAgent"; fi
 
-SETUP="$TARGET/relay_setup.py"
+ok=1
 if [ -n "$PY" ] && [ -f "$SETUP" ]; then
-  "$PY" -I "$SETUP" statusline-remove --settings "$HOME/.claude/settings.json" --relay "$TARGET" || true
-  "$PY" -I "$SETUP" settings-remove --settings "$HOME/.claude/settings.json" --relay "$TARGET"
-  "$PY" -I "$SETUP" mcp-remove --file "$HOME/.claude.json" --relay "$TARGET"
+  remove_code
   "$PY" -I "$SETUP" claude-md-remove --file "$HOME/.claude/CLAUDE.md"
 else
   say "Could not edit Claude Code's files (no Python or no relay_setup.py): remove Relay's hooks from ~/.claude/settings.json and the 'relay' entry from ~/.claude.json by hand."
 fi
 
 # helper agents and skills Relay put in ~/.claude (mac_extras.txt): removed only if you did not change them
-fingerprint() { (cd "$1" 2>/dev/null && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 shasum 2>/dev/null) | shasum | cut -c1-40; }
 if [ -f "$TARGET/mac_extras.txt" ]; then
   while IFS="$(printf '\t')" read -r f p; do
     [ -n "$p" ] && [ -e "$p" ] || continue
@@ -147,6 +197,9 @@ for d in /usr/local/bin "$HOME/.local/bin"; do
 done
 if [ "$KEEP_KEY" = 0 ] && command -v security >/dev/null 2>&1; then
   security delete-generic-password -s Relay -a RELAY_ANTHROPIC_API_KEY >/dev/null 2>&1 && say "removed the Keychain item" || say "no Keychain item"
+  for v in GROQ_API_KEY GEMINI_API_KEY OPENROUTER_API_KEY; do   # the free-model keys (13 Dec 2026)
+    security delete-generic-password -s Relay -a "$v" >/dev/null 2>&1 && say "removed the Keychain item $v"
+  done
 fi
 
 if [ -d "$TARGET" ]; then
@@ -162,4 +215,6 @@ else
   say "no install folder"
 fi
 say "Relay is removed. A settings.json.bak-relay that matched your settings was removed; any other .bak-relay backup next to Claude Code's files was left in place."
+say "To do by hand: if you added the browser chip, remove it in the browser (chrome://extensions or brave://extensions,"
+say "then Remove on the \"Relay model picker\" card)."
 exit 0

@@ -37,6 +37,7 @@ param(
     [int]$CodePollMs = 3000,             # Code tab: how often GET /rating_due is read
     [string]$ClipFile = '',              # tests only: "Copy" writes here instead of the real clipboard
     [string]$PlaceFile = '',             # where he dragged the chip (default: deskhelper_place.json next to -RatedFile)
+    [string]$QuietFile = '',             # chats where he chose "Don't show this again" (default: deskhelper_quiet.json next to -RatedFile)
     [double]$TestScale = 0,              # tests only: lay the chip out as at this Windows scaling (1.25 = 125%); 0: the screen's own
     [string]$OpenFile = '',              # tests only: Relay Memory writes the address it would open here; nothing is started
     [string]$MemoryProtocol = ''         # tests only: 'yes' / 'no' instead of reading whether the claude:// protocol is registered
@@ -172,6 +173,8 @@ if ($NoAuto) { $cfg.auto_switch = $false }
 if (-not $LogFile) { $LogFile = Join-Path (Join-Path $PSScriptRoot '..\data') 'deskhelper.log' }
 if (-not $RatedFile) { $RatedFile = Join-Path (Join-Path $PSScriptRoot '..\data') 'deskhelper_rated.json' }
 if (-not $PlaceFile) { $PlaceFile = [System.IO.Path]::Combine([string](Split-Path -Parent $RatedFile), 'deskhelper_place.json') }
+if (-not $QuietFile) { $QuietFile = [System.IO.Path]::Combine([string](Split-Path -Parent $RatedFile), 'deskhelper_quiet.json') }
+$DockFile = [System.IO.Path]::Combine([string](Split-Path -Parent $PlaceFile), 'deskhelper_dock.json')   # where he dragged the search button
 if (-not $AliveFile) {
     if ($cfg.ContainsKey('alive_file') -and $cfg.alive_file) { $AliveFile = [string]$cfg.alive_file }
     else { $AliveFile = Join-Path (Join-Path $PSScriptRoot '..\data') 'deskhelper_alive.json' }
@@ -1161,7 +1164,7 @@ function Build-Chip($view, $maxRowW) {
             $y += $h
             continue
         }
-        if ($row.kind -eq 'add') {
+        if ($row.kind -eq 'add' -or $row.kind -eq 'free') {
             # [Add to my message] then, beside it, what it will add (wrapped when long); the whole instruction is on hover.
             $btn = New-ChipButton $btns[0] $script:font ($rowH - (Px 2))
             $btn.Location = New-Object System.Drawing.Point($pad, ($y + (Px 1)))
@@ -1173,7 +1176,7 @@ function Build-Chip($view, $maxRowW) {
             $f.Controls.Add($l)
             $tipText = Split-Lines $row.tip
             $script:tip.SetToolTip($l, $tipText); $script:tip.SetToolTip($btn, $tipText)
-            $script:splitTip = $script:tip.GetToolTip($btn)
+            if ($row.kind -eq 'add') { $script:splitTip = $script:tip.GetToolTip($btn) }
             $maxW = [Math]::Max($maxW, $lx + $w + $pad)
             $y += $addH + (Px 2)
             continue
@@ -1252,7 +1255,7 @@ function Show-Chip($view, $compRect, $veto = $null) {
     }
     $x, $y = Get-OnScreen $x $y $w $h $under
     $rect = @($x, $y, $w, $h)
-    if ($veto -and (& $veto $rect)) {       # a chip holding only "Search chats" hides rather than cover anything (built controls kept)
+    if ($veto -and (& $veto $rect)) {       # a veto (none is used now) hides the chip rather than cover anything (built controls kept)
         if ($script:chip.Visible) { $script:chip.Hide() }
         $script:chipShown = $false; $script:chipRect = $null; $script:gridShown = $false
         return
@@ -1408,7 +1411,7 @@ function Show-Pill($v, $compRect) {
     $mb = Get-ModelButton
     if ($mb) { try { $mr = $mb.Current.BoundingRectangle; if (-not $mr.IsEmpty) { $model = ConvertTo-Ltrb $mr } } catch { } }
     $obst = Get-Obstacles $comp $model $win
-    if ($script:chipShown -and $script:chipRect -and -not $script:chipMini) {      # nor the chip, wherever he dragged it (a chip with only "Search chats" gives way instead)
+    if ($script:chipShown -and $script:chipRect -and -not $script:chipMini) {      # nor the chip, wherever he dragged it
         $c = $script:chipRect; $obst = @($obst) + , @($c[0], $c[1], ($c[0] + $c[2]), ($c[1] + $c[3]))
     }
     $spot = Get-PillSpot $comp $area $obst $model $script:pillSizes (Px 6)
@@ -1455,6 +1458,33 @@ $script:lateFor = ''           # draft whose Opus answer was late: asked once mo
 $script:lateAt = [DateTime]::MinValue
 $script:warned = @{}
 $script:warnUntil = [DateTime]::MinValue
+# Owner, 13 Dec 2026: "Don't show this again for this chat" on the long-chat warning and the switch advice. A chat is kept only as
+# a SHA-256 of its scan key (window title and the start of its first message), in $QuietFile; the words are never written.
+$script:quiet = @{}
+try {
+    if (Test-Path -LiteralPath $QuietFile) {
+        foreach ($h in @((Get-Content -LiteralPath $QuietFile -Raw -Encoding UTF8 | ConvertFrom-Json))) { if ([string]$h -match '^[0-9a-f]{64}$') { $script:quiet[[string]$h] = $true } }
+    }
+} catch { }
+function Get-QuietId {
+    $k = ''
+    if ($script:lastScanInfo -and $script:lastScanInfo.key) { $k = [string]$script:lastScanInfo.key }
+    if (-not $k) { return '' }
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { return (($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($k)) | ForEach-Object { $_.ToString('x2') }) -join '') } finally { $sha.Dispose() }
+}
+function Test-QuietChat { $id = Get-QuietId; return ($id -and $script:quiet.ContainsKey($id)) }
+function Set-QuietChat {
+    $id = Get-QuietId
+    if (-not $id) { return }
+    $script:quiet[$id] = $true
+    $script:warnUntil = [DateTime]::MinValue
+    try {
+        $ids = @($script:quiet.Keys | Select-Object -Last 500)
+        $dir = Split-Path -Parent $QuietFile
+        if ($dir -and (Test-Path -LiteralPath $dir)) { [System.IO.File]::WriteAllText($QuietFile, (ConvertTo-Json -InputObject $ids -Compress), (New-Object System.Text.UTF8Encoding($false))) }
+    } catch { Write-Log ('saving the quiet chats failed: ' + $_.Exception.Message) }
+}
 $script:lastEvent = ''
 $script:lastSwitchMs = 0
 $script:lastStateJson = ''
@@ -1581,6 +1611,8 @@ function Invoke-ChipAction([string]$tag) {
         }
     } elseif ($tag -eq 'memory') {
         Open-Memory
+    } elseif ($tag -eq 'quiet') {
+        Set-QuietChat
     } elseif ($tag -eq 'close') {
         $script:closed = $true; $script:infoOpen = $false
     } elseif ($tag -eq 'info') {
@@ -1601,6 +1633,8 @@ function Invoke-ChipAction([string]$tag) {
     } elseif ($tag -eq 'split:copy') {
         if ($script:plan -and $script:plan.split -and (Copy-Text ([string]$script:plan.split.how))) { Set-Note 'Copied' 3000 $true }
         else { Set-Note 'Could not copy' 3000 $true }
+    } elseif ($tag -like 'free:*') {
+        Invoke-FreeAction $tag.Substring(5)
     } elseif ($tag -like 'rate:*') {
         $v = $tag.Substring(5); $r = $script:rating
         if ($r) {
@@ -1708,8 +1742,12 @@ function Get-View {
         if ($table) { $head.buttons = @(@{ label = [string][char]0x00D7; name = 'Close'; tag = 'close'; primary = $false }) }
         $rows += $head
     }
+    $freeRow = Get-FreeRow       # rule 237: lit = listed first; dimmed = after the table, with the reason
+    if ($freeRow -and $freeRow.on) { $rows += $freeRow }
     $noteOn = ($script:note -and [DateTime]::Now -lt $script:note.until)
-    if ($now -lt $script:warnUntil) { $rows += @{ kind = 'warn'; text = 'This chat is long: a fresh chat would cost less per message'; warn = $true; buttons = @() } }
+    $quietChat = Test-QuietChat
+    $quietBtn = @(@{ label = "Don't show this again for this chat"; name = 'Hide'; tag = 'quiet'; primary = $false })
+    if ($now -lt $script:warnUntil -and -not $quietChat) { $rows += @{ kind = 'warn'; text = 'This chat is long: a fresh chat would cost less per message'; warn = $true; wrap = $true; buttons = $quietBtn } }
     if ($notice) { $rows += @{ kind = 'notice'; text = $notice.text; buttons = $notice.buttons } }
     if ($noteOn -and -not $script:note.info) { $rows += @{ kind = 'note'; text = $script:note.text; buttons = @() } }
     if ($text) { $rows += @{ kind = 'pick'; text = $text; buttons = $buttons } }
@@ -1724,10 +1762,11 @@ function Get-View {
             # Rule 221: why Fable, in words, shown even when the app's menu greys the Fable cell out.
             if ($rc.model -eq 'fable' -and $script:plan.fableWhy) { $rows += @{ kind = 'best'; text = $script:plan.fableWhy; wrap = $true; buttons = @() } }
             $should = Get-SwitchLine $script:plan.switch $rc.model $script:cur.family
-            if ($should) { $rows += @{ kind = 'best'; text = $should; wrap = $true; buttons = @() } }
+            if ($should -and -not $quietChat) { $rows += @{ kind = 'best'; text = $should; wrap = $true; buttons = $(if (Get-QuietId) { $quietBtn } else { @() }) } }
         }
         $rows += @{ kind = 'table'; table = $table; buttons = @() }
     }
+    if ($freeRow -and -not $freeRow.on) { $rows += $freeRow }
     if ($script:plan -and $script:mode -ne 'failed' -and -not $script:paused -and -not $script:closed) {
         $mp = $script:plan
         $sp = $mp.split
@@ -1887,6 +1926,334 @@ function Update-Rating([string]$d) {
     }
 }
 
+# ---------------------------------------------------------------- free answer (rule 237, Chat tab only)
+# /route says whether a free model may answer the draft (plan field free_answer, sent only while his switch is on: never
+# in a friend pack or the public copy, so there nothing here shows). The free brain (POST /free_brain, when the server has
+# it) adds why, and whether the answer needs the chat so far. Only his click on "Free answer" asks a free model
+# (POST /free_answer); the answer shows in the helper's own panel beside the composer, with Copy, "Ask Claude instead"
+# (closes only) and "Not good". Nothing is typed into the box, nothing is sent, no key is pressed (rule 122). Every call
+# runs without waiting (rule 210): Complete-FreeBrain and Complete-FreeAnswer read them on later ticks.
+# The same rules and words as the extension's logic.js (normalizeFree, freeLine, normalizeBrain, brainWords, mergeBrain).
+$script:freeKinds = @('format', 'rewrite', 'summary', 'translate', 'define', 'explain', 'email')
+$script:freeTurnsMax = 6           # the last few visible turns, both sides
+$script:freeTurnChars = 2000       # each one cut to this
+$script:freeBrainRetryMs = 600000  # a Relay without the brain (404): not asked again for 10 minutes
+$script:free = @{ brainCall = $null; brainFor = ''; brain = $null; brainOffUntil = [DateTime]::MinValue; brainVerdict = ''
+                  open = $false; state = ''; call = $null; for = ''; text = ''; id = $null; by = ''; copy = 'Copy'; bad = $false
+                  sig = ''; rect = $null; verdicts = @(); turns = 0; row = '' }
+if (-not $cfg.ContainsKey('free_private_rx')) { $cfg.free_private_rx = '(?i)incognito|temporary chat' }
+
+function Test-True($v) { return ($v -is [bool] -and $v) }
+
+# The plan's free_answer field as logic.js normalizeFree gives it; $null for anything else.
+function ConvertTo-FreeOffer($f) {
+    if (-not $f -or -not $f.PSObject.Properties['eligible'] -or -not ($f.eligible -is [bool])) { return $null }
+    $kind = $null
+    if ($f.PSObject.Properties['kind'] -and $f.kind -is [string] -and $script:freeKinds -contains $f.kind) { $kind = [string]$f.kind }
+    $on = ($f.eligible -and $null -ne $kind)
+    $reason = ''; if ($f.PSObject.Properties['reason'] -and $f.reason -is [string]) { $reason = ([string]$f.reason).Substring(0, [Math]::Min(200, ([string]$f.reason).Length)) }
+    $inr = $null
+    if ($on -and $f.PSObject.Properties['claude_inr'] -and ($f.claude_inr -is [double] -or $f.claude_inr -is [int] -or $f.claude_inr -is [long] -or $f.claude_inr -is [decimal])) {
+        $v = [double]$f.claude_inr
+        if (-not [double]::IsNaN($v) -and -not [double]::IsInfinity($v) -and $v -ge 0) { $inr = $v }
+    }
+    return @{ eligible = $on; kind = $(if ($on) { $kind } else { $null }); reason = $reason; inr = $inr; brain = $false }
+}
+
+# The free brain's answer as logic.js normalizeBrain gives it; $null for anything else.
+function ConvertTo-Brain($b) {
+    if (-not $b -or -not $b.PSObject.Properties['verdict'] -or @('free', 'part', 'claude') -cnotcontains [string]$b.verdict -or -not ($b.verdict -is [string])) { return $null }
+    $reason = ''
+    if ($b.PSObject.Properties['reason'] -and $b.reason -is [string]) {
+        $reason = [regex]::Replace([string]$b.reason, '\b(extra[ -]?high|x-?high)\b', 'extra', 'IgnoreCase')
+        $reason = $reason.Substring(0, [Math]::Min(200, $reason.Length))
+    }
+    $kind = $null; if ($b.PSObject.Properties['kind'] -and $b.kind -is [string]) { $kind = ([string]$b.kind).Substring(0, [Math]::Min(40, ([string]$b.kind).Length)) }
+    $pieces = 0; if ($b.PSObject.Properties['pieces'] -and $b.pieces -is [array]) { $pieces = @($b.pieces).Count }
+    $private = ($b.PSObject.Properties['private'] -and (Test-True $b.private))
+    $ctx = ($b.PSObject.Properties['context_needed'] -and (Test-True $b.context_needed))
+    $offer = ($b.PSObject.Properties['offer'] -and (Test-True $b.offer) -and [string]$b.verdict -ceq 'free' -and -not $private)
+    return @{ verdict = [string]$b.verdict; kind = $kind; reason = $reason; pieces = $pieces; contextNeeded = $ctx; private = $private; offer = $offer }
+}
+
+function Get-BrainWords($br) {
+    if (-not $br) { return '' }
+    if ($br.verdict -eq 'free') { return 'Free: could go to free models' }
+    if ($br.verdict -eq 'part') {
+        if ($br.pieces -gt 0) { return 'Part: ' + $br.pieces + $(if ($br.pieces -eq 1) { ' piece' } else { ' pieces' }) + ' can go free' }
+        return 'Part: some of it can go free'
+    }
+    return 'Claude'
+}
+
+# The old offer with the brain's word laid over it (logic.js mergeBrain): the brain decides whether the button is lit.
+function Get-FreeMerged($base, $br) {
+    if (-not $br) { return $base }
+    if (-not $base) { $base = @{ eligible = $false; kind = $null; reason = ''; inr = $null } }
+    $on = [bool]$br.offer
+    if ($br.private) { $reason = 'It holds private details, which stay on this PC.' }
+    elseif ($br.verdict -eq 'part') { $reason = (Get-BrainWords $br) + '. ' + $(if ($br.reason) { $br.reason } else { 'Claude answers the rest.' }) }
+    elseif ($br.reason) { $reason = $br.reason }
+    elseif ($on) { $reason = 'A free model can answer this.' }
+    else { $reason = 'Claude should answer this one.' }
+    $kind = $null; if ($on) { $kind = $(if ($br.kind) { $br.kind } else { $base.kind }) }
+    return @{ eligible = $on; kind = $kind; reason = $reason; inr = $(if ($on) { $base.inr } else { $null }); brain = $true; verdict = $br.verdict }
+}
+
+# The row's words (logic.js freeLine): @{ on; text }.
+function Get-FreeLine($f) {
+    if (-not $f) { return $null }
+    if (-not $f.eligible) { return @{ on = $false; text = $(if ($f.reason) { $f.reason } else { 'Not a task a free model does well.' }) } }
+    $cost = ''
+    if ($null -ne $f.inr) {
+        $fmt = $(if ([double]$f.inr -ge 1) { '0.0' } else { '0.00' })
+        $cost = 'saves about Rs ' + ([double]$f.inr).ToString($fmt, [System.Globalization.CultureInfo]::InvariantCulture)
+    }
+    $note = $cost
+    if ($f.brain) { $note = $(if ($cost) { $cost.Substring(0, 1).ToUpper() + $cost.Substring(1) + '. ' } else { '' }) + $f.reason }
+    if (-not $note) { $note = 'A free model can do this.' }
+    return @{ on = $true; text = $note }
+}
+
+# A temporary (incognito) chat: its words never go to the brain or a free model.
+function Test-PrivateChat {
+    if ($script:captureOn) { $b = Read-CaptureButtons; return (-not $b -or [bool]$b.private) }    # unreadable counts as private
+    try {
+        foreach ($e in (Find-Cached $TS::Descendants ($PC::new($AE::ControlTypeProperty, $CT::Button)) @($AE::NameProperty))) {
+            if ([string]$e.Cached.Name -match [string]$cfg.free_private_rx) { return $true }
+        }
+    } catch { return $true }
+    return $false
+}
+
+# The last visible turns, oldest first, each @{ role = 'user' | 'assistant'; text } cut to 2000 characters. Only with chat
+# capture on (it knows how to read a row); never in a temporary chat (the caller checks).
+function Get-PriorTurns {
+    if (-not $script:captureOn) { return @() }
+    $rows = Get-CaptureRows
+    if (-not $rows) { return @() }
+    $out = @()
+    foreach ($r in @($rows | Select-Object -Last $script:freeTurnsMax)) {
+        $x = Read-CaptureRow $r.el
+        if (-not $x -or @('user', 'claude') -notcontains $x.who) { continue }
+        $t = ([regex]::Replace([string]$x.text, '\s+\n', "`n")).Trim()
+        if (-not $t) { continue }
+        $out += @{ role = $(if ($x.who -eq 'user') { 'user' } else { 'assistant' }); text = $t.Substring(0, [Math]::Min($script:freeTurnChars, $t.Length)) }
+    }
+    return $out
+}
+
+# A finished call's status and body: @{ status; data }; status 0 for no answer (refused, timed out, cancelled).
+function Read-Reply($call) {
+    $res = @{ status = 0; data = $null }
+    if (-not $call) { return $res }
+    try {
+        if (-not $call.task.IsCompleted -or $call.task.IsFaulted -or $call.task.IsCanceled) { return $res }
+        $resp = $call.task.Result
+        try {
+            $res.status = [int]$resp.StatusCode
+            if ($resp.IsSuccessStatusCode) { $res.data = ($resp.Content.ReadAsStringAsync().Result | ConvertFrom-Json) }
+        } finally { $resp.Dispose() }
+    } catch { } finally { try { $call.cts.Dispose() } catch { } }
+    return $res
+}
+
+# Asks the free brain about the draft the plan was made for; the pick is never held for it.
+function Start-FreeBrain([string]$draft, $body, [bool]$first) {
+    if (-not $script:plan -or -not $script:plan.freeReq) { return }
+    $fr = $script:free
+    if ($fr.brainFor -eq $draft) { Merge-FreeBrain; return }      # asked already (a second plan for the same draft: late Opus)
+    if ($fr.brainCall) { try { $fr.brainCall.cts.Cancel() } catch { } }
+    $fr.brainCall = $null; $fr.brain = $null; $fr.brainFor = $draft; $fr.brainVerdict = ''; $fr.turns = 0; $fr.pendingTurns = @()
+    if ($script:plan.freePrivate -or [DateTime]::Now -lt $fr.brainOffUntil) { return }
+    # Read the page whatever the new-chat guess says: that guess (no Copy / Retry, short page) can call a chat with one
+    # short exchange new, and a really new chat has no turns to read anyway (13 Dec 2026).
+    $turns = @(Get-PriorTurns)
+    $fr.pendingTurns = $turns
+    $bb = @{ text = [string]$body.text; pasted = [string]$body.pasted; surface = 'desktop_chat'; files = @($body.files); prior_turns = $turns }
+    $fr.brainCall = Start-Route $bb '/free_brain' 8000
+}
+
+function Complete-FreeBrain([string]$d) {
+    $fr = $script:free
+    $call = $fr.brainCall
+    if (-not $call) { return }
+    if ($d -ne $fr.brainFor) { try { $call.cts.Cancel() } catch { }; $fr.brainCall = $null; $fr.brainFor = ''; return }
+    if (-not $call.task.IsCompleted) { return }
+    $fr.brainCall = $null
+    $got = Read-Reply $call
+    if ($got.status -eq 404) { $fr.brainOffUntil = [DateTime]::Now.AddMilliseconds($script:freeBrainRetryMs); return }    # the old offer stands
+    $br = ConvertTo-Brain $got.data
+    if (-not $br) { return }
+    $fr.brain = @{ br = $br; turns = @($fr.pendingTurns) }
+    $fr.brainVerdict = $br.verdict
+    Merge-FreeBrain
+}
+
+# Lays the brain's word over the plan's offer; the chat so far goes with the click only when the brain says it is needed
+# and the message is not private.
+function Merge-FreeBrain {
+    $fr = $script:free
+    if (-not $script:plan -or -not $script:plan.freeReq -or -not $fr.brain -or $fr.brainFor -ne $script:plan.freeFor) { return }
+    $br = $fr.brain.br
+    $script:plan.free = Get-FreeMerged $script:plan.freeBase $br
+    $turns = @($fr.brain.turns)
+    if ($br.contextNeeded -and -not $br.private -and -not $script:plan.freePrivate -and $turns.Count -gt 0) {
+        $script:plan.freeReq.prior_turns = $turns; $fr.turns = $turns.Count
+    } else { $script:plan.freeReq.Remove('prior_turns'); $fr.turns = 0 }
+}
+
+# The chip's row: lit (before the pick and the table) or dimmed with the reason (after the table). $null when none.
+function Get-FreeRow {
+    if ($script:surface -ne 'desktop' -or -not $script:plan -or -not $script:plan.free -or -not $script:plan.freeReq) { return $null }
+    if ($script:paused -or $script:closed -or $script:mode -eq 'failed') { return $null }
+    $line = Get-FreeLine $script:plan.free
+    if (-not $line) { return $null }
+    $on = ($line.on -and -not $script:plan.freePrivate)
+    $text = $line.text
+    if ($line.on -and $script:plan.freePrivate) { $text = 'It holds private details, which stay on this PC.' }
+    return @{ kind = 'free'; on = $on; text = $text; tip = $text
+              buttons = @(@{ label = 'Free answer'; name = 'Free answer'; tag = 'free:open'; primary = $on; disabled = (-not $on) }) }
+}
+
+# ---- the answer panel: the helper's own never-activating window, beside the composer
+$script:freeForm = New-Object ChipForm
+$script:freeForm.Text = $ChipTitle + ' free answer'
+$script:freeForm.FormBorderStyle = 'None'
+$script:freeForm.ShowInTaskbar = $false
+$script:freeForm.StartPosition = 'Manual'
+$script:freeForm.BackColor = $script:sui.panel
+if ($InvisibleChip) { $script:freeForm.Opacity = 0 }
+$null = $script:freeForm.Handle
+$script:freeForm.Add_Paint({ param($s, $e)
+    try { $pen = New-Object System.Drawing.Pen($script:sui.line); $e.Graphics.DrawRectangle($pen, 0, 0, $s.Width - 1, $s.Height - 1); $pen.Dispose() } catch { }
+})
+
+function Open-FreeAnswer {
+    $req = $null; if ($script:plan) { $req = $script:plan.freeReq }
+    if (-not $req -or -not $script:plan.free -or -not $script:plan.free.eligible -or $script:plan.freePrivate) { return }
+    Close-FreeAnswer
+    $fr = $script:free
+    $ask = @{ op = 'answer'; text = $req.text; pasted = $req.pasted; first = $req.first; chat_tokens = $req.chat_tokens
+              attachments = $req.attachments; current = $req.current; surface = 'desktop'; files = $req.files }
+    if ($req.ContainsKey('prior_turns') -and @($req.prior_turns).Count -gt 0) { $ask.prior_turns = @($req.prior_turns) }
+    $fr.open = $true; $fr.state = 'asking'; $fr.for = $script:lastDraft; $fr.text = 'Asking a free model...'
+    $fr.id = $null; $fr.by = ''; $fr.copy = 'Copy'; $fr.bad = $false; $fr.sig = ''
+    $fr.call = Start-Route $ask '/free_answer' 90000
+    if (-not $fr.call) { $fr.state = 'error'; $fr.text = 'Relay did not answer. Is it running?' }
+}
+
+function Complete-FreeAnswer {
+    $fr = $script:free
+    foreach ($v in @($fr.verdicts)) { if ($v.task.IsCompleted) { [void](Read-Route $v) } }      # read once, which frees it
+    $fr.verdicts = @($fr.verdicts | Where-Object { -not $_.task.IsCompleted })
+    $call = $fr.call
+    if (-not $fr.open -or -not $call -or -not $call.task.IsCompleted) { return }
+    $fr.call = $null
+    $got = Read-Reply $call
+    $d = $got.data
+    if ($got.status -eq 403) { $fr.state = 'error'; $fr.text = 'Relay refused this (paused, or not allowed).'; return }
+    if (-not $d) { $fr.state = 'error'; $fr.text = 'Relay did not answer. Is it running?'; return }
+    if (-not (Test-True $d.ok) -or -not ($d.answer -is [string])) {
+        $fr.state = 'error'; $fr.text = 'No free answer this time.'
+        if ($d.PSObject.Properties['reason'] -and $d.reason -is [string] -and $d.reason) { $fr.text = ([string]$d.reason).Substring(0, [Math]::Min(300, ([string]$d.reason).Length)) }
+        return
+    }
+    $fr.state = 'ok'; $fr.text = [string]$d.answer
+    $fr.id = $null; if ($d.PSObject.Properties['id'] -and ($d.id -is [int] -or $d.id -is [long])) { $fr.id = [long]$d.id }
+    $fr.by = 'a free model'; if ($d.PSObject.Properties['provider'] -and $d.provider -is [string] -and $d.provider) { $fr.by = ([string]$d.provider).Substring(0, [Math]::Min(40, ([string]$d.provider).Length)) }
+}
+
+function Send-FreeVerdict([string]$verdict) {
+    if ($null -eq $script:free.id) { return }
+    $c = Start-Route @{ op = 'verdict'; id = $script:free.id; verdict = $verdict } '/free_answer' 5000
+    if ($c) { $script:free.verdicts = @($script:free.verdicts) + @($c) }
+}
+
+function Close-FreeAnswer {
+    $fr = $script:free
+    if ($fr.call) { try { $fr.call.cts.Cancel() } catch { } }
+    $fr.call = $null; $fr.open = $false; $fr.state = ''; $fr.text = ''; $fr.id = $null; $fr.sig = ''; $fr.rect = $null
+    if ($script:freeForm.Visible) { $script:freeForm.Hide() }
+}
+
+function Build-FreePanel([int]$w) {
+    $f = $script:freeForm; $fr = $script:free
+    foreach ($c in @($f.Controls)) { $f.Controls.Remove($c); $c.Dispose() }
+    $pad = Px 10; $y = Px 6; $inner = $w - 2 * $pad
+    $bh = [Math]::Max((Px 22), (Get-TextH $script:font) + (Px 4))
+    $th = [Math]::Max((Px 24), (Get-TextH $script:titleFont) + (Px 4))
+    $f.Controls.Add((New-Label 'Free answer' $script:titleFont $script:sui.text 'MiddleLeft' $pad $y ($inner - (Px 30)) $th))
+    $x = New-ChipButton @{ label = [string][char]0x00D7; name = 'Close'; tag = 'free:close' } $script:font $bh
+    $x.ForeColor = $script:sui.dim; $x.BackColor = $script:sui.panel; $x.FlatAppearance.BorderSize = 0; $x.Width = Px 22
+    $x.Location = New-Object System.Drawing.Point(($w - $pad - $x.Width), ($y + [int](($th - $bh) / 2)))
+    $f.Controls.Add($x)
+    $y += $th + (Px 4)
+    # The answer: text only, in a box that scrolls when it is long (nothing from the model is read as markup).
+    $color = $script:sui.text; if ($fr.state -eq 'error') { $color = $script:sui.warn }; if ($fr.state -eq 'asking') { $color = $script:sui.dim }
+    $need = (Measure-Wrap $fr.text $script:font ($inner - (Px 20))).Height + (Px 6)
+    $boxH = [Math]::Min($need, (Px 340))
+    $box = New-Object System.Windows.Forms.Panel
+    $box.Location = New-Object System.Drawing.Point($pad, $y); $box.Size = New-Object System.Drawing.Size($inner, $boxH)
+    $box.AutoScroll = ($need -gt $boxH); $box.BackColor = $script:sui.panel
+    $lw = $inner; if ($need -gt $boxH) { $lw = $inner - (Px 20) }
+    $lab = New-Label $fr.text $script:font $color 'TopLeft' 0 0 $lw ((Measure-Wrap $fr.text $script:font $lw).Height + (Px 6))
+    $lab.Name = 'answer'
+    $box.Controls.Add($lab)
+    $f.Controls.Add($box)
+    $y += $boxH + (Px 6)
+    $btns = @()
+    if ($fr.state -eq 'ok') { $btns += @{ label = $fr.copy; name = 'Copy'; tag = 'free:copy'; primary = $true } }
+    if ($fr.state -ne 'asking') { $btns += @{ label = 'Ask Claude instead'; tag = 'free:claude' } }
+    if ($fr.state -eq 'ok' -and $null -ne $fr.id) { $btns += @{ label = $(if ($fr.bad) { 'Noted' } else { 'Not good' }); name = 'Not good'; tag = 'free:bad'; disabled = $fr.bad } }
+    $bx = $pad
+    foreach ($b in $btns) {
+        $btn = New-ChipButton $b $script:font $bh
+        if ($bx + $btn.Width + $pad -gt $w -and $bx -gt $pad) { $y += $bh + (Px 4); $bx = $pad }
+        $btn.Location = New-Object System.Drawing.Point($bx, $y); $btn.Cursor = [System.Windows.Forms.Cursors]::Default
+        $f.Controls.Add($btn); $bx += $btn.Width + (Px 6)
+    }
+    if ($btns.Count) { $y += $bh + (Px 4) }
+    if ($fr.state -eq 'ok') {
+        $by = 'From ' + $fr.by + '. Not sent to Claude.'
+        $bhgt = (Measure-Wrap $by $script:smallFont $inner).Height + (Px 2)
+        $f.Controls.Add((New-Label $by $script:smallFont $script:sui.dim 'TopLeft' $pad $y $inner $bhgt))
+        $y += $bhgt
+    }
+    return ($y + (Px 6))
+}
+
+# Beside the composer: to its right when there is room on that screen, else to its left, else just above it.
+function Show-FreePanel($compRect) {
+    $fr = $script:free
+    if (-not $fr.open) { return }
+    $w = [Math]::Min((Px 480), [Math]::Max((Px 320), [int]$compRect.Width))
+    $sig = $fr.state + '|' + $fr.text + '|' + $fr.copy + '|' + $fr.bad + '|' + $fr.id + '|' + $fr.by + '|' + $w
+    if ($sig -ne $fr.sig) { $script:freeH = Build-FreePanel $w; $fr.sig = $sig; $fr.rect = $null }
+    $h = $script:freeH
+    $under = New-Object System.Drawing.Rectangle([int]$compRect.Left, [int]$compRect.Top, [int]$compRect.Width, [int]$compRect.Height)
+    $area = [System.Windows.Forms.Screen]::FromRectangle($under).WorkingArea
+    $gap = Px 8
+    $y = [int]$compRect.Bottom - $h
+    if ([int]$compRect.Right + $gap + $w -le $area.Right) { $x = [int]$compRect.Right + $gap }
+    elseif ([int]$compRect.Left - $gap - $w -ge $area.Left) { $x = [int]$compRect.Left - $gap - $w }
+    else { $x = [int]$compRect.Left; $y = [int]$compRect.Top - $h - $gap }
+    $x, $y = Get-OnScreen $x $y $w $h $under
+    $rect = @($x, $y, $w, $h)
+    $f = $script:freeForm
+    if (-not $f.Visible) { $f.SetBounds($x, $y, $w, $h); $f.Show(); $fr.rect = $rect }
+    elseif (-not $fr.rect -or ($fr.rect -join ',') -ne ($rect -join ',')) { $f.SetBounds($x, $y, $w, $h); $fr.rect = $rect }
+}
+
+function Invoke-FreeAction([string]$what) {
+    $fr = $script:free
+    if ($what -eq 'open') { Open-FreeAnswer }
+    elseif ($what -eq 'close' -or $what -eq 'claude') { Close-FreeAnswer }       # Ask Claude instead only closes the panel
+    elseif ($what -eq 'copy' -and $fr.state -eq 'ok') {
+        if (Copy-Text $fr.text) { $fr.copy = 'Copied'; Send-FreeVerdict 'copied' } else { $fr.copy = 'Could not copy' }
+    } elseif ($what -eq 'bad' -and $fr.state -eq 'ok' -and -not $fr.bad) { Send-FreeVerdict 'not_good'; $fr.bad = $true }
+}
+
 function Tick-Refresh {
     if (-not $script:front -or @('chat', 'code') -notcontains $script:tabName) { return }
     $c = $script:composerEl
@@ -1895,21 +2262,9 @@ function Tick-Refresh {
     $cm = Get-CurrentModel
     if ($cm) { $script:cur = $cm }
     $v = Get-View
-    # Relay Memory: "Search chats" at the bottom of the chip, only after /memory/status said installed.
-    if ($script:mem.installed) { $v.rows = @($v.rows) + @(@{ kind = 'memory'; text = ''; buttons = @(@{ label = 'Search chats'; tag = 'memory'; primary = $false }) }) }
-    $mini = ($v.rows.Count -eq 1 -and $v.rows[0].kind -eq 'memory')
+    # Relay Memory's search button is its own small window (Update-Dock), no longer a line of this chip (13 Dec 2026).
     $script:viewText = (@($v.rows | ForEach-Object { $_.text }) | Where-Object { $_ }) -join ' | '
     $script:layout = @($v.rows | ForEach-Object { $_.kind })
-    if ($mini) {
-        # Rule 169: a chip with only "Search chats" never moves the dislike line (that is placed first, as if this chip were
-        # not there) and hides rather than lie on the line or on anything clickable in the app.
-        $script:chipMini = $true
-        $pv = $null
-        if (-not $rect.IsEmpty) { $pv = Get-PillView }
-        if ($pv) { Show-Pill $pv $rect } else { Hide-Pill }
-        if (-not $rect.IsEmpty) { Show-Chip $v $rect { param($r) Test-MiniCovers $r } } else { Hide-Chip }
-        return
-    }
     $script:chipMini = $false
     if ($v.rows.Count -gt 0 -and -not $rect.IsEmpty) {
         Show-Chip $v $rect
@@ -1917,41 +2272,18 @@ function Tick-Refresh {
             $script:seenPick = ''; if (@('haiku', 'sonnet', 'opus') -contains $script:plan.rec) { $script:seenPick = [string]$script:plan.rec }
         }
     } else { Hide-Chip }
+    $script:free.row = ''
+    $fro = @($v.rows | Where-Object { $_.kind -eq 'free' })[0]
+    if ($fro -and $script:chipShown) { $script:free.row = $(if ($fro.on) { 'lit' } else { 'dim' }) }
+    if ($script:free.open -and -not $rect.IsEmpty) { Show-FreePanel $rect }
     $pv = $null
     if (-not $rect.IsEmpty) { $pv = Get-PillView }
     if ($pv) { Show-Pill $pv $rect } else { Hide-Pill }
 }
 
-# True when a chip at $r (@(x, y, w, h)) would lie on the dislike line or on a clickable control of the app (read at most
-# every 1.5 s for the same place).
-$script:miniKey = ''; $script:miniAt = [DateTime]::MinValue; $script:miniHit = $false
-function Test-MiniCovers($r) {
-    $l = [int]$r[0]; $t = [int]$r[1]; $rt = $l + [int]$r[2]; $b = $t + [int]$r[3]
-    if ($script:pillRect) {
-        $p = $script:pillRect
-        if ($l -lt $p[0] + $p[2] -and $rt -gt $p[0] -and $t -lt $p[1] + $p[3] -and $b -gt $p[1]) { return $true }
-    }
-    $key = ($r -join ',')
-    if ($key -eq $script:miniKey -and [DateTime]::Now -lt $script:miniAt) { return $script:miniHit }
-    $hit = $false
-    try {
-        $types = @($CT::Button, $CT::SplitButton, $CT::Hyperlink, $CT::RadioButton, $CT::CheckBox, $CT::ComboBox, $CT::MenuItem, $CT::TabItem, $CT::Edit, $CT::Slider)
-        $cond = [System.Windows.Automation.AndCondition]::new(
-            [System.Windows.Automation.OrCondition]::new([System.Windows.Automation.Condition[]]@($types | ForEach-Object { $PC::new($AE::ControlTypeProperty, $_) })),
-            $PC::new($AE::IsOffscreenProperty, $false))
-        foreach ($e in (Find-Cached $TS::Descendants $cond @($AE::BoundingRectangleProperty))) {
-            $o = $e.Cached.BoundingRectangle
-            if ($o.IsEmpty -or $o.Width -le 2 -or $o.Height -le 2) { continue }
-            if ($l -lt $o.Right -and $rt -gt $o.Left -and $t -lt $o.Bottom -and $b -gt $o.Top) { $hit = $true; break }
-        }
-    } catch { $hit = $true }      # unsure: hide
-    $script:miniKey = $key; $script:miniAt = [DateTime]::Now.AddMilliseconds(1500); $script:miniHit = $hit
-    return $hit
-}
-
 # Asks for the pick and returns at once; Complete-Query applies the answer on a later tick. $quiet: a retry after a
 # failure, which shows no working words.
-$script:pending = $null      # @{ draft; fast; quiet; call; first; isChat; curFam; tokens } while a /route call is on its way
+$script:pending = $null      # @{ draft; fast; quiet; call; first; isChat; curFam; tokens; body } while a /route call is on its way
 function Do-Query([string]$draft, $compRect, [bool]$fast = $false, [bool]$quiet = $false) {
     $cm = Get-CurrentModel
     if ($cm) { $script:cur = $cm }
@@ -1976,7 +2308,7 @@ function Do-Query([string]$draft, $compRect, [bool]$fast = $false, [bool]$quiet 
     # The picker can take a little longer: the full answer waits at least 6 s, whatever config.json says. The first paint keeps the config's limit.
     $ms = $(if ($fast) { [int]$cfg.route_timeout_ms } else { [Math]::Max(6000, [int]$cfg.route_timeout_ms) })
     $script:pending = @{ draft = $draft; fast = $fast; quiet = $quiet; call = (Start-Route $body '/route' $ms)
-                         first = $first; isChat = $isChat; curFam = $curFam; tokens = [int]$scan.tokens }
+                         first = $first; isChat = $isChat; curFam = $curFam; tokens = [int]$scan.tokens; body = $body }
     if (-not $script:pending.call) { Complete-Query $draft }    # it could not even start: the same as no answer, now
 }
 
@@ -1992,10 +2324,10 @@ function Complete-Query([string]$d) {
     if ($p.call -and -not $p.call.task.IsCompleted) { return }
     $script:pending = $null
     $r = Read-Route $p.call
-    Use-Route $p.draft $r $p.fast $p.first $p.isChat $p.curFam $p.tokens
+    Use-Route $p.draft $r $p.fast $p.first $p.isChat $p.curFam $p.tokens $p.body
 }
 
-function Use-Route([string]$draft, $r, [bool]$fast, [bool]$first, [bool]$isChat, $curFam, [int]$tokens) {
+function Use-Route([string]$draft, $r, [bool]$fast, [bool]$first, [bool]$isChat, $curFam, [int]$tokens, $body = $null) {
     if ($fast) {
         $script:fastFor = $draft
         if (-not $r -or -not $r.rec -or ($r.PSObject.Properties['paused'] -and $r.paused -eq $true)) { return }   # stay quiet, the full call decides
@@ -2073,8 +2405,21 @@ function Use-Route([string]$draft, $r, [bool]$fast, [bool]$first, [bool]$isChat,
         $plan.router_short = [string]$r.router_cost.short
     }
     if ($r.PSObject.Properties['base'] -and $r.base -and $r.base.model) { $plan.base = @{ model = [string]$r.base.model; effort = [string]$r.base.effort } }
+    # Rule 237: the Free answer button (Chat tab only; the field comes only while his switch is on). What his click sends
+    # is the same draft this pick read.
+    $plan.free = $null; $plan.freeReq = $null; $plan.freePrivate = $false; $plan.freeFor = ''
+    if ($isChat -and $body -and $r.PSObject.Properties['free_answer'] -and $r.free_answer) {
+        $fo = ConvertTo-FreeOffer $r.free_answer
+        if ($fo) {
+            $plan.freeBase = $fo; $plan.free = $fo; $plan.freeFor = $draft; $plan.freePrivate = (Test-PrivateChat)
+            $plan.freeReq = @{ text = [string]$body.text; pasted = [string]$body.pasted; first = [bool]$body.first; chat_tokens = [int]$body.chat_tokens
+                               attachments = [int]$body.attachments; current = $body.current; files = @($body.files).Count }
+        }
+    }
     $script:plan = $plan
+    if ($plan.freeReq -and $script:free.brainFor -eq $draft) { Merge-FreeBrain }      # the brain's word for this draft is already in
     if ($fast) { return }       # first paint: show it, but no events, no auto switch, and the full answer still follows
+    if ($plan.freeReq) { Start-FreeBrain $draft $body $first }
     if ($shown) {
         Send-Event 'shown' @{ rec = $plan.rec; effort = $(if ($cells.Count -gt 0) { $plan.effort } else { '' }); current = $script:cur.family; conf = $plan.conf; first = $plan.first }
         if ($cfg.auto_switch -and $isChat -and $plan.first -and -not $script:noAuto -and $null -ne $plan.conf -and
@@ -2120,7 +2465,7 @@ function ConvertTo-Cell($g) {
 
 function Set-Idle([string]$why) {
     $script:front = $false; $script:idleWhy = $why; $script:viewText = ''; $script:spin = $false
-    Hide-Chip; Hide-Pill
+    Hide-Chip; Hide-Pill; Close-FreeAnswer
 }
 $script:errRun = 0
 $script:fastFor = ''
@@ -2155,6 +2500,9 @@ function Tick {
     }
     if ($script:rating -and $script:rating.surface -eq 'desktop' -and [DateTime]::Now -ge $script:rating.until) { $script:rating = $null }
     Complete-Query $d
+    Complete-FreeBrain $d
+    Complete-FreeAnswer
+    if ($script:free.open -and ($tab -ne 'chat' -or $d -ne $script:free.for)) { Close-FreeAnswer }   # its draft is gone
     $c = $script:composerEl
     $now = [DateTime]::Now
     $busy = [bool]$script:pending      # one /route call at a time
@@ -2269,9 +2617,15 @@ function Write-State {
         info_open = [bool]$script:infoOpen; picker = $(if ($script:plan) { [string]$script:plan.picker } else { '' }); layout = $kinds; split_tip = [string]$script:splitTip; table_style = (Get-TableStyle); clipped = (Get-Clipped $script:chip $script:chipShown)
         pill_rect = $script:pillRect; pill_text = $(if ($script:pillRect) { [string]$script:pill.Controls[0].Text } else { '' })
         pill_size = $(if ($script:pillRect) { $script:pillSpot } else { $null }); pill_clipped = (Get-Clipped $script:pill ([bool]$script:pillRect))
+        # Free answer (rule 237): kinds and counts only, never the draft, the turns or the answer
+        free_row = [string]$script:free.row; free_brain = [string]$script:free.brainVerdict; free_turns = [int]$script:free.turns
+        free_open = [bool]$script:free.open; free_state = [string]$script:free.state; free_rect = $script:free.rect
+        free_answer_chars = $(if ($script:free.state -eq 'ok') { $script:free.text.Length } else { 0 })
+        free_buttons = $(if ($script:free.open) { @($script:freeForm.Controls | Where-Object { $_ -is [System.Windows.Forms.Button] } | ForEach-Object { [string]$_.Text }) } else { @() })
+        free_clipped = (Get-Clipped $script:freeForm ([bool]$script:free.rect))
         # Relay Memory: kinds and counts only, never the search words or any result
         memory_installed = [bool]$script:mem.installed; memory_running = [bool]$script:mem.running
-        memory_button = [bool]($script:chipShown -and (@($script:layout) -contains 'memory')); memory_mini = [bool]($script:chipShown -and $script:chipMini)
+        memory_button = [bool]$script:dockRect; memory_dock_rect = $script:dockRect; memory_dock_dragged = [bool]$script:dockPlace
         memory_open = [bool]$script:mem.open; memory_state = [string]$script:mem.state; memory_rows = @($script:mem.rows).Count
         memory_drawn = $script:mem.drawn.Count; memory_bold = [int]$script:mem.bold; memory_refused = [int]$script:mem.refused
         memory_hotkey = [string]$script:mem.hotkey
@@ -2536,7 +2890,8 @@ function Set-MemoryLayout([int]$w, [int]$hMax) {
     return ($y + $footH + $pad)
 }
 
-# Opens the search window in the middle of the Claude window (the button, Alt+M or, in tests, the posted hot key message).
+# Opens the search window under the search button (or above it when the button sits low in the Claude window), or in the middle
+# of the Claude window when there is no button (the button, Alt+M or, in tests, the posted hot key message).
 function Open-Memory {
     $m = $script:mem
     if (-not $m.installed) { return }
@@ -2552,8 +2907,19 @@ function Open-Memory {
     $cw = $r.R - $r.L; $ch = $r.B - $r.T
     if ($cw -le 0 -or $ch -le 0) { return }
     $w = [Math]::Min((Px 720), $cw)                  # at most 720 px, never wider than the app window
-    $h = [Math]::Min((Set-MemoryLayout $w ([Math]::Max((Px 120), $ch - (Px 20)))), $ch)
-    $x = $r.L + [int](($cw - $w) / 2); $y = $r.T + [int](($ch - $h) / 2)
+    $d = $script:dockRect
+    if ($d) {
+        $gap = Px 8
+        $below = $r.B - ($d[1] + $d[3] + $gap) - (Px 10); $above = $d[1] - $gap - $r.T - (Px 10)
+        $up = ($below -lt (Px 260) -and $above -gt $below)
+        $room = $(if ($up) { $above } else { $below })
+        $h = [Math]::Min((Set-MemoryLayout $w ([Math]::Max((Px 120), $room))), $ch)
+        $x = [Math]::Max($r.L, [Math]::Min(($d[0] + $d[2] - $w), ($r.R - $w)))
+        $y = $(if ($up) { $d[1] - $gap - $h } else { $d[1] + $d[3] + $gap })
+    } else {
+        $h = [Math]::Min((Set-MemoryLayout $w ([Math]::Max((Px 120), $ch - (Px 20)))), $ch)
+        $x = $r.L + [int](($cw - $w) / 2); $y = $r.T + [int](($ch - $h) / 2)
+    }
     $script:memBox.Text = ''                          # not open yet: TextChanged does nothing
     Set-MemoryRows @()
     if ($m.running) { Set-MemoryState 'type' } else { Set-MemoryState 'not_running' }
@@ -2581,7 +2947,7 @@ function Close-Memory {
 # Relay Memory is not there after all (any answer outside the contract): no button, no key, no window, no error.
 function Set-MemoryGone {
     $script:mem.installed = $false; $script:mem.running = $false
-    Close-Memory
+    Close-Memory; Hide-Dock
 }
 
 function On-MemoryText {
@@ -2773,6 +3139,141 @@ $script:memStart.Add_Click({ try { Start-RelayMemory } catch { } })
 $script:memFoot.Add_LinkClicked({ try { if (Invoke-MemoryOpen $script:mem.page) { Close-Memory } } catch { } })
 $script:memForm.Add_Deactivate({ try { Close-Memory } catch { } })     # losing the focus closes it
 
+# ---------------------------------------------------------------- the search button (13 Dec 2026)
+# Owner: "a weird box that I can move around ... somewhere easy to locate with a search icon ... I shouldn't have to move it".
+# A small round button with a magnifier, its own never-activating window, at a fixed place in the top bar of the Claude
+# window (right of the middle, left of the window buttons), shown only while Relay Memory is installed and the app (or its
+# search window) is in front. Dragging is optional: the place is kept as an offset from the app window's top left in
+# $DockFile, a double-click puts it back. It never takes the focus, never types and never sends. The magnifier is drawn
+# with GDI+, no picture file.
+
+$script:dockPlace = $null       # @{ dx; dy }: the dragged place, or $null for the default one
+$script:dockRect = $null        # @(x, y, w, h) on screen while shown
+$script:dockDrag = $null        # @{ mx; my; x; y; moved }: the left button is down on the button
+$script:dockMoved = $false      # a drag just ended: the click that follows it is not a press
+try {
+    if (Test-Path -LiteralPath $DockFile) {
+        $dj = Get-Content -LiteralPath $DockFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($null -ne $dj.dx -and $null -ne $dj.dy) { $script:dockPlace = @{ dx = [int]$dj.dx; dy = [int]$dj.dy } }
+    }
+} catch { }
+
+$script:dock = New-Object ChipForm
+$script:dock.Text = $ChipTitle + ' search button'
+$script:dock.FormBorderStyle = 'None'
+$script:dock.ShowInTaskbar = $false
+$script:dock.StartPosition = 'Manual'
+$script:dock.BackColor = $script:sui.panel
+$script:dockSize = Px 34
+$script:dock.Size = New-Object System.Drawing.Size($script:dockSize, $script:dockSize)
+if ($InvisibleChip) { $script:dock.Opacity = 0 }       # rule 106: tests see nothing
+$null = $script:dock.Handle
+$script:dockPath = New-Object System.Drawing.Drawing2D.GraphicsPath
+$script:dockPath.AddEllipse(0, 0, $script:dockSize, $script:dockSize)
+$script:dock.Region = New-Object System.Drawing.Region($script:dockPath)
+
+$script:dockBtn = New-Object System.Windows.Forms.Button
+$script:dockBtn.Text = ''
+$script:dockBtn.AccessibleName = 'Search my chats'
+$script:dockBtn.TabStop = $false
+$script:dockBtn.FlatStyle = 'Flat'
+$script:dockBtn.FlatAppearance.BorderSize = 0
+$script:dockBtn.BackColor = $script:sui.panel
+$script:dockBtn.FlatAppearance.MouseOverBackColor = $script:sui.navy
+$script:dockBtn.FlatAppearance.MouseDownBackColor = $script:sui.navy
+$script:dockBtn.Dock = 'Fill'
+$script:dockBtn.Cursor = [System.Windows.Forms.Cursors]::Hand
+$script:dock.Controls.Add($script:dockBtn)
+$script:tip.SetToolTip($script:dockBtn, 'Search my chats (Alt+M)')
+$script:dockBtn.Add_Paint({ param($s, $e)
+    try {
+        $g = $e.Graphics; $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+        $n = [double]$s.Width
+        $pen = New-Object System.Drawing.Pen($script:sui.line, [single]1); $g.DrawEllipse($pen, 0.5, 0.5, $n - 2, $n - 2); $pen.Dispose()
+        $pen = New-Object System.Drawing.Pen($script:sui.text, [single][Math]::Max(1.6, $n * 0.07))
+        $pen.StartCap = [System.Drawing.Drawing2D.LineCap]::Round; $pen.EndCap = [System.Drawing.Drawing2D.LineCap]::Round
+        $r = $n * 0.2; $cx = $n * 0.43; $cy = $n * 0.43
+        $g.DrawEllipse($pen, [single]($cx - $r), [single]($cy - $r), [single](2 * $r), [single](2 * $r))
+        $g.DrawLine($pen, [single]($cx + $r * 0.72), [single]($cy + $r * 0.72), [single]($n * 0.72), [single]($n * 0.72))
+        $pen.Dispose()
+    } catch { }
+})
+$script:dockBtn.Add_MouseDown({ param($s, $e)
+    try {
+        if ($e.Button -ne [System.Windows.Forms.MouseButtons]::Left) { return }
+        if ($e.Clicks -ge 2) {       # double-click: back to the default place (the next tick moves it)
+            $script:dockDrag = $null; $script:dockPlace = $null; $script:dockMoved = $false
+            if (Test-Path -LiteralPath $DockFile) { Remove-Item -LiteralPath $DockFile -Force }
+            return
+        }
+        $p = $s.PointToScreen($e.Location)
+        $script:dockMoved = $false
+        $script:dockDrag = @{ mx = $p.X; my = $p.Y; x = $script:dock.Left; y = $script:dock.Top; moved = $false }
+    } catch { Write-Log ('search button drag failed: ' + $_.Exception.Message) }
+})
+$script:dockBtn.Add_MouseMove({ param($s, $e)
+    try {
+        $g = $script:dockDrag
+        if (-not $g) { return }
+        $p = $s.PointToScreen($e.Location)
+        $mx = $p.X - $g.mx; $my = $p.Y - $g.my
+        if (-not $g.moved -and [Math]::Abs($mx) -lt 4 -and [Math]::Abs($my) -lt 4) { return }
+        $g.moved = $true
+        $x = $g.x + $mx; $y = $g.y + $my; $w = $script:dock.Width; $h = $script:dock.Height
+        $to = Get-OnScreen $x $y $w $h (New-Object System.Drawing.Rectangle($x, $y, $w, $h))
+        $script:dock.Location = New-Object System.Drawing.Point($to[0], $to[1])
+        $script:dockRect = @($to[0], $to[1], $w, $h)
+    } catch { Write-Log ('search button drag failed: ' + $_.Exception.Message) }
+})
+$script:dockBtn.Add_MouseUp({ param($s, $e)
+    try {
+        $g = $script:dockDrag; $script:dockDrag = $null
+        if (-not $g -or -not $g.moved) { return }
+        $script:dockMoved = $true
+        $c = $script:mem.claude
+        $cr = New-Object RelayNative+RECT
+        if ($c -eq [IntPtr]::Zero -or -not [RelayNative]::GetWindowRect($c, [ref]$cr)) { return }
+        $script:dockPlace = @{ dx = $script:dock.Left - $cr.L; dy = $script:dock.Top - $cr.T }
+        $dir = Split-Path -Parent $DockFile
+        if ($dir -and -not (Test-Path -LiteralPath $dir)) { return }
+        [System.IO.File]::WriteAllText($DockFile, ($script:dockPlace | ConvertTo-Json -Compress), (New-Object System.Text.UTF8Encoding($false)))
+    } catch { Write-Log ('saving the search button place failed: ' + $_.Exception.Message) }
+})
+$script:dockBtn.Add_Click({
+    try {
+        if ($script:dockMoved) { $script:dockMoved = $false; return }      # the end of a drag is not a press
+        if ($script:mem.open) { Close-Memory } else { Open-Memory }
+    } catch { Write-Log ('relay memory open failed: ' + $_.Exception.GetType().Name) }
+})
+
+function Hide-Dock {
+    if ($script:dock.Visible) { $script:dock.Hide() }
+    $script:dockRect = $null; $script:dockDrag = $null
+}
+
+# Every tick (from Update-Memory): shown while Relay Memory is installed and the Claude window is in front (or its search
+# window is open). Default place: the top bar, 180 px (scaled) in from the window's right edge, 10 px down.
+function Update-Dock([IntPtr]$h) {
+    $m = $script:mem
+    $c = $m.claude
+    if ($script:dockDrag) { return }       # in his hand: no move
+    if (-not $m.installed -or -not (($h -ne [IntPtr]::Zero) -or $m.open) -or $c -eq [IntPtr]::Zero -or
+        -not [RelayNative]::IsWindow($c) -or [RelayNative]::IsIconic($c)) { Hide-Dock; return }
+    $r = New-Object RelayNative+RECT
+    if (-not [RelayNative]::GetWindowRect($c, [ref]$r)) { Hide-Dock; return }
+    $w = $script:dock.Width; $hh = $script:dock.Height
+    if ($r.R - $r.L -lt $w * 4 -or $r.B - $r.T -lt $hh * 4) { Hide-Dock; return }
+    if ($script:dockPlace) { $x = $r.L + $script:dockPlace.dx; $y = $r.T + $script:dockPlace.dy }
+    else { $x = $r.R - (Px 180) - $w; $y = $r.T + (Px 10) }
+    $x = [Math]::Max($r.L, [Math]::Min($x, $r.R - $w)); $y = [Math]::Max($r.T, [Math]::Min($y, $r.B - $hh))
+    $to = Get-OnScreen $x $y $w $hh (New-Object System.Drawing.Rectangle($x, $y, $w, $hh))
+    $rect = @($to[0], $to[1], $w, $hh)
+    if (-not $script:dock.Visible) { $script:dock.SetBounds($rect[0], $rect[1], $w, $hh); $script:dock.Show() }
+    elseif (($script:dockRect -join ',') -ne ($rect -join ',')) { $script:dock.SetBounds($rect[0], $rect[1], $w, $hh) }
+    $script:dockRect = $rect
+}
+
+
 # Alt+M: a hidden window that receives the hot key; tests post WM_HOTKEY to it (driver.ps1 -Action post).
 $script:hotWin = New-Object HotKeyWindow -ArgumentList ($ChipTitle + ' keys')
 $script:hotWin.add_Pressed({ try { Open-Memory } catch { Write-Log ('relay memory open failed: ' + $_.Exception.GetType().Name) } })
@@ -2799,6 +3300,7 @@ function Update-Memory([IntPtr]$h) {
         if (-not $m.statusCall) { Use-MemoryStatus $null }
     }
     if ($m.open -and ($m.claude -eq [IntPtr]::Zero -or -not [RelayNative]::IsWindow($m.claude) -or [RelayNative]::IsIconic($m.claude))) { Close-Memory }
+    try { Update-Dock $h } catch { Write-Log ('search button failed: ' + $_.Exception.GetType().Name) }
     # Alt+M is held only while the app (or this search window) is in front. Taken by another program: one try each time
     # the app comes to the front, no error; the button still works. Tests never take the real key (-AssumeFront).
     if ($m.installed -and ($front -or $m.open)) {

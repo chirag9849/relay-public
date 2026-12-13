@@ -4,6 +4,15 @@
 # $FakeBin and the RELAY_TEST_* variables exist for tests only: while $FakeBin is set no real tool runs, no real
 # program is opened and nothing is copied to the real clipboard.
 
+# Shortcuts are written and read through the Unicode shell interface (Relay\app\ShellLink.ps1, 14 Dec 2026): the
+# pack keeps it in Relay\app, an installed copy in app. Without it Get-RelayLink falls back to WScript.Shell.
+foreach ($slp in (Join-Path $PSScriptRoot 'app\ShellLink.ps1'), (Join-Path $PSScriptRoot 'Relay\app\ShellLink.ps1')) {
+    if (Test-Path -LiteralPath $slp) { . $slp; break }
+}
+if (-not (Get-Command Get-RelayLink -ErrorAction SilentlyContinue)) {
+    function Get-RelayLink([string]$Path) { return (New-Object -ComObject WScript.Shell).CreateShortcut($Path) }
+}
+
 function Say([string]$text)  { Write-Host ('  ' + $text) }
 function Warn([string]$text) { Write-Host ('  NOTE: ' + $text) -ForegroundColor Yellow }
 
@@ -39,9 +48,59 @@ function Copy-ToClipboard([string]$Text) {
     if ($IsThrowaway) { return $false }
     try { Set-Clipboard -Value $Text; return $true } catch { return $false }
 }
-function Start-Hidden([string]$Vbs) {
-    if ($FakeBin) { Write-Action ('START ' + $Vbs); return }
-    Start-Process -FilePath (Join-Path $env:WINDIR 'System32\wscript.exe') -ArgumentList ('"' + $Vbs + '"') -WorkingDirectory (Split-Path $Vbs -Parent) -WindowStyle Hidden
+# ---- how each part starts (10 Dec 2026: no VBScript). A Windows with the VBScript feature switched off has no script
+# engine for .vbs files, so nothing starts through a .vbs any more: the Python parts run pythonw.exe (no window by
+# itself), the PowerShell parts run powershell.exe with -WindowStyle Hidden. The Start-*.vbs files stay in the folder
+# for anyone who still double-clicks one; nothing here depends on them. One definition, used by the sign-in tasks,
+# the Startup and Start menu shortcuts and every starter: Exe, Arguments, Dir (the working folder), Marker (the file
+# a task or shortcut of this Relay names, so it can be told from something else).
+function Get-RelayPythonw {
+    # The pythonw.exe the installer saved (pythonw.path), else the usual place, else the one on PATH.
+    $f = Join-Path $Target 'pythonw.path'
+    if (Test-Path -LiteralPath $f) {
+        try {
+            $p = ([string](Get-Content -LiteralPath $f -TotalCount 1)).Trim()
+            if ($p -and (Test-Path -LiteralPath $p)) { return $p }
+        } catch { }
+    }
+    $own = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Programs\Python\Python314\pythonw.exe'
+    if (Test-Path -LiteralPath $own) { return $own }
+    $c = Get-Command 'pythonw.exe' -ErrorAction SilentlyContinue
+    if ($c -and $c.Source) { return $c.Source }
+    return 'pythonw.exe'
+}
+function Get-RelayLaunch([string]$Role) {
+    # $Role: 'server', 'desk' (desk helper), 'watch' (game watcher, only where gamewatch.py is installed) or 'app' (the
+    # Relay window). $null for anything else, or for the watcher where it is not installed.
+    $ps = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $hidden = '-NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File '
+    switch ($Role) {
+        'server' {
+            $m = Join-Path $Target 'server.py'
+            return [pscustomobject]@{ Role = $Role; Exe = (Get-RelayPythonw); Arguments = ('"' + $m + '" --no-browser'); Dir = $Target; Marker = $m }
+        }
+        'watch' {
+            $m = Join-Path $Target 'gamewatch.py'
+            if (-not (Test-Path -LiteralPath $m)) { return $null }
+            return [pscustomobject]@{ Role = $Role; Exe = (Get-RelayPythonw); Arguments = ('"' + $m + '"'); Dir = $Target; Marker = $m }
+        }
+        'desk' {
+            $m = Join-Path $Target 'deskhelper\DeskHelper.ps1'
+            return [pscustomobject]@{ Role = $Role; Exe = $ps; Arguments = ($hidden + '"' + $m + '" -NoAuto'); Dir = $Target; Marker = $m }
+        }
+        'app' {
+            $m = Join-Path $Target 'app\RelayApp.ps1'      # its folder is the Windows folder: an open window must not hold the install folder
+            return [pscustomobject]@{ Role = $Role; Exe = $ps; Arguments = ($hidden + '"' + $m + '"'); Dir = $env:WINDIR; Marker = $m }
+        }
+    }
+    return $null
+}
+function Start-Hidden([string]$Role) {
+    # Starts one part with no window and no VBScript. A part that is not installed is skipped.
+    $l = Get-RelayLaunch $Role
+    if (-not $l) { return }
+    if ($FakeBin) { Write-Action ('START ' + $Role + ' ' + $l.Exe + ' ' + $l.Arguments); return }
+    Start-Process -FilePath $l.Exe -ArgumentList $l.Arguments -WorkingDirectory $l.Dir -WindowStyle Hidden
 }
 function Test-ClaudeAppRunning {
     # The Claude desktop app has a window; Claude Code in a terminal does not count.
@@ -204,7 +263,7 @@ function Get-SavedVar([string]$Name) {
 function Set-UserVar([string]$Name, $Value) { Write-Action ('SETVAR ' + $Name); [Environment]::SetEnvironmentVariable($Name, $Value, $(if ($FakeBin -or $IsThrowaway) { 'Process' } else { 'User' })) }
 
 function Show-KeyLine {
-    Say 'Relay uses this key to pick models and to check replies to your Code tab, terminal and claude.ai messages, billed by Anthropic to you. Checks of replies run for two weeks only: at most Rs 400 in the first week and Rs 250 in the second, then none. Picking models costs up to Rs 300 a month. Chat text stays on this PC apart from what goes to Anthropic with this key, unless the person who gave you Relay switches on message sharing (Relay then shows you a notice first, and you can stop it at any time); otherwise only anonymous counts and daily saving totals (numbers, no words) are shared.'
+    Say 'Relay uses this key only to pick models for your Code tab, terminal and claude.ai messages, billed by Anthropic to you, up to Rs 300 a month. Learning is over: no reply is checked and nothing is paid for learning. Chat text stays on this PC apart from what goes to Anthropic with this key, unless the person who gave you Relay switches on message sharing (Relay then shows you a notice first, and you can stop it at any time); otherwise only anonymous counts and daily saving totals (numbers, no words) are shared.'
 }
 
 function Show-KeyGuide {
@@ -346,13 +405,19 @@ function Invoke-KeyStep([bool]$Skip) {
 # ---- free AI models for side work (the offload): a choice at install time, for everyone (4 Dec 2026)
 # A provider key goes only into the user environment variable its provider reads, through the one function Set-UserVar:
 # never a file, never a log, never shown. Relay itself never calls a paid model. An update never asks and never changes the choice.
-$FreeTitle = 'Use free AI models for side work (optional)'
+# 13 Dec 2026 (owner: "You can ask people to set it up or skip it"): the words a friend reads. The Mac twin is
+# relay/free_keys.py WORDS (the same lines, "this computer" for "this PC"). A yes with a working key writes
+# data\free_models.json (the copy's own choice, kept by updates); in a friend copy only that file turns free models on.
+$FreeTitle = 'Free models (optional)'
 $FreeWords = @(
-    'What it does: Claude hands small side tasks, such as summaries, rewording and boilerplate, to free AI models and checks the result. This saves your Claude usage.',
-    'What is sent: the side task, and text files from this PC that Claude passes along for it (inside your working folder only). Passwords, keys, codes, card, bank and ID numbers and health details are never sent, in a file or anywhere else.',
-    'What you need: one free key. Get it at console.groq.com (Groq: free, no card). A Gemini key and an OpenRouter key can be added too, and each can be skipped.',
+    'What it does: simple messages (rewording, summaries, short explanations) and small side tasks can be answered free by Groq or Gemini instead of Claude. This saves your Claude usage.',
+    'Private or sensitive text never leaves this PC: passwords, keys, codes, card, bank and ID numbers and health details are never sent, in a file or anywhere else.',
+    'What you need: a free Groq key (console.groq.com, no card) or a Gemini key (aistudio.google.com/apikey). Or skip this step.',
     'You can switch it off any time in the Relay window.'
 )
+$FreeGoogle = 'Google''s free Gemini tier may use the text sent to it to improve its products. Groq does not train on it.'
+$FreeAskIds = @('groq', 'gemini')    # the keys the install step asks for; an unattended run also takes OPENROUTER_API_KEY
+$script:FreeKeyNames = @()
 $FreeProviders = @(
     @{ Id = 'groq';       Var = 'GROQ_API_KEY';       Label = 'Groq';          Base = 'https://api.groq.com/openai/v1';                        Path = '/models';   Where = 'console.groq.com, free, no card' },
     @{ Id = 'gemini';     Var = 'GEMINI_API_KEY';     Label = 'Google Gemini'; Base = 'https://generativelanguage.googleapis.com/v1beta/openai'; Path = '/models';   Where = 'aistudio.google.com/apikey, free' },
@@ -404,7 +469,12 @@ function Get-FreeKeyCount {
 }
 
 function Get-FreeModelsOn {
-    # data\offload.json is what "relay offload on" and "relay offload off" write; without it config.json decides.
+    # data\free_models.json (13 Dec 2026) is the copy's own choice: on only with a saved key. Without it, data\offload.json
+    # (what "relay offload on" and "relay offload off" write), then config.json decide, as before.
+    try {
+        $fm = Get-Content -Raw -LiteralPath (Join-Path (Join-Path $Target 'data') 'free_models.json') | ConvertFrom-Json
+        if ($fm.on -is [bool]) { return ([bool]$fm.on -and ((Get-FreeKeyCount) -gt 0)) }
+    } catch { }
     try {
         $j = Get-Content -Raw -LiteralPath (Join-Path (Join-Path $Target 'data') 'offload.json') | ConvertFrom-Json
         if ($j.enabled -is [bool]) { return [bool]$j.enabled }
@@ -419,7 +489,7 @@ function Read-YesNo([string]$Prompt, [bool]$Default) {
         if ($null -eq $a) { return $null }
         if ($a -match '^\s*$') { return $Default }
         if ($a -match '^\s*(y|yes)\s*$') { return $true }
-        if ($a -match '^\s*(n|no)\s*$') { return $false }
+        if ($a -match '^\s*(n|no|s|skip)\s*$') { return $false }
         Say 'Please type y or n, or press Enter for the default.'
     }
     return $false
@@ -455,20 +525,31 @@ function Invoke-FreeKeyEntry($Prov, [string]$Seed = '') {
         if ($r.Kind -eq 'busy') { Warn ($Prov.Label + ' is busy right now (code ' + $r.Code + ').') }
         elseif ($r.Kind -eq 'offline') { Warn ('Could not reach ' + $Prov.Label + '. Check this PC''s internet connection.') }
         else { Warn ($Prov.Label + ' gave an answer I do not understand (code ' + $r.Code + ').') }
-        Warn 'The key was NOT saved, because it could not be tested. You can add it later in the Relay window ("Add or change a key").'
-        return 'bad'
+        Warn 'The key was NOT saved, because it could not be tested.'
+        # 13 Dec 2026: retry or skip, never a stop. Return tests the same key again.
+        $a = Read-Answer '  Press Enter to try again, or type S to skip: '
+        if ($null -eq $a -or $a -match '^\s*s') {
+            Say 'You can add it later in the Relay window ("Add or change a key").'
+            $Secret = $null
+            return 'bad'
+        }
     }
 }
 
 function Invoke-FreeModelsKeys {
-    # Asks for the three keys (an unattended run takes them from the environment only). Returns how many are good (new or kept).
+    # Asks for the Groq and the Gemini key (an unattended run takes all three from the environment only). Returns how many
+    # are good (new or kept); their names go to $script:FreeKeyNames (names only, for free-models-apply --providers).
+    # The Google line is said once, before the Gemini key.
     $good = 0
+    $script:FreeKeyNames = @()
+    $canAsk = [bool](Test-CanAsk)
     foreach ($p in $FreeProviders) {
         $seed = ''
-        if (-not (Test-CanAsk)) { $seed = [string](Get-SavedVar $p.Var) }
-        elseif ($p.Id -eq 'gemini') { Say 'Google may use text sent through its free tier to improve its products.' }
+        if (-not $canAsk) { $seed = [string](Get-SavedVar $p.Var); if (-not $seed) { continue } }
+        elseif ($FreeAskIds -notcontains $p.Id) { continue }
+        elseif ($p.Id -eq 'gemini') { Say $FreeGoogle }
         $res = Invoke-FreeKeyEntry $p $seed
-        if ($res -in 'ok', 'kept') { $good++ }
+        if ($res -in 'ok', 'kept') { $good++; $script:FreeKeyNames += $p.Id }
     }
     return $good
 }
@@ -478,12 +559,12 @@ function Invoke-FreeModelsChoice([string]$Switch, [bool]$IsOwner) {
     # Nothing is written and nothing is asked for no.
     if ($Switch -ne 'no') {
         foreach ($l in $FreeWords) { Say $l }
-        if ($IsOwner) { Say 'On your own copy, plain money amounts (a price, a total) may also be sent. Card, bank and account numbers never are.' }
+        if ($IsOwner) { Say 'On your own copy, text files from this PC that Claude passes along (inside your working folder only) and plain money amounts (a price, a total) may also be sent. Card, bank and account numbers never are.' }
     }
     $choice = 'no'
     if ($Switch -eq 'yes') { $choice = 'yes' }
     elseif ($Switch -ne 'no') {
-        $prompt = $(if ($IsOwner) { '  Use free AI models for side work? (Y/n) ' } else { '  Use free AI models for side work? (y/N) ' })
+        $prompt = $(if ($IsOwner) { '  Set up free models now? (Y/n) ' } else { '  Set up free models now? Type y, or press Enter to skip: ' })
         $a = Read-YesNo $prompt $IsOwner
         if ($null -eq $a) { Say 'This window cannot ask questions, so free models stay off. You can switch them on any time in the Relay window.' }
         elseif ($a) { $choice = 'yes' }
@@ -509,6 +590,360 @@ function Write-State($State) {
     } catch { }
 }
 
+# ---- the parts a friend chooses (owner, 10 Dec 2026: "options to choose which one they want and then an option to remove them
+# also. Make it simple."). The core (the server, the Relay window, the key, activation) is always installed. The choice
+# is saved in data\parts.json, so an update keeps it; the Relay window adds or removes one part (Relay-Parts.ps1).
+# relay_setup.py has the same list (PARTS); a test keeps the two the same.
+$RelayParts = @(
+    [pscustomobject]@{ Id = 'code'; Name = 'Claude Code'; Plain = 'Relay''s pick on each message in the Code tab and the terminal (hooks, tools, status line)' }
+    [pscustomobject]@{ Id = 'extras'; Name = 'Helpers for Claude Code'; Plain = 'four helper agents, two skills and Relay''s working rules in your CLAUDE.md' }
+    [pscustomobject]@{ Id = 'desk'; Name = 'Desktop app chip'; Plain = 'the Relay chip in the Claude desktop app''s Chat tab' }
+    [pscustomobject]@{ Id = 'browser'; Name = 'Browser chip'; Plain = 'the Relay chip on claude.ai in Brave or Chrome (you add it to the browser by hand)' }
+)
+$RelayAgentFiles = @('Explore.md', 'quick-edit.md', 'builder.md', 'architect.md')
+$RelaySkillNames = @('app-build-rules', 'refresh-chats')
+
+function New-RelayPartSet([bool]$On) {
+    $set = [ordered]@{}
+    foreach ($p in $RelayParts) { $set[$p.Id] = $On }
+    return $set
+}
+function ConvertFrom-RelayPartText([string]$Text) {
+    # 'all', 'none' or names like 'code,desk' -> every part, on or off. Throws a plain message for a word that is not a part.
+    $words = @(([string]$Text).ToLowerInvariant() -split '[\s,;]+' | Where-Object { $_ })
+    if ($words.Count -eq 1 -and $words[0] -eq 'all') { return (New-RelayPartSet $true) }
+    $set = New-RelayPartSet $false
+    if ($words.Count -eq 0 -or ($words.Count -eq 1 -and $words[0] -eq 'none')) { return $set }
+    foreach ($w in $words) {
+        if (-not $set.Contains($w)) { throw ('"' + $w + '" is not a part. The parts are: ' + (@($RelayParts | ForEach-Object { $_.Id }) -join ', ') + ' (or all, none).') }
+        $set[$w] = $true
+    }
+    return $set
+}
+function Format-RelayParts($Set) {
+    $on = @($RelayParts | Where-Object { $Set[$_.Id] } | ForEach-Object { $_.Id })
+    if ($on.Count) { return ($on -join ',') }
+    return 'none'
+}
+function Get-RelayPartsFile { return (Join-Path (Join-Path $Target 'data') 'parts.json') }
+function Read-RelayParts {
+    # The saved choice, or $null when there is none (an install made before parts existed). A part the file does not
+    # name (one added in a later version) counts as chosen.
+    try { $j = Get-Content -Raw -LiteralPath (Get-RelayPartsFile) -ErrorAction Stop | ConvertFrom-Json } catch { return $null }
+    if (-not $j -or -not $j.parts) { return $null }
+    $set = New-RelayPartSet $true
+    foreach ($p in $RelayParts) {
+        $v = $j.parts.($p.Id)
+        if ($null -ne $v) { $set[$p.Id] = [bool]$v }
+    }
+    return $set
+}
+function Write-RelayParts($Set) {
+    $file = Get-RelayPartsFile
+    New-Item -ItemType Directory -Force -Path (Split-Path $file -Parent) | Out-Null
+    $parts = [ordered]@{}
+    foreach ($p in $RelayParts) { $parts[$p.Id] = [bool]$Set[$p.Id] }
+    $o = [ordered]@{ version = 1; platform = 'windows'; parts = $parts }
+    $tmp = $file + '.tmp'
+    [IO.File]::WriteAllText($tmp, ($o | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
+    Move-Item -LiteralPath $tmp -Destination $file -Force
+}
+function Get-RelayParts {
+    # This run's choice ($RelayPartsNow, set by the installer or Relay-Parts.ps1), else the saved one, else every part:
+    # an install made before parts existed had every part, and an update never takes one away.
+    if ($RelayPartsNow) { return $RelayPartsNow }
+    $saved = Read-RelayParts
+    if ($saved) { return $saved }
+    return (New-RelayPartSet $true)
+}
+function Test-RelayPart([string]$Id) { return [bool]((Get-RelayParts)[$Id]) }
+
+function Read-RelayPartsChoice($Current) {
+    # The numbered list with the chosen parts ticked. Enter keeps it; numbers switch parts on or off; 'all', 'none' or
+    # names set it. Returns the choice, or $null when this window cannot ask (the caller keeps $Current).
+    $set = [ordered]@{}
+    foreach ($k in $Current.Keys) { $set[$k] = [bool]$Current[$k] }
+    for ($round = 0; $round -lt 8; $round++) {
+        $n = 0
+        foreach ($p in $RelayParts) { $n++; Say ('  ' + $n + '. [' + $(if ($set[$p.Id]) { 'x' } else { ' ' }) + '] ' + $p.Name + ': ' + $p.Plain) }
+        $a = Read-Answer '  Press Enter to keep these, or type numbers to switch parts on or off (for example: 2 4): '
+        if ($null -eq $a) { return $null }
+        $words = @(([string]$a).ToLowerInvariant() -split '[\s,;]+' | Where-Object { $_ })
+        if (-not $words.Count) { return $set }
+        if (-not @($words | Where-Object { $_ -notmatch '^\d{1,3}$' }).Count) {
+            $bad = @($words | Where-Object { [int]$_ -lt 1 -or [int]$_ -gt $RelayParts.Count })
+            if ($bad.Count) { Say ('There is no part ' + $bad[0] + '. Type a number from 1 to ' + $RelayParts.Count + '.'); continue }
+            foreach ($w in $words) { $id = $RelayParts[[int]$w - 1].Id; $set[$id] = -not $set[$id] }
+        } else {
+            try { $set = ConvertFrom-RelayPartText $a } catch { Say $_.Exception.Message; continue }
+        }
+        Say 'Now:'
+    }
+    return $set
+}
+
+# ---- shortcuts (shared by the installer and Relay-Parts.ps1). Every shortcut Relay makes carries its icon (rule 228).
+function New-StartupShortcut([string]$Path, [string]$Role, [string]$Description) {
+    # $Role as in Get-RelayLaunch. The shortcut runs pythonw.exe or powershell.exe itself (never a .vbs); one made by an
+    # older install (wscript + a .vbs) is overwritten at the same path.
+    $l = Get-RelayLaunch $Role
+    $lnk = Get-RelayLink $Path
+    $lnk.TargetPath = $l.Exe
+    $lnk.Arguments = $l.Arguments
+    $lnk.WorkingDirectory = $l.Dir
+    $lnk.Description = $Description
+    $lnk.WindowStyle = 7
+    $ico = Join-Path $Target 'app\relay.ico'
+    if (Test-Path -LiteralPath $ico) { $lnk.IconLocation = $ico }
+    $lnk.Save()
+}
+function Test-OwnShortcut([string]$Path, [string]$Folder) {
+    # True when the shortcut is Relay's own: its target or its arguments point into the install folder.
+    try {
+        $l = Get-RelayLink $Path
+        $needle = $Folder.TrimEnd('\') + '\'
+        foreach ($t in @($l.TargetPath, $l.Arguments)) {
+            if ($t -and $t.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
+        }
+    } catch { }
+    return $false
+}
+
+# ---- adding and removing one part. $Py is Find-Python's answer. Each says what it did and returns $true when the part
+# is fully added or removed. Removing touches only what Relay added: the same helper (relay_setup.py) that added an
+# entry to a Claude Code file takes it out again, and a helper file is deleted only while it is still Relay's copy.
+function Get-RelayHelper { return (Join-Path $Here 'relay_setup.py') }
+function Get-RelayExtras {
+    # The pack's Extras folder while installing, else the copy the installer keeps in the install folder.
+    foreach ($d in (Join-Path $Here 'Extras'), (Join-Path $Target 'Extras')) { if (Test-Path -LiteralPath $d) { return $d } }
+    return $null
+}
+function Get-FileSha([string]$Path) {
+    try { return (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant() } catch { return '' }
+}
+function Read-ExtrasRecord {
+    # extras_added.json: each helper file Relay put in .claude (agents\..., skills\...) and its fingerprint then.
+    $rec = @{}
+    try {
+        $j = Get-Content -Raw -LiteralPath (Join-Path $Target 'extras_added.json') -ErrorAction Stop | ConvertFrom-Json
+        foreach ($p in $j.files.PSObject.Properties) { $rec[$p.Name] = [string]$p.Value }
+    } catch { }
+    return $rec
+}
+function Write-ExtrasRecord($Rec) {
+    $file = Join-Path $Target 'extras_added.json'
+    if (-not $Rec.Count) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue; return }
+    $files = [ordered]@{}
+    foreach ($k in @($Rec.Keys | Sort-Object)) { $files[$k] = $Rec[$k] }
+    [IO.File]::WriteAllText($file, ([ordered]@{ files = $files } | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
+}
+
+function Add-RelayCode($Py) {
+    $helper = Get-RelayHelper
+    New-Item -ItemType Directory -Force -Path $ClaudeDir | Out-Null
+    $settings = Join-Path $ClaudeDir 'settings.json'
+    $out = & $Py.Exe -I $helper settings-add --settings $settings --python $Py.Exe --relay $Target --backup
+    $rc = $LASTEXITCODE
+    foreach ($l in @($out)) { Say $l }
+    if ($rc -ne 0) { Warn 'settings.json was not changed. Fix the problem above and run this installer again.' }
+    $out = & $Py.Exe -I $helper mcp-add --file (Join-Path $ProfileDir '.claude.json') --python $Py.Exe --relay $Target
+    $rc2 = $LASTEXITCODE
+    foreach ($l in @($out)) { Say $l }
+    if ($rc2 -ne 0) { Warn '.claude.json was not changed. Fix the problem above and run this installer again.' }
+    # Terminal (4 Dec 2026): Relay's status line for the `claude` command, only where there is none (yours is kept).
+    if ($env:RELAY_NO_STATUSLINE -ne '1') {
+        foreach ($l in @(& $Py.Exe -I $helper statusline-add --settings $settings --python $Py.Exe --relay $Target)) { Say $l }
+    }
+    return ($rc -eq 0 -and $rc2 -eq 0)
+}
+function Remove-RelayCode($Py) {
+    $helper = Get-RelayHelper
+    $settings = Join-Path $ClaudeDir 'settings.json'
+    foreach ($l in @(& $Py.Exe -I $helper statusline-remove --settings $settings --relay $Target)) { Say $l }
+    $out = & $Py.Exe -I $helper settings-remove --settings $settings --relay $Target
+    $rc = $LASTEXITCODE
+    foreach ($l in @($out)) { Say $l }
+    if ($rc -ne 0) { Warn 'settings.json was not changed. Remove the Relay hook entries in it by hand.' }
+    $out = & $Py.Exe -I $helper mcp-remove --file (Join-Path $ProfileDir '.claude.json') --relay $Target
+    $rc2 = $LASTEXITCODE
+    foreach ($l in @($out)) { Say $l }
+    if ($rc2 -ne 0) { Warn 'Remove "relay" under mcpServers in .claude.json by hand.' }
+    return ($rc -eq 0 -and $rc2 -eq 0)
+}
+
+function Add-RelayAgents {
+    $src = Get-RelayExtras
+    if (-not $src) { Warn 'The helper files were not found next to the setup, so no agent was added.'; return $false }
+    $dest = Join-Path $ClaudeDir 'agents'
+    New-Item -ItemType Directory -Force -Path $dest | Out-Null
+    $rec = Read-ExtrasRecord
+    foreach ($a in $RelayAgentFiles) {
+        $d = Join-Path $dest $a
+        $key = 'agents/' + $a
+        if ((Test-Path -LiteralPath $d) -and $rec.ContainsKey($key) -and $rec[$key] -eq (Get-FileSha $d)) { Say "$a : already installed" }
+        elseif (Test-Path -LiteralPath $d) { Say "$a : you already have one, kept yours" }
+        else { Copy-Item -LiteralPath (Join-Path $src ('agents\' + $a)) -Destination $d; $rec[$key] = Get-FileSha $d; Say "$a : installed" }
+    }
+    Write-ExtrasRecord $rec
+    Say 'Explore and quick-edit run on Haiku, builder on Sonnet, architect on Opus.'
+    return $true
+}
+function Add-RelayClaudeMd($Py) {
+    $src = Get-RelayExtras
+    if (-not $src) { Warn 'Relay''s rules text was not found next to the setup, so CLAUDE.md was not changed.'; return $false }
+    $out = & $Py.Exe -I (Get-RelayHelper) claude-md-add --file (Join-Path $ClaudeDir 'CLAUDE.md') --section (Join-Path $src 'claude-md-section.md')
+    $rc = $LASTEXITCODE
+    foreach ($l in @($out)) { Say $l }
+    return ($rc -eq 0)
+}
+function Add-RelaySkills {
+    $src = Get-RelayExtras
+    if (-not $src) { Warn 'The skill files were not found next to the setup, so no skill was added.'; return $false }
+    $about = @{
+        'app-build-rules' = 'It keeps RULES.md, PROGRESS.md and LOG.md up to date in each project so a new chat loses nothing.'
+        'refresh-chats'   = 'In the desktop app, Code tab, say "refresh my pinned chats": you pick which chats start again fresh and which are unpinned.'
+    }
+    $rec = Read-ExtrasRecord
+    foreach ($name in $RelaySkillNames) {
+        $skillDest = Join-Path $ClaudeDir ('skills\' + $name)
+        if (Test-Path -LiteralPath $skillDest) {
+            if (@($rec.Keys | Where-Object { $_ -like ('skills/' + $name + '/*') }).Count) { Say ($name + ': already installed.') }
+            else { Say ($name + ': you already have a skill with that name, kept yours.') }
+            continue
+        }
+        New-Item -ItemType Directory -Force -Path (Split-Path $skillDest -Parent) | Out-Null
+        Copy-Item -LiteralPath (Join-Path $src ('skills\' + $name)) -Destination $skillDest -Recurse
+        $root = (Get-Item -LiteralPath $skillDest).FullName.TrimEnd('\')
+        foreach ($f in @(Get-ChildItem -LiteralPath $skillDest -Recurse -File -Force)) {
+            $rec['skills/' + $name + '/' + $f.FullName.Substring($root.Length + 1).Replace('\', '/')] = Get-FileSha $f.FullName
+        }
+        Say ($name + ': installed. ' + $about[$name])
+    }
+    Write-ExtrasRecord $rec
+    return $true
+}
+function Remove-RelayExtras($Py) {
+    # Relay's block in CLAUDE.md, then each agent and skill file Relay added. A file that is no longer Relay's copy (you
+    # changed it, or it was yours before) stays, and is named.
+    $ok = $true
+    if ($Py) {
+        $out = & $Py.Exe -I (Get-RelayHelper) claude-md-remove --file (Join-Path $ClaudeDir 'CLAUDE.md')
+        if ($LASTEXITCODE -ne 0) { $ok = $false }
+        foreach ($l in @($out)) { Say $l }
+    } else {
+        Warn 'Python was not found, so Relay''s block in CLAUDE.md stays. Delete the lines between the relay-pack markers by hand.'
+        $ok = $false
+    }
+    $rec = Read-ExtrasRecord
+    $src = Get-RelayExtras
+    $names = [ordered]@{}
+    foreach ($k in @($rec.Keys)) { $names[$k] = $true }
+    foreach ($a in $RelayAgentFiles) { $names['agents/' + $a] = $true }
+    if ($src) {
+        foreach ($s in $RelaySkillNames) {
+            $sd = Join-Path $src ('skills\' + $s)
+            if (-not (Test-Path -LiteralPath $sd)) { continue }
+            $root = (Get-Item -LiteralPath $sd).FullName.TrimEnd('\')
+            foreach ($f in @(Get-ChildItem -LiteralPath $sd -Recurse -File -Force)) { $names['skills/' + $s + '/' + $f.FullName.Substring($root.Length + 1).Replace('\', '/')] = $true }
+        }
+    }
+    $removed = 0
+    $kept = @()
+    foreach ($k in @($names.Keys)) {
+        $path = Join-Path $ClaudeDir ($k.Replace('/', '\'))
+        if (-not (Test-Path -LiteralPath $path)) { continue }
+        $h = Get-FileSha $path
+        $ours = ($rec.ContainsKey($k) -and $rec[$k] -eq $h)
+        if (-not $ours -and $src) {
+            $orig = Join-Path $src ($k.Replace('/', '\'))
+            if (Test-Path -LiteralPath $orig) { $ours = ((Get-FileSha $orig) -eq $h) }
+        }
+        if ($ours) {
+            try { Remove-Item -LiteralPath $path -Force; $removed++ } catch { $kept += $path; $ok = $false }
+        } else { $kept += $path }
+    }
+    foreach ($s in $RelaySkillNames) {
+        # the skill folders, once empty (never one that still holds a file)
+        $sd = Join-Path $ClaudeDir ('skills\' + $s)
+        if (-not (Test-Path -LiteralPath $sd)) { continue }
+        $dirs = @(Get-ChildItem -LiteralPath $sd -Recurse -Directory -Force | Sort-Object { $_.FullName.Length } -Descending) + @(Get-Item -LiteralPath $sd)
+        foreach ($d in $dirs) { if (-not @(Get-ChildItem -LiteralPath $d.FullName -Force).Count) { Remove-Item -LiteralPath $d.FullName -Force -ErrorAction SilentlyContinue } }
+    }
+    Write-ExtrasRecord @{}
+    Say ('Removed ' + $removed + ' helper file(s) that Relay had added (agents and skills).')
+    foreach ($p in $kept) { Say ('Kept ' + $p + ': it is not the copy Relay added (yours, or changed). Delete it yourself if you do not want it.') }
+    return $ok
+}
+
+function Stop-RelayDeskHelper {
+    # Only the desk helper that runs from this install folder.
+    if ($FakeBin) { Write-Action 'STOP deskhelper'; return 0 }
+    $needle = Join-Path $Target 'deskhelper\DeskHelper.ps1'
+    $found = 0
+    foreach ($p in @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)) {
+        if (-not $p.CommandLine -or $p.ProcessId -eq $PID) { continue }
+        if ($p.Name -match '^powershell\.exe$' -and $p.CommandLine.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            try { Stop-Process -Id $p.ProcessId -Force -ErrorAction Stop; $found++ } catch { }
+        }
+    }
+    return $found
+}
+function Add-RelayDesk([bool]$Start) {
+    New-Item -ItemType Directory -Force -Path $StartupDir | Out-Null
+    New-StartupShortcut (Join-Path $StartupDir 'Relay Desk Helper.lnk') 'desk' 'Relay desk helper (click only, hidden)'
+    Say 'Created "Relay Desk Helper" in your Startup folder. It only suggests; it never switches a model without your click.'
+    $ok = $true
+    foreach ($spec in @(Get-RelayTaskSpecs | Where-Object { $_.Id -eq 'task_desk' })) {
+        try { Register-RelayStartTask $spec.Name $spec.Role $spec.Description; Say 'The desk helper now starts as soon as you sign in to Windows.' }
+        catch { Warn ('Could not add the sign-in task "' + $spec.Name + '" (' + $_.Exception.Message + '). The desk helper still starts from the Startup folder, a minute or two later.') }
+    }
+    if ($Start) { Start-Hidden 'desk'; Say 'Started the desk helper.' }
+    return $ok
+}
+function Remove-RelayDesk {
+    $ok = $true
+    $n = Stop-RelayDeskHelper
+    if ($n) { Say 'Stopped the desk helper.' }
+    $lnk = Join-Path $StartupDir 'Relay Desk Helper.lnk'
+    if ((Test-Path -LiteralPath $lnk) -and (Test-OwnShortcut $lnk $Target)) {
+        try { Remove-Item -LiteralPath $lnk -Force; Say 'Removed "Relay Desk Helper" from your Startup folder.' } catch { $ok = $false; Warn 'Could not remove "Relay Desk Helper" from your Startup folder. You can delete it yourself.' }
+    }
+    if ($DeskTaskName -and (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue)) {
+        if ((Get-RelayTaskState $DeskTaskName 'desk') -in 'ok', 'off', 'old') {
+            try { Unregister-ScheduledTask -TaskName $DeskTaskName -Confirm:$false -ErrorAction Stop; Say ('Removed the sign-in task "' + $DeskTaskName + '".') }
+            catch { $ok = $false; Warn ('Could not remove the sign-in task "' + $DeskTaskName + '". You can delete it in Task Scheduler.') }
+        }
+    }
+    return $ok
+}
+function Show-BrowserRemoveSteps {
+    Say 'A browser extension can only be removed in the browser:'
+    Say '  1. Open brave://extensions (or chrome://extensions).'
+    Say '  2. On the "Relay model picker" card, click Remove.'
+}
+
+function Invoke-RelayPart([string]$Action, [string]$Id, $Py, [bool]$Start = $true) {
+    # One part added or removed now. The caller saves the new choice. Returns $true when it was done in full.
+    $needsPy = $Id -in 'code', 'extras'
+    if ($needsPy -and -not $Py) { Warn 'Python was not found, so this part cannot be changed now.'; return $false }
+    if ($Action -eq 'add') {
+        switch ($Id) {
+            'code'    { return (Add-RelayCode $Py) }
+            'extras'  { $a = Add-RelayAgents; $b = Add-RelayClaudeMd $Py; $c = Add-RelaySkills; return ($a -and $b -and $c) }
+            'desk'    { return (Add-RelayDesk $Start) }
+            'browser' { Say ('To finish it, load the extension in your browser: open "Check Relay" in the Start menu and say Y to the browser extension steps. The folder is ' + (Join-Path $Target 'ext') + '.'); return $true }
+        }
+    } else {
+        switch ($Id) {
+            'code'    { return (Remove-RelayCode $Py) }
+            'extras'  { return (Remove-RelayExtras $Py) }
+            'desk'    { return (Remove-RelayDesk) }
+            'browser' { Show-BrowserRemoveSteps; return $true }
+        }
+    }
+    return $false
+}
+
 function Get-ServerPort {
     $port = 8765
     try { $port = [int]((Get-Content -Raw -LiteralPath (Join-Path $Target 'config.json') | ConvertFrom-Json).server.port) } catch { }
@@ -532,7 +967,85 @@ function Test-ExtensionSeen([double]$Since = 0) {
         $rows = Get-Content -Raw -LiteralPath (Join-Path $Target 'data\shown_picks.json') | ConvertFrom-Json   # no @(): it would nest the list
         foreach ($r in $rows) { if ($r.surface -eq 'extension' -and [double]$r.ts -ge $Since) { return $true } }
     } catch { }
+    # 13 Dec 2026: any browser install that said hello (data\ext_installs.json, written by ext_installs.py) counts too
+    try {
+        $j = Get-Content -Raw -LiteralPath (Join-Path $Target 'data\ext_installs.json') | ConvertFrom-Json
+        foreach ($r in @($j.installs)) { if ([double]$r.ts -ge $Since) { return $true } }
+    } catch { }
     return $false
+}
+
+# ---- the browsers and their profiles (13 Dec 2026). browsers.py (in Relay's folder) finds each Chromium browser and its profiles
+# (read only, from the browser's own Local State) and says which profile Relay saw its extension in. A browser cannot take an
+# unpacked extension silently, so "Add" only copies the folder's path, starts that browser on that profile with its extensions page
+# open and lets Relay name the first hello from it. Profile names can be a person's name: they are shown here only, never sent.
+function Get-BrowserRows {
+    # The rows of `browsers.py list --json` (id, name, page, profiles[folder, name, state], other), or nothing.
+    $bp = Join-Path $Target 'browsers.py'
+    if (-not (Test-Path -LiteralPath $bp)) { return @() }
+    if ($FakeBin -and -not $env:RELAY_BROWSERS_FAKE) { return @() }      # a test run never looks at the real browsers
+    if ($IsThrowaway -and -not $env:RELAY_BROWSERS_FAKE) { return @() }  # nor does an install into a throwaway profile (no fake tools set)
+    $py = Find-Python
+    if (-not $py) { return @() }
+    $oldEnc = $null
+    try {
+        try { $oldEnc = [Console]::OutputEncoding; [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { $oldEnc = $null }
+        $out = & $py.Exe -I $bp list --json --relay $Target 2>$null
+        if ($LASTEXITCODE -ne 0 -or -not $out) { return @() }
+        return @((($out -join '') | ConvertFrom-Json))
+    } catch { return @() }
+    finally { if ($oldEnc) { try { [Console]::OutputEncoding = $oldEnc } catch { } } }
+}
+function Get-BrowserLabel($B, $P) {
+    if (@($B.profiles).Count -gt 1 -or [string]$P.name -ne 'Default') { return ([string]$B.name + ' - ' + [string]$P.name) }
+    return [string]$B.name
+}
+function Invoke-BrowserAdd($B, $P) {
+    # Copies the extension folder's path and opens that browser profile's extensions page. Returns $true when it opened.
+    $py = Find-Python
+    if (-not $py) { Warn 'Python was not found, so the browser could not be opened.'; return $false }
+    $oldEnc = $null
+    try {
+        try { $oldEnc = [Console]::OutputEncoding; [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { $oldEnc = $null }
+        $out = & $py.Exe -I (Join-Path $Target 'browsers.py') add ([string]$B.id) ([string]$P.folder) --relay $Target 2>$null
+        $res = (($out -join '') | ConvertFrom-Json)
+    } catch { Warn 'The browser could not be opened.'; return $false }
+    finally { if ($oldEnc) { try { [Console]::OutputEncoding = $oldEnc } catch { } } }
+    if (-not $res.ok) { Warn ([string]$res.why); return $false }
+    if ($res.copied) { Say ('Copied to the clipboard: ' + $res.path) } else { Say ('The folder is: ' + $res.path) }
+    foreach ($l in @($res.steps)) { Say ([string]$l) }
+    return $true
+}
+function Wait-BrowserSeen([string]$BrowserId, [string]$Folder, [int]$Seconds) {
+    # Polls until Relay saw that browser profile's extension. $true when it did.
+    $end = (Get-Date).AddSeconds($Seconds)
+    do {
+        foreach ($b in @(Get-BrowserRows)) {
+            if ($b.id -ne $BrowserId) { continue }
+            foreach ($p in @($b.profiles)) { if ($p.folder -eq $Folder -and $p.state -eq 'seen') { return $true } }
+        }
+        Start-Sleep -Seconds 2
+    } while ((Get-Date) -lt $end)
+    return $false
+}
+function Invoke-BrowserSteps($Rows, $State) {
+    # One browser profile after another, each skippable (n = not this one, s = stop asking). Returns $true when it ran.
+    $any = $false
+    foreach ($b in @($Rows)) {
+        foreach ($p in @($b.profiles)) {
+            if ($p.state -eq 'seen') { Say ((Get-BrowserLabel $b $p) + ': Relay already saw the extension working. Skipped.'); $State.extension = 'seen'; continue }
+            $a = Read-Answer ('  Add Relay to ' + (Get-BrowserLabel $b $p) + '? (Y/n, S = skip the rest) ')
+            if ($null -eq $a -or $a -match '^\s*s') { return $any }
+            if ($a -match '^\s*n') { continue }
+            $any = $true
+            Say 'This one is done by you, in that browser. About 2 minutes.'
+            if (-not (Invoke-BrowserAdd $b $p)) { continue }
+            $null = Wait-Enter '  Press Enter when the card "Relay model picker" is there: '
+            if (Wait-BrowserSeen ([string]$b.id) ([string]$p.folder) 20) { $State.extension = 'seen'; Say ((Get-BrowserLabel $b $p) + ': Relay saw the extension work.') }
+            else { Say ((Get-BrowserLabel $b $p) + ': Relay did not hear from it yet. If the card is there, open https://claude.ai once; Check Relay shows it later.') }
+        }
+    }
+    return $any
 }
 
 # ---- the two steps only you can do
@@ -544,6 +1057,20 @@ function Invoke-ExtensionStep([bool]$ServerUp, [double]$Since, $State) {
         Say ('This window cannot wait for you, so the extension is left for later. Folder to load: ' + $extDir)
         $State.extension = 'later'; return
     }
+    # 13 Dec 2026: every Chromium browser found, and each profile of it, one after another (each skippable). With none found
+    # (or no browsers.py) the old by-hand steps below run as before.
+    $rows = @(Get-BrowserRows)
+    if ($rows.Count) {
+        Say ('Relay found ' + $rows.Count + ' browser' + $(if ($rows.Count -gt 1) { 's' } else { '' }) + ' on this PC. You can add the extension to each profile you use, and skip any.')
+        $ran = Invoke-BrowserSteps $rows $State
+        if ($State.extension -eq 'seen') { return }
+        if ($ran) { $State.extension = 'later'; Say 'Left for later. Check Relay in the Start menu or the Browsers card in the Relay window shows what is missing.'; return }
+        $State.extension = 'later'; Say 'Nothing was added. You can add a browser any time in the Relay window (Browsers).'; return
+    }
+    Invoke-ExtensionStepManual $ServerUp $Since $State
+}
+function Invoke-ExtensionStepManual([bool]$ServerUp, [double]$Since, $State) {
+    $extDir = Join-Path $Target 'ext'
     Say 'This one is done by you, in your browser. About 2 minutes. I wait for you after each part.'
     Say 'First I will copy the extension folder''s path to the clipboard (this replaces whatever you copied before) and open the folder.'
     $null = Wait-Enter '  Press Enter to continue: '
@@ -644,10 +1171,13 @@ function Invoke-ProfileStep($State) {
 # ---- the sign-in tasks (Windows runs Startup shortcuts last, minutes after sign-in; a task starts at once)
 # One code path makes every one of them: the server's, the desk helper's and the game watcher's. The Startup shortcuts stay
 # as the fallback; a second copy never runs (the server's port, the desk helper's and the watcher's mutex).
-function Register-RelayStartTask([string]$Name, [string]$Vbs, [string]$Description = 'Starts the Relay server (hidden) when you sign in to Windows.') {
-    # A per-user task needs no administrator rights. -Force replaces the one an earlier install made.
+function Register-RelayStartTask([string]$Name, [string]$Role, [string]$Description = 'Starts the Relay server (hidden) when you sign in to Windows.') {
+    # A per-user task needs no administrator rights. -Force replaces the one an earlier install made, so an update turns a
+    # task that ran wscript and a .vbs into one that runs pythonw.exe or powershell.exe directly (no VBScript needed).
+    $l = Get-RelayLaunch $Role
+    if (-not $l) { throw ('Relay has no part called ' + $Role + ' installed.') }
     $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-    $a = New-ScheduledTaskAction -Execute (Join-Path $env:WINDIR 'System32\wscript.exe') -Argument ('"' + $Vbs + '"') -WorkingDirectory (Split-Path $Vbs -Parent)
+    $a = New-ScheduledTaskAction -Execute $l.Exe -Argument $l.Arguments -WorkingDirectory $l.Dir
     $t = New-ScheduledTaskTrigger -AtLogOn -User $me
     $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
     $p = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Limited
@@ -656,30 +1186,38 @@ function Register-RelayStartTask([string]$Name, [string]$Vbs, [string]$Descripti
 
 function Get-RelayTaskSpecs {
     # The sign-in tasks this run is about. A task whose name is empty (a throwaway run) is left out. The game watcher is
-    # not in the pack: it has a task only where its Start-GameWatch.vbs is in the install folder.
+    # not in the pack: it has a task only where its gamewatch.py is in the install folder.
     $specs = @()
     if ($TaskName) {
-        $specs += [pscustomobject]@{ Id = 'task_server'; Name = $TaskName; Vbs = (Join-Path $Target 'Start-RelayServer.vbs')
+        $specs += [pscustomobject]@{ Id = 'task_server'; Name = $TaskName; Role = 'server'
             Label = 'Relay server starts at sign-in'; Description = 'Starts the Relay server (hidden) when you sign in to Windows.' }
     }
-    if ($DeskTaskName) {
-        $specs += [pscustomobject]@{ Id = 'task_desk'; Name = $DeskTaskName; Vbs = (Join-Path $Target 'Start-DeskHelper.vbs')
+    if ($DeskTaskName -and (Test-RelayPart 'desk')) {      # only while the desktop app chip is one of the chosen parts
+        $specs += [pscustomobject]@{ Id = 'task_desk'; Name = $DeskTaskName; Role = 'desk'
             Label = 'Desk helper starts at sign-in'; Description = 'Starts the Relay desk helper (hidden, click only) when you sign in to Windows.' }
     }
-    if ($WatchTaskName -and (Test-Path -LiteralPath (Join-Path $Target 'Start-GameWatch.vbs'))) {
-        $specs += [pscustomobject]@{ Id = 'task_watch'; Name = $WatchTaskName; Vbs = (Join-Path $Target 'Start-GameWatch.vbs')
+    if ($WatchTaskName -and (Get-RelayLaunch 'watch')) {
+        $specs += [pscustomobject]@{ Id = 'task_watch'; Name = $WatchTaskName; Role = 'watch'
             Label = 'Game watcher starts at sign-in'; Description = 'Starts the Relay game watcher (hidden) when you sign in to Windows.' }
     }
     return $specs     # callers wrap it in @()
 }
 
-function Get-RelayTaskState([string]$Name, [string]$Vbs) {
-    # 'ok' (there, starts this Relay's file, not switched off), 'off' (there but disabled), 'other' (the name is used for
-    # something else), 'missing', or 'unavailable' (this Windows has no Task Scheduler commands).
+function Get-RelayTaskState([string]$Name, [string]$Role) {
+    # 'ok' (there, starts this Relay's part directly, not switched off), 'off' (there but disabled), 'old' (made by an
+    # older install: it runs wscript and a .vbs from this folder, which a Windows without VBScript cannot start; setup
+    # and Check Relay replace it), 'other' (the name is used for something else), 'missing', or 'unavailable' (this
+    # Windows has no Task Scheduler commands).
     if (-not (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue)) { return 'unavailable' }
     try { $t = Get-ScheduledTask -TaskName $Name -ErrorAction Stop } catch { return 'missing' }
-    $ours = @($t.Actions | Where-Object { $_.Arguments -and $_.Arguments.IndexOf($Vbs, [StringComparison]::OrdinalIgnoreCase) -ge 0 })
-    if (-not $ours.Count) { return 'other' }
+    $l = Get-RelayLaunch $Role
+    $folder = $Target.TrimEnd('\') + '\'
+    $ours = @($t.Actions | Where-Object { $l -and $_.Arguments -and $_.Arguments.IndexOf($l.Marker, [StringComparison]::OrdinalIgnoreCase) -ge 0 })
+    if (-not $ours.Count) {
+        $older = @($t.Actions | Where-Object { $_.Arguments -and $_.Arguments -match '\.vbs' -and $_.Arguments.IndexOf($folder, [StringComparison]::OrdinalIgnoreCase) -ge 0 })
+        if ($older.Count) { return 'old' }
+        return 'other'
+    }
     if ([string]$t.State -eq 'Disabled') { return 'off' }
     return 'ok'
 }
@@ -765,27 +1303,30 @@ function Get-RelayChecks($State, [string]$KeyResult = '', [bool]$KeyRequired = $
     $port = Get-ServerPort
     if (-not $ServerExpected) { $list += New-Check 'server' 'Relay server' 'NOT YET' 'not started in this run (-NoStart). It starts when you sign in to Windows.' }
     elseif (Test-ServerUp $port 0) { $list += New-Check 'server' 'Relay server' 'OK' ('answers on port ' + $port + '.') }
-    else { $list += New-Check 'server' 'Relay server' 'NOT YET' ('does not answer on port ' + $port + '.') ('Open Check Relay and say Y to start it, or sign out of Windows and in again, or double-click Start-RelayServer.vbs in ' + $Target + '.') $true }
+    else { $list += New-Check 'server' 'Relay server' 'NOT YET' ('does not answer on port ' + $port + '.') ('Open Check Relay and say Y to start it, or sign out of Windows and in again.') $true }
     # Sign-in tasks (never blocking: the Startup shortcuts start Relay too, only later)
     foreach ($spec in @(Get-RelayTaskSpecs)) {
-        $ts = Get-RelayTaskState $spec.Name $spec.Vbs
+        $ts = Get-RelayTaskState $spec.Name $spec.Role
         $fixTask = 'Open "Check Relay" in the Start menu and say Y to add it, or run the setup again. Until then the Startup folder starts it, a minute or two after you sign in.'
         switch ($ts) {
             'ok'          { $list += New-Check $spec.Id $spec.Label 'OK' ('the task "' + $spec.Name + '" starts it when you sign in.') }
             'missing'     { $list += New-Check $spec.Id $spec.Label 'NOT YET' ('the task "' + $spec.Name + '" is not there.') $fixTask }
             'off'         { $list += New-Check $spec.Id $spec.Label 'NOT YET' ('the task "' + $spec.Name + '" is switched off.') $fixTask }
+            'old'         { $list += New-Check $spec.Id $spec.Label 'NOT YET' ('the task "' + $spec.Name + '" still starts it through a .vbs file, which this Windows may not be able to run.') $fixTask }
             'other'       { $list += New-Check $spec.Id $spec.Label 'NOT YET' ('a task named "' + $spec.Name + '" exists but starts something else.') 'Run the setup again; it replaces that task. Until then the Startup folder starts it.' }
             default       { $list += New-Check $spec.Id $spec.Label 'NOT TESTED' 'this Windows has no Task Scheduler commands. The Startup folder starts it.' }
         }
     }
-    # Hooks
+    # Hooks, the terminal line and the Claude Code version: only while the Claude Code part is chosen
+    $withCode = Test-RelayPart 'code'
     $hooksOk = $false
     try { $hooksOk = ((Get-Content -Raw -LiteralPath (Join-Path $ClaudeDir 'settings.json')) -match 'route_hook\.py') } catch { }
-    if ($hooksOk) { $list += New-Check 'hooks' 'Claude Code hooks' 'OK' 'Relay is in your Claude Code settings.' }
+    if (-not $withCode) { }
+    elseif ($hooksOk) { $list += New-Check 'hooks' 'Claude Code hooks' 'OK' 'Relay is in your Claude Code settings.' }
     else { $list += New-Check 'hooks' 'Claude Code hooks' 'NOT YET' 'Relay is not in your Claude Code settings.' 'Run the setup again; read what it says in step "Adding Relay to your Claude Code settings".' $true }
     # Terminal status line (4 Dec 2026): information only, never blocking. Yours is never replaced.
     $sl = ''
-    if ($Py -and $hooksOk) { try { $sl = ((& $Py.Exe -I (Join-Path $Here 'relay_setup.py') statusline-check --settings (Join-Path $ClaudeDir 'settings.json') --relay $Target) -join '') -replace '^STATUSLINE: ', '' } catch { } }
+    if ($withCode -and $Py -and $hooksOk) { try { $sl = ((& $Py.Exe -I (Join-Path $Here 'relay_setup.py') statusline-check --settings (Join-Path $ClaudeDir 'settings.json') --relay $Target) -join '') -replace '^STATUSLINE: ', '' } catch { } }
     switch ($sl) {
         'relay'         { $list += New-Check 'terminal' 'Relay in the terminal' 'OK' 'the status line shows Relay''s pick.' }
         'relay-wrapped' { $list += New-Check 'terminal' 'Relay in the terminal' 'OK' 'your status line first, Relay''s pick under it.' }
@@ -794,7 +1335,7 @@ function Get-RelayChecks($State, [string]$KeyResult = '', [bool]$KeyRequired = $
         default         { }
     }
     # Claude Code version (autoCompactWindow needs 2.1.288 or later). Not run in test runs: it would call the real claude.
-    if ($MayInstall -and -not $FakeBin) {
+    if ($withCode -and $MayInstall -and -not $FakeBin) {
         $ccFile = Join-Path $Target 'claude_code_update.py'
         $cc = $null
         if ($Py -and (Test-Path -LiteralPath $ccFile)) { try { $cc = ((& $Py.Exe -I $ccFile --check) -join "`n") | ConvertFrom-Json } catch { } }
@@ -814,17 +1355,34 @@ function Get-RelayChecks($State, [string]$KeyResult = '', [bool]$KeyRequired = $
         if ($lack.Count) { $list += New-Check 'plugins' 'Plugins (claude-mem, superpowers, karpathy)' 'NOT YET' ('missing: ' + ($lack -join ', ')) 'Run the setup again and answer Y at the question about extra tools.' }
         else { $list += New-Check 'plugins' 'Plugins (claude-mem, superpowers, karpathy)' 'OK' 'all installed.' }
     }
-    # By hand
+    # By hand: the extension only for the browser chip; the Profile text for either chip
+    $withBrowser = Test-RelayPart 'browser'
     $ext = [string]$State.extension
     if (-not $ext -and (Test-ExtensionSeen 0)) { $ext = 'seen' }
     $extFix = 'Open "Check Relay" in the Start menu and say Y to the browser extension steps. The folder to load is ' + (Join-Path $Target 'ext') + '.'
-    if ($ext -eq 'seen') { $list += New-Check 'extension' 'Browser extension (by hand)' 'OK' 'Relay saw it working.' }
+    if (-not $withBrowser) { }
+    elseif ($ext -eq 'seen') { $list += New-Check 'extension' 'Browser extension (by hand)' 'OK' 'Relay saw it working.' }
     elseif ($ext -eq 'done') { $list += New-Check 'extension' 'Browser extension (by hand)' 'OK' 'you said it is done. Relay could not see it yet.' }
     else { $list += New-Check 'extension' 'Browser extension (by hand)' 'NOT YET' 'not loaded in the browser yet.' $extFix }
+    # one line per Chromium browser found (13 Dec 2026): which of its profiles Relay saw. Optional, so never NOT YET.
+    if ($withBrowser) {
+        foreach ($b in @(Get-BrowserRows)) {
+            $seenIn = @(@($b.profiles) | Where-Object { $_.state -eq 'seen' } | ForEach-Object { [string]$_.name })
+            $lacking = @(@($b.profiles) | Where-Object { $_.state -ne 'seen' } | ForEach-Object { [string]$_.name })
+            if ($seenIn.Count) {
+                $note = 'Relay saw it in: ' + ($seenIn -join ', ') + '.'
+                if ($lacking.Count) { $note += ' Not added (optional): ' + ($lacking -join ', ') + '.' }
+                $list += New-Check ('extension-' + $b.id) ('Browser: ' + $b.name) 'OK' $note
+            } else {
+                $list += New-Check ('extension-' + $b.id) ('Browser: ' + $b.name) 'OK' 'not added here (optional). Press Add next to a profile in the Relay window (Browsers), or say Y to the browser steps.'
+            }
+        }
+    }
     $prof = [string]$State.profile
     $profSeen = Test-ProfileSeen
     $profFix = 'Open "Check Relay" in the Start menu and say Y to the Profile text step. The text is in ' + (Join-Path $Target 'Chat-Tab-Instructions.txt') + '.'
-    if ($profSeen -eq 'match') { $list += New-Check 'profile' 'Profile text in Claude (by hand)' 'OK' 'Relay saw it in your Claude profile.' }
+    if (-not ($withBrowser -or (Test-RelayPart 'desk'))) { }
+    elseif ($profSeen -eq 'match') { $list += New-Check 'profile' 'Profile text in Claude (by hand)' 'OK' 'Relay saw it in your Claude profile.' }
     elseif ($profSeen -eq 'old') { $list += New-Check 'profile' 'Profile text in Claude (by hand)' 'NOT YET' 'your Claude profile has an older Relay text.' $profFix }
     elseif ($prof -in 'done', 'seen') { $list += New-Check 'profile' 'Profile text in Claude (by hand)' 'OK' 'you said it is saved. Relay has not seen it yet (it looks when claude.ai is open with the extension).' }
     else { $list += New-Check 'profile' 'Profile text in Claude (by hand)' 'NOT YET' 'not pasted yet.' $profFix }
@@ -842,12 +1400,21 @@ function Show-RelayChecks($List) {
     }
 }
 
+function Test-CheckBlocks($C) {
+    # True when this row is a failure that makes the run exit 1. The by-hand rows (extension, extension-<browser>, profile)
+    # never do, whatever they were made with.
+    if ([string]$C.Id -in 'extension', 'profile' -or [string]$C.Id -like 'extension-*') { return $false }
+    return [bool]($C.Status -eq 'NOT YET' -and $C.Blocking)
+}
+
 function Get-Verdict($List, [bool]$Stopped = $false) {
     # @{ Line; Code }. The one line the window ends on.
-    $blocking = @($List | Where-Object { $_.Status -eq 'NOT YET' -and $_.Blocking } | ForEach-Object { $_.Label.ToLower() })
-    $left = @($List | Where-Object { $_.Status -ne 'OK' -and -not ($_.Status -eq 'NOT YET' -and $_.Blocking) } | ForEach-Object { $_.Label.ToLower() })
+    # The by-hand rows (the browser extension and the Profile text) are only ever information: a person does them later, so
+    # NOT YET there never makes the exit code non-zero, whatever a row says (13 Dec 2026).
+    $blocking = @($List | Where-Object { Test-CheckBlocks $_ } | ForEach-Object { $_.Label.ToLower() })
+    $left = @($List | Where-Object { $_.Status -ne 'OK' -and -not (Test-CheckBlocks $_) } | ForEach-Object { $_.Label.ToLower() })
     if ($blocking.Count) {
-        $what = (@($List | Where-Object { $_.Status -eq 'NOT YET' -and $_.Blocking } | ForEach-Object { $_.Label }) -join ', ')
+        $what = (@($List | Where-Object { Test-CheckBlocks $_ } | ForEach-Object { $_.Label }) -join ', ')
         return @{ Line = ('Relay is NOT fully installed: ' + $what + '. Fix the lines marked NOT YET above (the "To fix" line says how), then run the setup again; what is done is kept.'); Code = 1 }
     }
     if ($left.Count) {

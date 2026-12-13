@@ -54,6 +54,7 @@ import activation
 import pause as pause_mod
 import picker
 import profile_check
+import ext_installs
 import ext_version
 import relay as relay_core
 import usage_index
@@ -86,7 +87,9 @@ DISCONNECT_ERRORS = (BrokenPipeError, ConnectionResetError, ConnectionAbortedErr
 V3_PATHS = {"/route": "_route", "/handover": "_handover", "/event": "_event",
             "/draft": "_draft_post", "/api/pause": "_pause_post", "/api/resume": "_resume_post",
             "/turn_done": "_turn_done", "/chat_turn": "_chat_turn", "/sent": "_sent", "/api/picker": "_picker_post",
-            "/profile_check": "_profile_check_post", "/ext_hello": "_ext_hello_post"}
+            "/profile_check": "_profile_check_post", "/ext_hello": "_ext_hello_post",
+            "/free_answer": "_free_answer",       # rule 237: refused while paused (not in PAUSED_OK)
+            "/free_brain": "_free_brain"}         # rule 238: the free brain's decision; refused while paused too
 V3_GET_PATHS = {"/draft": "_draft_get", "/api/pause": "_pause_get", "/rating_due": "_rating_due",
                 "/api/picker": "_picker_get", "/api/profile_text": "_profile_text_get",   # v4: same origin rule as the POSTs
                 "/memory/status": "_memory_status", "/memory/search": "_memory_search"}   # J22: Relay Memory from the chip
@@ -99,7 +102,7 @@ _MEMORY_QUERY = re.compile(r"(/memory/[A-Za-z_]*)\?.*?(?=\sHTTP/|\"\s|\"$|$)")
 # but the extension's, so a page can no longer start a search or Chat Search's page with a plain GET (an <img>,
 # a link or a no-cors fetch). Browsers also mark such requests Sec-Fetch-Site cross-site / same-site: refused too.
 MEMORY_CLIENT_HEADER = "X-Relay-Client"
-MEMORY_CLIENTS = {"extension", "deskhelper"}
+MEMORY_CLIENTS = {"extension", "deskhelper", "code-tab"}   # code-tab: the Code tab mod's Free answer (rule 237)
 CROSS_SITE = {"cross-site", "same-site"}
 CHAT_TURN_MAX_BODY = 512 * 1024     # one finished Chat tab turn
 # While paused these POSTs still get their own quiet answer; every other one is refused (rule 202).
@@ -546,7 +549,10 @@ class RelayHandler(BaseHTTPRequestHandler):
         readable = 1 if pasted.strip() and len(pasted) >= req["pasted_chars"] and req["attachments"] else 0
         with picker.pinned(kind, req["attachments"] - readable):
             plan = self.server.route_plan(req)
-        plan["picker"] = kind
+        if picker.fixed():
+            plan.pop("picker", None)     # one picker (rule 236): without the field neither chip shows the picker buttons
+        else:
+            plan["picker"] = kind
         try:
             import judge          # the pick he was shown (a hash of the typed text), so the judge can check it later
             import chat_capture
@@ -574,7 +580,45 @@ class RelayHandler(BaseHTTPRequestHandler):
                 chat_capture.note_read(judge.prompt_key(body["text"]), (plan.get("v5") or {}).get("read"))
         except Exception:
             pass
+        if not plan.get("paused") and not _failed(plan):
+            try:                  # rule 237: may this draft get a free answer? (no field while the switch is off)
+                offer = self.server.free_offer(req, typed, pasted, plan)
+                if offer is not None:
+                    plan["free_answer"] = offer
+            except Exception:
+                pass
+            self.server.free_brain_note(req, typed, pasted, plan)   # rule 238: counts only, never raises
         self._send_json(200, plan)
+
+    def _free_brain(self):
+        """Rule 238: the free brain's one decision for a draft, for the desk helper and the Code tab chip.
+        {text, surface: chat | desktop_chat | code, files, prior_turns} -> the decision {verdict, kind, reason,
+        pieces, context_needed, private} plus offer (a free answer may be offered now) and enabled. The extension or
+        the desk helper only (the /memory rule); refused while paused. Counts only are kept, never the text."""
+        if not self._memory_caller_ok():
+            return
+        body = self._read_json_body()
+        if not isinstance(body, dict) or not isinstance(body.get("text"), str):
+            raise BadRequest("send {text, surface, files, prior_turns}")
+        self._send_json(200, self.server.free_brain_decide(body))
+
+    def _free_answer(self):
+        """Rule 237: a free cloud model answers the draft on his click. The extension or the desk helper only (the
+        /memory rule); refused while paused (_locked). Nothing is sent to Claude, typed into the box or logged as
+        text. op "answer": {text, pasted, first, chat_tokens, attachments, current, surface};
+        op "verdict": {id, verdict: "copied" | "not_good"}."""
+        if not self._memory_caller_ok():
+            return
+        body = self._read_json_body()
+        if not isinstance(body, dict) or body.get("op") not in ("answer", "verdict"):
+            raise BadRequest('send {op: "answer", text} or {op: "verdict", id, verdict}')
+        fa = self.server.free_answerer()
+        if body["op"] == "verdict":
+            self._send_json(200, fa.verdict(body.get("id"), body.get("verdict")))
+            return
+        if not isinstance(body.get("text"), str):
+            raise BadRequest("text must be a string")
+        self._send_json(200, fa.answer(body))
 
     def _sent(self):
         """The desk helper: he sent a Code tab message, and this pick was on the chip. Nothing is printed or logged."""
@@ -635,7 +679,10 @@ class RelayHandler(BaseHTTPRequestHandler):
         self._send_json(200, pause_mod.state(self.server.clock(), self.server.data_dir))
 
     def _picker_state(self) -> dict:
-        return {"picker": picker.current(self.server.data_dir), "choices": list(picker.KINDS)}
+        kind = picker.current(self.server.data_dir)
+        if picker.fixed():
+            return {"picker": kind, "choices": [kind], "fixed": True}
+        return {"picker": kind, "choices": list(picker.KINDS)}
 
     def _picker_get(self):
         self._send_json(200, self._picker_state())
@@ -677,6 +724,10 @@ class RelayHandler(BaseHTTPRequestHandler):
             raise BadRequest(str(e))
         except OSError:
             raise BadRequest("could not save the extension version", 500)
+        try:     # which browser and install said it (13 Dec 2026): never fails the hello
+            ext_installs.record(body, self.server.data_dir, self.server.clock())
+        except Exception:      # noqa: BLE001
+            pass
         self._send_json(200, {"ok": True, "version": row["version"]})
 
     def _pause_post(self):
@@ -1085,7 +1136,80 @@ class RelayHTTPServer(ThreadingHTTPServer):
         self._draft_lock = threading.Lock()
         self.effort_ratings = None       # v4.1: None = read data/effort_ratings.json; tests inject a dict
         self._code_rating = None
+        self.free_answer = None          # rule 237: a free_answer.Answerer; None = made on first use (tests inject)
+        self._free_lock = threading.Lock()
         super().__init__(address, RelayHandler)
+
+    def free_answerer(self):
+        with self._free_lock:
+            if self.free_answer is None:
+                import free_answer
+                self.free_answer = free_answer.Answerer(self._v3_config, self.data_dir, clock=self.clock)
+            return self.free_answer
+
+    def free_offer(self, req: dict, typed: str, pasted: str, plan: dict):
+        """The plan's "free_answer" field, or None while the switch is off. Fails closed (None)."""
+        try:
+            import free_answer
+            if not free_answer.enabled(self._v3_config()):
+                return None
+            return self.free_answerer().offer(req, typed, pasted, plan)
+        except Exception:
+            return None
+
+    def free_brain_decide(self, body: dict) -> dict:
+        """POST /free_brain (rule 238). Fails closed: an error is a "claude" decision with offer false."""
+        try:
+            import free_brain
+            cfg = self._v3_config()
+            text = body["text"][:200_000]
+            surface = free_brain.norm_surface(body.get("surface"))
+            files = body.get("files")
+            if not (isinstance(files, (int, list)) and not isinstance(files, bool)):
+                files = 0
+            prior = body.get("prior_turns") if isinstance(body.get("prior_turns"), list) else None
+            d = free_brain.decide(text, surface, files=files, prior_turns=prior, cfg=cfg)
+            on = free_brain.enabled(cfg)
+            keys = False
+            if on and d.get("verdict") == "free":
+                try:
+                    import free_answer
+                    fa = self.free_answerer()
+                    keys = free_answer.enabled(cfg) and fa.keys_ready(cfg, free_brain.privacy_level(cfg) == "strict")
+                except Exception:
+                    keys = False
+            out = {k: d[k] for k in ("verdict", "kind", "reason", "pieces", "context_needed", "private")}
+            out["code"] = d.get("code")
+            out["offer"] = free_brain.offer(d, cfg, keys)
+            out["enabled"] = on
+            if on:
+                free_brain.record(d, surface, key=free_brain.text_key(text), source="free_brain", cfg=cfg,
+                                  now=self.clock(), data_dir_=self.data_dir)
+            return out
+        except Exception:
+            return {"verdict": "claude", "kind": "other", "reason": "Relay could not decide; Claude answers.",
+                    "pieces": [], "context_needed": False, "private": True, "code": "error", "offer": False,
+                    "enabled": False}
+
+    def free_brain_note(self, req: dict, typed: str, pasted: str, plan: dict) -> None:
+        """/route records the free brain's decision for the draft (counts only; the same hash as the hook and the
+        button, so a message counts once). Only with free_brain.enabled. Never raises."""
+        try:
+            import free_brain
+            cfg = self._v3_config()
+            if not free_brain.enabled(cfg):
+                return
+            import free_answer
+            whole = free_answer.task_text(typed, pasted)      # the same text, so the same hash, as the button
+            readable = 1 if (pasted or "").strip() and int(req.get("attachments") or 0) else 0
+            files = max(0, int(req.get("attachments") or 0) - readable) + len(req.get("files") or [])
+            surface = free_brain.norm_surface(req.get("surface"))
+            d = free_brain.decide(whole, surface, files=files, cfg=cfg)
+            fa = plan.get("free_answer") if isinstance(plan.get("free_answer"), dict) else {}
+            free_brain.record(d, surface, claude_inr=fa.get("claude_inr"), key=free_brain.text_key(whole),
+                              source="route", cfg=cfg, now=self.clock(), data_dir_=self.data_dir)
+        except Exception:
+            pass
 
     def _ratings_path(self) -> Path:
         """His own effort ratings, or the blend with the shared table when shared learning is on (rule 78)."""
@@ -1771,6 +1895,11 @@ def main(argv=None, relay_factory=None) -> int:
     start_claude_mem(DATA_DIR)
     start_chatsearch(DATA_DIR)
     start_picker_shadow(httpd, DATA_DIR)
+    try:
+        import icon_refresh
+        icon_refresh.start(DATA_DIR)      # 13 Dec 2026: the shortcuts show the current icon after an update (Windows only)
+    except Exception:
+        pass
 
     real_port = httpd.server_address[1]
     url = f"http://127.0.0.1:{real_port}"

@@ -1,12 +1,18 @@
 <#
   The Relay window: is Relay working, is there an update, is the setup complete. Opened by the Relay icon on the Desktop
-  (Start-RelayApp.vbs). It decides nothing itself: the update is updater.py, the pause is pause.py, the list is
+  (started by powershell.exe -File app\RelayApp.ps1, no VBScript). It decides nothing itself: the update is updater.py, the pause is pause.py, the list is
   Check-Relay.ps1. Every check runs in a hidden process, so the window never freezes. Opening it never tests the
   Anthropic key; "Check again" does. Without activation_policy.json there is no version card. The key row's Change
   button opens Check-Relay.ps1 -Only key: the new key is tested, then saved, and Relay uses it at once.
-  The Free models card shows On or Off and what went today (`relay offload status`, run hidden), switches it with
-  `relay offload on|off`, and "Add or change a key" tests one key with one tiny free call and keeps it (Check-Relay.ps1 -Only freekey).
+  The Free models card shows On or Off and what went today (`relay free status`, run hidden; the owner's copy
+  `relay offload status`), switches it with `relay free on|off` (owner: `relay offload on|off`), and "Add or change a key" tests one key with one tiny free call and keeps it (Check-Relay.ps1 -Only freekey).
+  The Browsers card (13 Dec 2026, only where browsers.py is): each Chromium browser found on this PC and each of its profiles, with
+  Seen or Not yet and an Add button. Add copies the extension folder's path, starts that browser on that profile with its
+  extensions page open (browsers.py add), and the card then looks every 4 s for 90 s until Relay hears from the new install.
+  Profile names are shown here only, never sent anywhere.
   The Memory button (only where chatsearch_bridge.py is) runs `chatsearch page open` hidden and shows one plain line.
+  Parts (10 Dec 2026, only where the installer put Relay-Parts.ps1): each part a friend can choose, Installed or Not
+  installed, with Add or Remove. The button runs Relay-Parts.ps1 hidden (Remove asks first), then the list is read again.
   -Shot <png> is for tests: no window; it waits for the checks, presses -Press (button names), writes the picture and
   <png>.json, and ends.
 #>
@@ -22,6 +28,7 @@ $Root = [IO.Path]::GetFullPath($Root).TrimEnd('\')
 $Data = Join-Path $Root 'data'
 $HasUpdates = Test-Path -LiteralPath (Join-Path $Root 'activation_policy.json')
 $Checker = Join-Path $Root 'Check-Relay.ps1'
+$PartsTool = Join-Path $Root 'Relay-Parts.ps1'     # only an installed copy has it (never the owner's own folder)
 if (-not (Test-Path -LiteralPath $Checker)) { $Checker = Join-Path (Split-Path $Root -Parent) 'relay-pack\src\Check-Relay.ps1' }
 
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
@@ -120,6 +127,15 @@ if (-not $Shot) {
           </StackPanel>
         </StackPanel>
       </Border>
+      <Border x:Name="BrowsersCard" Style="{StaticResource Card}" Visibility="Collapsed">
+        <StackPanel>
+          <TextBlock Text="Browsers" FontSize="15" FontWeight="SemiBold"/>
+          <TextBlock x:Name="BrowsersNote" Text="Add the Relay chip to each browser and profile where Claude is signed in." Foreground="#96a0b6" FontSize="13" TextWrapping="Wrap" Margin="0,2,0,4"/>
+          <StackPanel x:Name="BrowserRows"/>
+          <TextBox x:Name="BrowserSteps" Visibility="Collapsed" Margin="0,8,0,0" IsReadOnly="True" TextWrapping="Wrap" Background="#06080e"
+                   Foreground="#c8d0e4" BorderBrush="#283450" Padding="8" FontSize="12.5"/>
+        </StackPanel>
+      </Border>
       <DockPanel Margin="2,6,0,8">
         <Button x:Name="Again" DockPanel.Dock="Right" Content="Check again" IsEnabled="False"/>
         <Button x:Name="Memory" DockPanel.Dock="Right" Content="Memory" Margin="0,0,8,0" Visibility="Collapsed"/>
@@ -128,14 +144,20 @@ if (-not $Shot) {
       <TextBlock x:Name="MemoryNote" Foreground="#96a0b6" FontSize="13" TextWrapping="Wrap" Margin="2,0,0,8" Visibility="Collapsed"/>
       <TextBlock x:Name="SetupNote" Foreground="#96a0b6" FontSize="13" TextWrapping="Wrap" Margin="2,0,0,8"/>
       <StackPanel x:Name="Rows"/>
+      <StackPanel x:Name="PartsBox" Visibility="Collapsed" Margin="0,16,0,0">
+        <TextBlock Text="Parts" FontSize="17" FontWeight="SemiBold" Margin="2,0,0,4"/>
+        <TextBlock x:Name="PartsNote" Foreground="#96a0b6" FontSize="13" TextWrapping="Wrap" Margin="2,0,0,8"
+                   Text="Add or remove any part. Relay itself always stays."/>
+        <StackPanel x:Name="PartRows"/>
+      </StackPanel>
     </StackPanel>
   </ScrollViewer>
 </Window>
 '@
 $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
 $ui = @{}
-foreach ($n in 'Body', 'Dot', 'Status', 'StatusNote', 'Power', 'VersionCard', 'Version', 'VersionNote', 'Update', 'Lines', 'Again', 'Memory', 'MemoryNote', 'SetupNote', 'Rows',
-    'FreeCard', 'FreeToggle', 'FreeState', 'FreeNote', 'FreeKeyOpen', 'FreeKeyBox', 'FreeGroq', 'FreeGemini', 'FreeOpenRouter', 'FreeKey', 'FreeKeySave', 'FreeKeyNote') { $ui[$n] = $win.FindName($n) }
+foreach ($n in 'Body', 'Dot', 'Status', 'StatusNote', 'Power', 'VersionCard', 'Version', 'VersionNote', 'Update', 'Lines', 'Again', 'Memory', 'MemoryNote', 'SetupNote', 'Rows', 'PartsBox', 'PartsNote', 'PartRows',
+    'BrowsersCard', 'BrowsersNote', 'BrowserRows', 'BrowserSteps', 'FreeCard', 'FreeToggle', 'FreeState', 'FreeNote', 'FreeKeyOpen', 'FreeKeyBox', 'FreeGroq', 'FreeGemini', 'FreeOpenRouter', 'FreeKey', 'FreeKeySave', 'FreeKeyNote') { $ui[$n] = $win.FindName($n) }
 $ico = Join-Path $PSScriptRoot 'relay.ico'
 if (Test-Path -LiteralPath $ico) {
     try { $win.Icon = [Windows.Media.Imaging.BitmapFrame]::Create([Uri]$ico, 'None', 'OnLoad') } catch { }   # OnLoad: an update can replace the file
@@ -162,6 +184,19 @@ function Get-Python {
     if (Test-Path -LiteralPath $f) { return (([string](Get-Content -LiteralPath $f -TotalCount 1)).Trim() -replace 'pythonw\.exe$', 'python.exe') }
     return (Get-Command python -CommandType Application | Select-Object -First 1).Source
 }
+function Get-Pythonw {
+    # The windowless Python the server runs under (pythonw.path from the installer, else the usual place, else PATH).
+    $f = Join-Path $Root 'pythonw.path'
+    if (Test-Path -LiteralPath $f) {
+        $p = ([string](Get-Content -LiteralPath $f -TotalCount 1)).Trim()
+        if ($p -and (Test-Path -LiteralPath $p)) { return $p }
+    }
+    $own = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Programs\Python\Python314\pythonw.exe'
+    if (Test-Path -LiteralPath $own) { return $own }
+    $c = Get-Command 'pythonw.exe' -ErrorAction SilentlyContinue
+    if ($c -and $c.Source) { return $c.Source }
+    return 'pythonw.exe'
+}
 function ConvertTo-Args([string[]]$List) { return (($List | ForEach-Object { if ($_ -match '[\s]') { '"' + $_ + '"' } else { $_ } }) -join ' ') }
 function Start-Job2([string]$Name, [string]$Exe, [string[]]$List, [scriptblock]$Done) {
     $out = Join-Path $Temp "$Name.out"; $in = Join-Path $Temp "$Name.in"
@@ -182,6 +217,7 @@ function Read-Shared([string]$Path) {
 
 # ---- what is known so far
 $script:checks = $null      # the list from Check-Relay.ps1
+$script:parts = $null       # the parts from Check-Relay.ps1 (id, name, plain, on); none from an older checker
 $script:state = ''          # activation: ok, off, not_activated, cancelled, lapsed
 $script:newer = ''
 $script:updating = $false
@@ -255,6 +291,7 @@ function Show-Rows {
     foreach ($c in $script:checks) {
         if (-not $HasUpdates -and $c.id -in 'activation', 'profile') { continue }
         if ($c.id -eq 'freemodels') { continue }      # the Free models card above shows it
+        if (([string]$c.id).StartsWith('extension-')) { continue }   # the Browsers card shows each browser and profile
         $label = $names[[string]$c.id]; if (-not $label) { $label = [string]$c.label }
         if ($c.status -eq 'OK') { Add-Row $c.id $label $good[[string]$c.id] $Green '' $(if ($c.id -eq 'key') { 'Change' } else { '' }); continue }
         $note = ([string]$c.note); if ($note) { $note = $note.Substring(0, 1).ToUpper() + $note.Substring(1) }
@@ -267,10 +304,41 @@ function Show-Rows {
         if ($c.id -eq 'key' -and $c.status -eq 'NOT TESTED') { $note = 'Saved. Press Check again to test it.'; $button = 'Change' }
         Add-Row $c.id $label $(if ($c.status -eq 'NOT TESTED') { 'Not tested' } else { 'Not yet' }) $(if ($c.status -eq 'NOT TESTED') { $Dim } else { $Warn }) $note $button
     }
-    if (Test-DeskHelper) { Add-Row 'desk' 'Desktop app' 'Running' $Green '' '' }
+    if (-not (Test-PartOn 'desk')) { }      # the desktop app chip was not chosen: no row for it
+    elseif (Test-DeskHelper) { Add-Row 'desk' 'Desktop app' 'Running' $Green '' '' }
     else { Add-Row 'desk' 'Desktop app' '' $Warn 'The part that shows picks in the Claude app is not running.' 'Start' }
 }
-function Show-All { Show-Status; Show-Rows }
+function Test-PartOn([string]$Id) {
+    $p = @($script:parts | Where-Object { $_ -and $_.id -eq $Id })
+    return (-not $p.Count) -or [bool]$p[0].on      # not listed (an older checker): as before, there
+}
+function Show-PartRows {
+    $ui.PartRows.Children.Clear()
+    $list = @($script:parts | Where-Object { $_ })
+    if (-not $list.Count -or -not (Test-Path -LiteralPath $PartsTool)) { $ui.PartsBox.Visibility = 'Collapsed'; return }
+    $ui.PartsBox.Visibility = 'Visible'
+    foreach ($p in $list) {
+        $b = New-Object Windows.Controls.Border
+        $b.BorderBrush = Get-Brush '#1c2640'; $b.BorderThickness = '0,1,0,0'; $b.Padding = '2,9'
+        $d = New-Object Windows.Controls.DockPanel
+        $btn = New-Object Windows.Controls.Button
+        $btn.Content = $(if ($p.on) { 'Remove' } else { 'Add' }); $btn.Tag = [string]$p.id; $btn.Padding = '12,3'; $btn.Margin = '10,0,0,0'
+        $btn.IsEnabled = -not $script:jobs.ContainsKey('part')
+        [Windows.Automation.AutomationProperties]::SetName($btn, $btn.Content + ' ' + [string]$p.name)
+        $btn.Add_Click({ param($s) Invoke-Part ([string]$s.Tag) })
+        [Windows.Controls.DockPanel]::SetDock($btn, 'Right'); [void]$d.Children.Add($btn)
+        $w = New-Object Windows.Controls.TextBlock
+        $w.Text = $(if ($p.on) { 'Installed' } else { 'Not installed' }); $w.Foreground = Get-Brush $(if ($p.on) { $Green } else { $Dim })
+        $w.Margin = '10,0,0,0'; $w.VerticalAlignment = 'Top'
+        [Windows.Controls.DockPanel]::SetDock($w, 'Right'); [void]$d.Children.Add($w)
+        $s = New-Object Windows.Controls.StackPanel
+        $t = New-Object Windows.Controls.TextBlock; $t.Text = [string]$p.name; $t.TextWrapping = 'Wrap'; [void]$s.Children.Add($t)
+        $x = New-Object Windows.Controls.TextBlock
+        $x.Text = [string]$p.plain; $x.Foreground = Get-Brush $Dim; $x.FontSize = 12.5; $x.TextWrapping = 'Wrap'; [void]$s.Children.Add($x)
+        [void]$d.Children.Add($s); $b.Child = $d; [void]$ui.PartRows.Children.Add($b)
+    }
+}
+function Show-All { Show-Status; Show-Rows; Show-PartRows }
 
 # ---- what the buttons do
 function Start-Checks([bool]$TestKey) {
@@ -282,7 +350,9 @@ function Start-Checks([bool]$TestKey) {
     $list = @($Checker, '-Target', $Root, '-Json', $file); if ($TestKey) { $list += '-TestKey' }
     Start-PowerShellFile 'checks' $list {
         try {
-            $script:checks = @((Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $Temp 'checks.json') | ConvertFrom-Json).checks)
+            $all = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $Temp 'checks.json') | ConvertFrom-Json
+            $script:checks = @($all.checks)
+            $script:parts = $(if ($all.parts) { @($all.parts) } else { $null })
             $left = @($script:checks | Where-Object { $_.status -eq 'NOT YET' -and ($HasUpdates -or $_.id -notin 'activation', 'profile') }).Count
             $ui.SetupNote.Text = $(if ($left) { "$left to finish." } else { 'Everything is installed.' })
         } catch { $ui.SetupNote.Text = 'The checks did not finish. Press Check again.' }
@@ -315,9 +385,15 @@ function Start-Version {
     }
 }
 function Start-Parts {
-    foreach ($f in 'Start-RelayServer.vbs', 'Start-DeskHelper.vbs') {
-        $p = Join-Path $Root $f
-        if (Test-Path -LiteralPath $p) { Start-Process -FilePath (Join-Path $env:WINDIR 'System32\wscript.exe') -ArgumentList ('"' + $p + '"') -WorkingDirectory $Root }
+    # No VBScript (10 Dec 2026): the server runs under pythonw.exe, the desk helper under powershell.exe, both hidden.
+    $server = Join-Path $Root 'server.py'
+    if (Test-Path -LiteralPath $server) {
+        Start-Process -FilePath (Get-Pythonw) -ArgumentList ('"' + $server + '" --no-browser') -WorkingDirectory $Root -WindowStyle Hidden
+    }
+    $desk = Join-Path $Root 'deskhelper\DeskHelper.ps1'
+    if (Test-Path -LiteralPath $desk) {
+        Start-Process -FilePath (Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe') -WindowStyle Hidden -WorkingDirectory $Root `
+            -ArgumentList ('-NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $desk + '" -NoAuto')
     }
     $ui.SetupNote.Text = 'Starting...'
     $script:later = [DateTime]::Now.AddSeconds(6)
@@ -332,6 +408,31 @@ function Invoke-Fix([string]$Id) {
     if ($Id -in 'server', 'desk') { Start-Parts; return }
     if ($script:jobs.ContainsKey('console')) { $ui.SetupNote.Text = 'Finish the step in the other window first.'; return }
     Open-Console 'powershell.exe' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $Checker, '-Target', $Root, '-Only', $Id)
+}
+function Invoke-Part([string]$Id) {
+    # Add or Remove one part: Relay-Parts.ps1 in a hidden process; its lines say what it did.
+    if ($script:jobs.ContainsKey('part') -or -not (Test-Path -LiteralPath $PartsTool)) { return }
+    $p = @($script:parts | Where-Object { $_ -and $_.id -eq $Id })[0]
+    if (-not $p) { return }
+    $remove = [bool]$p.on
+    if ($remove -and -not $Shot) {
+        $ask = 'Remove ' + $p.name + '?' + [Environment]::NewLine + [Environment]::NewLine + $p.plain + '.' + [Environment]::NewLine +
+            'Relay itself keeps working, and you can add it back here.'
+        if ([Windows.MessageBox]::Show($win, $ask, 'Relay', 'YesNo', 'Question') -ne 'Yes') { return }
+    }
+    Show-Text $ui.PartsNote $(if ($remove) { 'Removing ' + $p.name + '...' } else { 'Adding ' + $p.name + '...' })
+    $script:partJob = @{ Id = $Id; Remove = $remove }     # the done block runs later, from the timer: it reads these
+    Start-PowerShellFile 'part' @($PartsTool, '-Target', $Root, $(if ($remove) { '-Remove' } else { '-Add' }), $Id) {
+        param($Text, $Code)
+        $lines = @($Text -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -and $_ -notmatch '^(Adding|Removing) ' })
+        if ($lines.Count -gt 6) { $lines = @($lines | Select-Object -Last 6) }
+        $note = ($lines -join [Environment]::NewLine)
+        if (-not $note) { $note = $(if ($Code -eq 0) { 'Done.' } else { 'That did not finish. Press the button again.' }) }
+        Show-Text $ui.PartsNote $note
+        Start-Checks $false
+        if ($Code -eq 0 -and -not $script:partJob.Remove -and $script:partJob.Id -eq 'browser') { Invoke-Fix 'extension' }   # the steps in the browser, one click at a time
+    }
+    Show-PartRows       # the buttons wait while it runs
 }
 function Invoke-Power {
     switch ($script:action) {
@@ -400,15 +501,87 @@ function Open-Memory {
     try { Start-Job2 'memory' (Get-Python) @('-c', $py, $Root) $done }
     catch { & $done '' 1 }
 }
-# ---- Free models (the offload): the card shows On or Off and what went today (from `relay offload status`, run hidden);
-# the button runs `relay offload on` or `relay offload off`; "Add or change a key" tests the key with one tiny free call and
+# ---- Browsers (13 Dec 2026): one row per browser profile (browsers.py list), each with its own Add button. A browser cannot take an
+# unpacked extension silently, so Add copies the extension folder's path, starts that browser on that profile with its extensions
+# page open (browsers.py add) and shows the same short steps the installer shows. Relay names the install from the first hello
+# that follows. Profile names stay in this window.
+$BrowsersTool = Join-Path $Root 'browsers.py'
+$script:browserUntil = $null; $script:browserPolled = [DateTime]::MinValue
+function Show-Browsers([string]$Text) {
+    $ui.BrowserRows.Children.Clear()
+    $rows = @()
+    try { if ($Text) { $rows = @($Text | ConvertFrom-Json) } } catch { $rows = @() }
+    if (-not $rows.Count) { $ui.BrowsersCard.Visibility = 'Collapsed'; return }
+    $ui.BrowsersCard.Visibility = 'Visible'
+    foreach ($b in $rows) {
+        foreach ($p in @($b.profiles)) {
+            $d = New-Object Windows.Controls.DockPanel
+            $d.Margin = '0,6,0,0'
+            $label = [string]$b.name
+            if (@($b.profiles).Count -gt 1 -or [string]$p.name -ne 'Default') { $label += ' - ' + [string]$p.name }
+            $btn = New-Object Windows.Controls.Button
+            $btn.Content = $(if ($p.state -eq 'seen') { 'Add again' } else { 'Add' }); $btn.Tag = ([string]$b.id + '|' + [string]$p.folder); $btn.Padding = '12,3'; $btn.Margin = '10,0,0,0'
+            [Windows.Automation.AutomationProperties]::SetName($btn, 'Add Relay to ' + $label)
+            $btn.Add_Click({ param($s) Invoke-BrowserAdd ([string]$s.Tag) })
+            [Windows.Controls.DockPanel]::SetDock($btn, 'Right'); [void]$d.Children.Add($btn)
+            $w = New-Object Windows.Controls.TextBlock
+            $w.Text = $(if ($p.state -eq 'seen') { 'Seen' } else { 'Not yet' }); $w.Foreground = Get-Brush $(if ($p.state -eq 'seen') { $Green } else { $Dim })
+            $w.Margin = '10,0,0,0'; $w.VerticalAlignment = 'Center'
+            [Windows.Controls.DockPanel]::SetDock($w, 'Right'); [void]$d.Children.Add($w)
+            $t = New-Object Windows.Controls.TextBlock
+            $t.Text = $label; $t.TextWrapping = 'Wrap'; $t.VerticalAlignment = 'Center'; [void]$d.Children.Add($t)
+            [void]$ui.BrowserRows.Children.Add($d)
+        }
+        if ([int]$b.other -gt 0) {
+            $x = New-Object Windows.Controls.TextBlock
+            $x.Text = [string]$b.name + ': ' + [int]$b.other + ' more install(s) seen in a profile this window did not open.'
+            $x.Foreground = Get-Brush $Dim; $x.FontSize = 12.5; $x.TextWrapping = 'Wrap'; $x.Margin = '0,4,0,0'; [void]$ui.BrowserRows.Children.Add($x)
+        }
+    }
+}
+function Start-Browsers {
+    if (-not (Test-Path -LiteralPath $BrowsersTool) -or $script:jobs.ContainsKey('browsers')) { return }
+    try {
+        Start-Job2 'browsers' (Get-Python) @('-I', $BrowsersTool, 'list', '--json', '--relay', $Root) {
+            param($Text, $Code)
+            Show-Browsers $(if ($Code -eq 0) { $Text } else { '' })
+        }
+    } catch { Show-Browsers '' }
+}
+function Invoke-BrowserAdd([string]$Tag) {
+    if ($script:jobs.ContainsKey('browseradd')) { return }
+    $bits = $Tag -split '\|', 2
+    if ($bits.Count -ne 2) { return }
+    Show-Text $ui.BrowsersNote 'Opening the browser...'
+    try {
+        Start-Job2 'browseradd' (Get-Python) @('-I', $BrowsersTool, 'add', $bits[0], $bits[1], '--relay', $Root) {
+            param($Text, $Code)
+            $res = $null
+            try { $res = $Text | ConvertFrom-Json } catch { }
+            if ($res -and $res.ok) {
+                Show-Text $ui.BrowsersNote ($(if ($res.copied) { 'The extension folder''s path is on your clipboard.' } else { 'The folder is: ' + $res.path }) + ' Do these steps in the browser window that opened:')
+                $ui.BrowserSteps.Text = (@($res.steps | Select-Object -Skip 1) -join [Environment]::NewLine); $ui.BrowserSteps.Visibility = 'Visible'
+                $script:browserUntil = [DateTime]::Now.AddSeconds(90)
+            } else {
+                Show-Text $ui.BrowsersNote $(if ($res -and $res.why) { [string]$res.why } else { 'The browser could not be opened.' })
+                $ui.BrowserSteps.Visibility = 'Collapsed'
+            }
+        }
+    } catch { Show-Text $ui.BrowsersNote 'The browser could not be opened.' }
+}
+
+# ---- Free models: the card shows On or Off and what went today. A friend's copy (13 Dec 2026, owner: friends may opt in
+# with their own Groq or Gemini key) reads and switches its own choice with `relay free status|on|off` (data\free_models.json:
+# on only with a saved key); the owner's copy answers "owner's copy" there and keeps using `relay offload status|on|off`, as
+# before. All run hidden. "Add or change a key" tests the key with one tiny free call and
 # keeps it in the user variable its provider reads (Check-Relay.ps1 -Only freekey). The key goes to that hidden process in the
 # environment variable RELAY_FREE_KEY_IN for the moment it starts: never on a command line, in a file or in a log.
 $script:freeOn = $null
+$script:freeCmd = 'free'       # 'offload' once `relay free status` says this is the owner's copy
 $FreeProv = @{ FreeGroq = 'groq'; FreeGemini = 'gemini'; FreeOpenRouter = 'openrouter' }
 $FreeSnippet = 'import sys;sys.path.insert(0,sys.argv[1]);import relay;sys.exit(relay._cli(sys.argv[2:]))'   # no spaces, no double quotes: ConvertTo-Args would not protect them
 function Show-Free([string]$Text) {
-    $m = [regex]::Match($Text, '(?im)^\s*Free offload:\s*(ON|off)\b')
+    $m = [regex]::Match($Text, '(?im)^\s*Free (?:models|offload):\s*(ON|off)\b')
     if (-not $m.Success) {
         $script:freeOn = $null
         $ui.FreeState.Text = 'Not available'; $ui.FreeState.Foreground = Get-Brush $Dim
@@ -418,12 +591,15 @@ function Show-Free([string]$Text) {
     }
     $script:freeOn = ($m.Groups[1].Value -ceq 'ON')
     $keys = ([regex]::Matches($Text, '(?im)key present')).Count
+    if ([regex]::IsMatch($Text, '(?im)^\s*Keys:\s*(?!none)\S')) { $keys = 1 }
     $today = [regex]::Match($Text, '(?i)Today (\d+) tasks?, ([\d,]+) tokens kept off Claude')
     $ui.FreeState.Text = $(if ($script:freeOn) { 'On' } else { 'Off' })
     $ui.FreeState.Foreground = Get-Brush $(if ($script:freeOn) { $Green } else { $Dim })
-    if (-not $script:freeOn) { $note = 'Claude does side tasks itself.' }
+    if (-not $script:freeOn -and $keys -eq 0 -and $script:freeCmd -eq 'free') { $note = 'Off. To use it, add a free Groq or Gemini key, then switch it on.' }
+    elseif (-not $script:freeOn) { $note = 'Claude does side tasks itself.' }
     elseif ($today.Success) { $note = 'Today: ' + $today.Groups[1].Value + ' tasks, ' + $today.Groups[2].Value + ' tokens kept off Claude' }
     elseif ($keys -eq 0) { $note = 'It needs one free key to work. Press Add or change a key.' }
+    elseif ($script:freeCmd -eq 'free') { $note = 'Simple messages and side tasks can go to Groq or Gemini. Private or sensitive text never leaves this PC.' }
     else { $note = 'Today: no count yet' }
     Show-Text $ui.FreeNote $note
     $ui.FreeToggle.Content = $(if ($script:freeOn) { 'Switch off' } else { 'Switch on' })
@@ -432,8 +608,13 @@ function Show-Free([string]$Text) {
 function Start-Free {
     if ($script:jobs.ContainsKey('free')) { return }
     try {
-        Start-Job2 'free' (Get-Python) @('-I', '-c', $FreeSnippet, $Root, 'offload', 'status') {
+        Start-Job2 'free' (Get-Python) @('-I', '-c', $FreeSnippet, $Root, $script:freeCmd, 'status') {
             param($Text, $Code)
+            if ($Code -eq 0 -and $script:freeCmd -eq 'free' -and $Text -match "(?im)^\s*Free models: owner's copy") {
+                $script:freeCmd = 'offload'          # the owner's copy: config.json and data\offload.json decide, as before
+                Start-Free
+                return
+            }
             Show-Free $(if ($Code -eq 0) { $Text } else { '' })
         }
     } catch { Show-Free '' }
@@ -443,8 +624,9 @@ function Invoke-FreeToggle {
     $word = $(if ($script:freeOn) { 'off' } else { 'on' })
     $ui.FreeToggle.IsEnabled = $false
     try {
-        Start-Job2 'freetoggle' (Get-Python) @('-I', '-c', $FreeSnippet, $Root, 'offload', $word) {
+        Start-Job2 'freetoggle' (Get-Python) @('-I', '-c', $FreeSnippet, $Root, $script:freeCmd, $word) {
             param($Text, $Code)
+            if ($Code -ne 0 -and $Text) { Show-Text $ui.FreeNote (($Text -split "`n")[0]) }
             Start-Free        # the card shows what the state really is now
         }
     } catch { Start-Free }
@@ -480,7 +662,7 @@ $ui.FreeToggle.Add_Click({ Invoke-FreeToggle })
 $ui.FreeKeyOpen.Add_Click({ $ui.FreeKeyBox.Visibility = $(if ($ui.FreeKeyBox.Visibility -eq 'Visible') { 'Collapsed' } else { 'Visible' }) })
 $ui.FreeKeySave.Add_Click({ Invoke-FreeKeySave })
 $ui.Memory.Add_Click({ Open-Memory })
-$ui.Again.Add_Click({ Start-Checks $true; Start-Version; Start-Free })
+$ui.Again.Add_Click({ Start-Checks $true; Start-Version; Start-Free; Start-Browsers })
 $ui.Power.Add_Click({ Invoke-Power })
 $ui.Update.Add_Click({ Invoke-Update })
 $win.Add_Closing({ param($s, $e) if ($script:updating) { $e.Cancel = $true; $ui.VersionNote.Text = 'Please wait until the update has finished.' } })
@@ -500,6 +682,10 @@ function Invoke-Tick {
         $text = $(if ($j.Out) { Read-Shared $j.Out } else { '' })
         & $j.Done $text $j.P.ExitCode
     }
+    if ($script:browserUntil) {      # after Add: look every 4 s for 90 s until Relay hears from the new install
+        if ([DateTime]::Now -gt $script:browserUntil) { $script:browserUntil = $null }
+        elseif (([DateTime]::Now - $script:browserPolled).TotalSeconds -ge 4) { $script:browserPolled = [DateTime]::Now; Start-Browsers }
+    }
     if ($script:later -and [DateTime]::Now -gt $script:later) { $script:later = $null; Start-Checks $false }
     $now = Test-Paused
     if ($now -ne $script:shownPause) { $script:shownPause = $now; Show-Status }   # paused or started from a chip
@@ -512,6 +698,7 @@ Show-Status
 Start-Version
 Start-Checks $false
 Start-Free
+Start-Browsers
 if (-not $Shot) {
     $timer.Start()
     [void]$win.ShowDialog()
@@ -525,7 +712,7 @@ function Wait-Jobs { $end = [DateTime]::Now.AddSeconds(60); while (($script:jobs
 Wait-Jobs
 if ($env:RELAY_TEST_FREE_KEY) { $ui.FreeKey.Password = $env:RELAY_TEST_FREE_KEY }    # tests only: what would be typed in the masked box
 foreach ($b in @($Press -split ',' | Where-Object { $_ })) {
-    if ($b -like 'Fix:*') { Invoke-Fix $b.Substring(4) } else { $ui[$b].RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Primitives.ButtonBase]::ClickEvent))) }
+    if ($b -like 'Fix:*') { Invoke-Fix $b.Substring(4) } elseif ($b -like 'Part:*') { Invoke-Part $b.Substring(5) } else { $ui[$b].RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Primitives.ButtonBase]::ClickEvent))) }
     Wait-Jobs
 }
 $body = $ui.Body

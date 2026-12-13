@@ -4,6 +4,27 @@ Versions (v0.x.y) are this repository's releases; "Relay 4.x" and "Relay 5.0" ar
 that mention Update Relay, activation or Relay Kit are about copies installed from an invite; the public installers
 run without a PIN.
 
+## v0.4.2 - 2026-12-14 (Relay 5.3)
+- The final version. Learning is closed in invited copies: no learning check is paid for, an update switches the
+  learning settings off, and messages are no longer shared. Only the daily use counts (numbers only) are still sent;
+  `"shared": {"friend_stats": false}` switches that off.
+- One model picker for everyone, chosen from tests on real messages, so the chip no longer offers a picker choice.
+- Free models with your own key: setup and the Relay window can take a Groq or Gemini key (or skip it). With a tested
+  key, simple drafts can be answered by a free model on your click (the Free answer button), and offload and the free
+  brain switch on; without one, nothing changes. On a Mac the key is asked for during install too.
+- Helpers (sub-agents) with no model named run on Sonnet: setup sets `CLAUDE_CODE_SUBAGENT_MODEL` where it is not set,
+  the profile text asks Claude to name a helper's model, and `relay cloud-settings --setup-script` writes the same default in
+  a cloud session. It is only a default; a helper given a model keeps it.
+- Lean helpers: a short footer on each helper's brief asks it to stop once the task is done; a read-only search goes
+  to the Explore agent. `relay slim [FOLDER]` moves rarely needed CLAUDE.md sections into rule files that load only
+  when needed (`--apply`, `--undo`; a backup is kept).
+- Every Relay part starts without VBScript, so Relay works on a Windows with the VBScript feature off; an update moves
+  older start tasks over.
+- After an update the Relay icon refreshes and the extension reloads itself when its files changed. Long-chat notes
+  and switch advice have "Don't show this again for this chat".
+- The extension can be added to every browser and profile where you use Claude.
+- A visible "[Relay notice]" line marks every hand-off to a free model.
+
 ## v0.4.1 - 2026-12-10 (Relay 5.2)
 - Invite PINs are now 8 characters from 31 that cannot be mistaken for each other (the digits 2 to 9 and the capital
   letters without I, L and O), shown as XXXX-XXXX and accepted in any case, with or without the hyphen or spaces.

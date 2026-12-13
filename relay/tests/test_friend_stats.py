@@ -178,11 +178,12 @@ class TestSync(Base):
     def test_off_switches(self):
         self.assertEqual(self.mk(friend_stats=False).sync_friend_stats()["status"], "disabled")
         self.assertEqual(self.mk(enabled=False).sync_friend_stats()["status"], "disabled")
-        (self.data / "learning_switch.json").write_text(json.dumps({"state": "off"}), encoding="utf-8")
-        self.assertEqual(self.mk().sync_friend_stats()["status"], "learning_off")
-        os.remove(self.data / "learning_switch.json")
         self.assertEqual(self.mk(version=None).sync_friend_stats()["status"], "nothing")
         self.assertEqual(self.svc.posts, [])
+
+    def test_the_learning_switch_no_longer_stops_the_free_counts(self):      # rule 236
+        (self.data / "learning_switch.json").write_text(json.dumps({"state": "off"}), encoding="utf-8")
+        self.assertNotEqual(self.mk().sync_friend_stats()["status"], "learning_off")
 
     def test_tick_sends_it_and_keeps_its_old_answer(self):
         self.assertEqual(self.mk().tick(), {"sync": "synced"})

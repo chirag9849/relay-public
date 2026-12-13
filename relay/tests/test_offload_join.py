@@ -255,6 +255,7 @@ KNOWN_NET = {
     "hooks/turn_done_hook.py": {"post"},
     "judge.py": {"default_post.post.opener"},
     "key_change.py": {"test_key"},          # the free model list (no text, no tokens) tests a new key before saving it
+    "free_keys.py": {"test_key"},           # rule 235: one free key check per new Groq / Gemini / OpenRouter key (no text, no tokens)
     "learning_switch.py": {"refresh"},
     "message_share.py": {"_post"},
     "offload.py": {"_http", "_http.cut"},
@@ -375,10 +376,15 @@ class OnlyOneWayOut(unittest.TestCase):
             bad += [c for c in calls if c[2] == "caller"]
             self.assertEqual(bad, [], rel)
 
+    # Files that may name a free-model host, each with its reason. Nothing in them sends task text.
+    HOSTS_ALSO_IN = {
+        "free_keys.py": "rule 235: the Mac install tests a new key on the provider's model list or key check",
+    }
+
     def test_cloud_hosts_named_only_in_offload_and_config(self):
         hosts = list(offload.ALLOWED_HOSTS)
         for rel, f in _sources():
-            if rel == "offload.py":
+            if rel == "offload.py" or rel in self.HOSTS_ALSO_IN:
                 continue
             text = f.read_text(encoding="utf-8")
             self.assertEqual([h for h in hosts if h in text], [], rel)

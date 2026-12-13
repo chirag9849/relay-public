@@ -187,6 +187,8 @@ class FriendCopyTests(unittest.TestCase):
         (self.folder / "activation.py").write_text(old, encoding="utf-8")
         before = load_activation(self.folder / "activation.py")
         self.assertEqual(before.status(self.folder, self.data), "ok")
+        if not (RELAY.parent / "relay-pack" / "build_pack.py").exists():
+            self.skipTest("build_pack.py is private (not in the public copy)")
         sys.path.insert(0, str(RELAY.parent / "relay-pack"))
         try:
             import build_pack

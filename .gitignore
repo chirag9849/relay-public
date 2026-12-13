@@ -14,6 +14,7 @@
 !/.claude/settings.json
 !/.claude/relay-cloud/
 !/.claude/notes_files.txt
+!/.claude/rules/
 !/.claude/hooks/
 /.claude/hooks/*
 !/.claude/hooks/notes_sync.py
@@ -85,3 +86,8 @@ models/
 *.bak
 *.bak-*
 *.bak.*
+
+# Made by the running app on the PC, never code (14 Dec 2026: publish_public stopped on them as "uncommitted changes")
+relay/app/relay-*.ico
+relay/mod/relay-router/tsconfig.json
+relay/setup-state.json

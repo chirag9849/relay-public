@@ -131,14 +131,24 @@ def candidates(listing, cat: dict) -> list[dict]:
     return out
 
 
-def pick(listing, cat: dict) -> list[dict]:
-    """Model entries (the shape config.json uses) for the best strong model, the best fast one, then the next best,
-    up to max_models."""
-    ranked = candidates(listing, cat)
+SMOKE_EXTRA = 3     # a listed model that fails its smoke call (Google lists models a new key may not use: HTTP 404 "no
+                    # longer available to new users") is skipped and the next ranked one is tried, this many times over
+
+
+def max_models(cat: dict) -> int:
     try:
-        limit = max(0, int(cat.get("max_models") or DEFAULT_MAX_MODELS))
+        return max(0, int(cat.get("max_models") or DEFAULT_MAX_MODELS))
     except (TypeError, ValueError):
-        limit = DEFAULT_MAX_MODELS
+        return DEFAULT_MAX_MODELS
+
+
+def pick(listing, cat: dict, limit: int | None = None) -> list[dict]:
+    """Model entries (the shape config.json uses) for the best strong model, the best fast one, then the next best,
+    up to limit (default max_models). offload.refresh_catalog asks for more than max_models and keeps the first
+    max_models that pass their smoke call."""
+    ranked = candidates(listing, cat)
+    if limit is None:
+        limit = max_models(cat)
     strong = [e for e in ranked if not e["fast"]]
     fast = [e for e in ranked if e["fast"]]
     order = strong[:1] + fast[:1] + strong[1:] + fast[1:]

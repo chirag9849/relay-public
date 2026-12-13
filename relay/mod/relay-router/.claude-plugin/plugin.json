@@ -1,5 +1,6 @@
 {
   "name": "relay-router",
-  "version": "0.2.0",
-  "description": "Applies Relay's pick in automatic modes (never above the model you chose); in the default mode it never asks in the chat and only names Relay's pick in a status line."
+  "version": "0.3.0",
+  "description": "Applies Relay's pick in automatic modes (never above the model you chose); in the default mode it never asks in the chat and only names Relay's pick in a status line. With Relay's Free answer switch on, a quiet band says whether free models could answer the draft, and /free asks them.",
+  "types": "./types/index.d.ts"
 }

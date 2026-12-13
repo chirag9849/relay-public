@@ -4,7 +4,9 @@
   10p  Haiku on a short prompt rates the chance of a redo for each model; Opus rates it too when Haiku is unsure.
   17p  the same, but Opus rates every message Haiku does not find easy enough for Haiku.
 
-The choice is data/picker.json, so an update keeps it. The model is the cheapest whose redo chance is at most LIMIT.
+The choice is data/picker.json, so an update keeps it. The final version (rule 236, 13 Dec 2026): config.json
+"picker": {"default": kind, "fixed": true} makes `default` the one picker; the file and the chips' buttons then count
+for nothing (eval/picker_final.py --apply writes it). Without the section, or with "fixed": false, nothing changes. The model is the cheapest whose redo chance is at most LIMIT.
 Opus late, refused or over the budget: Haiku's own rating stands. Haiku failing: the rules stand, as with 7p.
 Only the model differs between the three: the effort, the short-opener cap, a named model, risk and light stay the same.
 A draft's answer is kept 15 minutes, so sending it does not pay again. Message text is never stored (a hash only).
@@ -109,16 +111,56 @@ def shadowing() -> bool:
     return _forced.get() is not None
 
 
+SETTING_ENV = "RELAY_PICKER_CONFIG"     # a folder to read config.json from in its place, or "off" (tests/__init__.py)
+_setting_cache: dict = {}
+
+
+def setting() -> dict:
+    """config.json's "picker" section (config.local.json laid over it): {"default": kind, "fixed": bool}. A missing or
+    wrong section gives {"default": DEFAULT, "fixed": False}, so nothing changes. Read again only when a file changed."""
+    out = {"default": DEFAULT, "fixed": False}
+    where = os.environ.get(SETTING_ENV) or str(ROOT)
+    if where == "off":
+        return out
+    folder = Path(where)
+    try:
+        stamp = tuple(f.stat().st_mtime_ns if f.is_file() else 0 for f in (folder / "config.json", folder / "config.local.json"))
+    except OSError:
+        return out
+    hit = _setting_cache.get(str(folder))
+    if hit and hit[0] == stamp:
+        return dict(hit[1])
+    try:
+        import config_file
+        sec = config_file.load(folder, strict=False).get("picker")
+    except (OSError, ValueError):
+        sec = None
+    if isinstance(sec, dict):
+        if sec.get("default") in KINDS:
+            out["default"] = sec["default"]
+        out["fixed"] = sec.get("fixed") is True and sec.get("default") in KINDS
+    _setting_cache[str(folder)] = (stamp, dict(out))
+    return out
+
+
+def fixed() -> bool:
+    """True when config.json fixes one picker (rule 236): no choice is offered or saved."""
+    return setting()["fixed"]
+
+
 def current(data_dir=None) -> str:
     if _forced.get():
         return _forced.get()
     if _pinned.get():
         return _pinned.get()
+    s = setting()
+    if s["fixed"]:
+        return s["default"]
     try:
         kind = json.loads(_file(FILE_NAME, data_dir).read_text(encoding="utf-8-sig")).get("picker")
-        return kind if kind in KINDS else DEFAULT
+        return kind if kind in KINDS else s["default"]
     except (OSError, ValueError, AttributeError):
-        return DEFAULT
+        return s["default"]
 
 
 def _write(p: Path, value) -> None:
@@ -129,9 +171,12 @@ def _write(p: Path, value) -> None:
 
 
 def choose(kind, data_dir=None, now: float | None = None) -> str:
-    """Save the choice. ValueError for anything but 7p, 10p or 17p."""
+    """Save the choice. ValueError for anything but 7p, 10p or 17p, and for another picker than the fixed one."""
     if kind not in KINDS:
         raise ValueError("picker must be 7p, 10p or 17p")
+    s = setting()
+    if s["fixed"] and kind != s["default"]:
+        raise ValueError(f"the picker is fixed to {s['default']}")
     _write(_file(FILE_NAME, data_dir), {"picker": kind, "since": time.time() if now is None else now})
     return kind
 

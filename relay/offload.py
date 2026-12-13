@@ -88,6 +88,11 @@ DEFAULTS = {
     "max_file_chars": 150_000,     # wide only: one file over this many characters is refused
     "code_piece": False,           # kind "code_piece" (5 Dec 2026): read only on the owner's own copy (code_piece_on)
     "code_min_lines": 60,          # a code_piece expected to be shorter is refused: too small to save anything
+    "push": False,                 # 13 Dec 2026 (owner: "a free model offload should do a lot of the work"): the firm
+                                   # note on most messages, the offload words first in the MCP instructions, the tool
+                                   # described as the default. Read on the owner's own copy only (push_on).
+    "helper_redirect": True,       # with push on: a helper (Agent) whose whole brief is a fitting pure-compute task
+                                   # is sent to `offload` first (hooks/agent_model_hook.py); false = never
     "providers": [],
 }
 
@@ -138,6 +143,19 @@ def settings(cfg: dict | None = None) -> dict:
     return out
 
 
+def push_on(s: dict | None = None, cfg: dict | None = None) -> bool:
+    """offload.push is exactly true AND this is the owner's own copy (offload_plan.owners_copy). A friend copy, the
+    public edition and every pack keep it off whatever their config says. Any error is off."""
+    try:
+        s = s if s is not None else settings(cfg)
+        if s.get("push") is not True:
+            return False
+        import offload_plan
+        return bool(offload_plan.owners_copy())
+    except Exception:
+        return False
+
+
 def loose_like(s: dict) -> bool:
     """privacy "loose" or "open": the loose gate and the loose wording ("open" is loose with two changes)."""
     return s.get("privacy") in ("loose", "open")
@@ -166,6 +184,13 @@ def set_switch(on: bool) -> None:
 
 
 def enabled(cfg: dict | None = None) -> bool:
+    try:                                      # a friend copy's own choice (free_models.py); None = as before
+        import free_models
+        chosen = free_models.offload_on()
+    except Exception:
+        chosen = None
+    if chosen is not None:
+        return chosen
     state = switch_state()
     if state is not None:
         return state
@@ -180,12 +205,42 @@ def _key_lookup():
 _URL_VAR = re.compile(r"\{([A-Z][A-Z0-9_]*)\}")
 
 
+PROXY_ENV = "RELAY_OFFLOAD_PROXY_KEYS"
+PROXY_DEFAULT = ("groq", "gemini", "gemini-lite")
+PROXY_DUMMY = "relay-proxy-injects"
+
+
+def proxy_names() -> tuple[str, ...] | None:
+    """Cloud chats (13 Dec 2026): RELAY_OFFLOAD_PROXY_KEYS says that the session's network proxy adds the real
+    Authorization header, so the provider counts as keyed with a dummy value. "1", "true", "yes" = PROXY_DEFAULT
+    (Groq and Gemini); "all" = every provider; a comma list = exactly those provider names. Unset, "0", "false" or
+    anything empty = None (keys as before)."""
+    raw = str(os.environ.get(PROXY_ENV) or "").strip()
+    low = raw.lower()
+    if low in ("", "0", "false", "no", "off"):
+        return None
+    if low in ("1", "true", "yes", "on"):
+        return PROXY_DEFAULT
+    if low == "all":
+        return ("*",)
+    names = tuple(n.strip().lower() for n in raw.split(",") if n.strip())
+    return names or None
+
+
 def provider_key(prov: dict, key_lookup) -> str | None:
-    """The provider's key, or None. Never an Anthropic key: those stay with Claude (rule 148)."""
+    """The provider's key, or None. Never an Anthropic key: those stay with Claude (rule 148). A real key always comes
+    first; without one, a provider named by RELAY_OFFLOAD_PROXY_KEYS gets PROXY_DUMMY (the proxy puts the real key
+    in)."""
     env = str(prov.get("key_env") or "")
     if not env or "ANTHROPIC" in env.upper():
         return None
-    return key_lookup(env) or None
+    real = key_lookup(env) or None
+    if real:
+        return real
+    names = proxy_names()
+    if names and ("*" in names or str(prov.get("name") or "").lower() in names):
+        return PROXY_DUMMY
+    return None
 
 
 def provider_url(prov: dict, key_lookup) -> str | None:
@@ -789,8 +844,12 @@ class Store:
                 "file_chars", "lines")
         vals = [row.get(c) for c in cols]
         vals[cols.index("file_chars")] = int(row.get("file_chars") or 0)
-        return self._exec(f"INSERT INTO offload (ts, day, {', '.join(cols)}) VALUES (?, ?, {', '.join('?' * len(cols))})",
-                          (now, ist_day(now), *vals), lastid=True)
+        oid = self._exec(f"INSERT INTO offload (ts, day, {', '.join(cols)}) VALUES (?, ?, {', '.join('?' * len(cols))})",
+                         (now, ist_day(now), *vals), lastid=True)
+        log_event("call", path=self.path.parent / LOG_NAME, ts=now, id=oid,
+                  **{k: row.get(k) for k in ("status", "kind", "quality", "provider", "model", "in_tokens",
+                                             "out_tokens", "answer_tokens", "ms", "reason", "file_chars", "lines")})
+        return oid
 
     def get(self, oid: int) -> dict | None:
         rows = self._exec("SELECT id, status, kind, provider, model, task_tokens, answer_tokens, claude_model, saved_usd, "
@@ -802,8 +861,11 @@ class Store:
         return dict(zip(keys, rows[0]))
 
     def set_verdict(self, oid: int, verdict: str, saved_usd: float) -> None:
+        now = self.clock()
         self._exec("UPDATE offload SET verdict=?, verdict_ts=?, saved_usd=? WHERE id=?",
-                   (verdict, self.clock(), saved_usd, int(oid)))
+                   (verdict, now, saved_usd, int(oid)))
+        log_event("verdict", path=self.path.parent / LOG_NAME, ts=now, id=int(oid), verdict=verdict,
+                  saved_inr=round(float(saved_usd or 0.0) * INR_PER_USD, 4))
 
     def kind_rate(self, kind: str) -> tuple[int, float | None]:
         """(verdicts, accept rate) for a task kind over Claude's verdicts; fixed counts half."""
@@ -853,6 +915,186 @@ class Store:
                           "WHERE status='done' GROUP BY day ORDER BY day", fetch=True)
         return {d: {"tasks": n, "answer_tokens": int(a or 0), "saved_usd": round(float(s or 0.0), 6)}
                 for d, n, a, s in rows}
+
+
+# --------------------------------------------------------------------------- the visible log (13 Dec 2026)
+# data/offload_log.jsonl: one line per event, never any task, answer, file or message text. Events:
+#   "call"     one offload attempt (Store.add): status done | refused | failed | check_failed, kind, provider, model,
+#              tokens, ms, and for a refusal or failure the reason in Relay's own words (_reason_key)
+#   "verdict"  Claude's verdict on a call (Store.set_verdict): id, verdict, saved_inr
+#   "note"     the hook added the offload note to a message (hooks/handoff_hook.py): which note
+#   "redirect" a helper's brief was sent to `offload` first (hooks/agent_model_hook.py): its kind
+# `relay offload log [--days N]` prints it as a table. Written only while offload is on: Store exists only then, and
+# the two hooks log only after offload said yes. Rotates to offload_log.jsonl.1 above LOG_MAX_BYTES.
+
+LOG_NAME = "offload_log.jsonl"
+LOG_MAX_BYTES = 5_000_000
+LOG_EVENTS = ("call", "verdict", "note", "redirect")
+_LOG_FIELDS = {"id": int, "status": str, "kind": str, "quality": str, "provider": str, "model": str, "in_tokens": int,
+               "out_tokens": int, "answer_tokens": int, "ms": int, "reason": str, "file_chars": int, "lines": int,
+               "verdict": str, "saved_inr": float, "note": str}
+_SAFE_WORD = re.compile(r"[^A-Za-z0-9_.:/@+ -]")
+_QUOTED = re.compile(r"\"[^\"]*\"|'[^']*'|`[^`]*`|\([^)]*\)|\[[^\]]*\]|\{[^}]*\}|“[^”]*”|"
+                     r"‘[^’]*’")
+_PATHISH = re.compile(r"(?:[A-Za-z]:)?[\\/][^\s,;]+|\b[\w.-]+\.(?:py|js|ts|md|txt|json|csv|log|ps1|toml|ya?ml|xml|"
+                      r"html?|sql|pdf|docx?|xlsx?)\b", re.I)
+_FILE_NAMED = re.compile(r"\bfile\s+\S+\s*:", re.I)
+_LONG_DIGITS = re.compile(r"\d{5,}")
+_log_lock = threading.Lock()
+
+
+def _reason_key(reason) -> str:
+    """A refusal or failure reason as a short, text-free key: quoted, bracketed, path-like and long-number parts go,
+    "file NAME:" becomes "file:". Relay's reasons are its own words; this is a second guard so that no word of a task
+    can reach the log even if a reason ever quoted one."""
+    text = str(reason or "")
+    text = _FILE_NAMED.sub("file:", text)
+    text = _QUOTED.sub("", text)
+    text = _PATHISH.sub("", text)
+    text = _LONG_DIGITS.sub("#", text)
+    text = _SAFE_WORD.sub(" ", text)
+    return re.sub(r"\s+", " ", text).strip(" :,-")[:100]
+
+
+def _log_value(key: str, value):
+    kind = _LOG_FIELDS.get(key)
+    if kind is None or value is None or isinstance(value, (dict, list, tuple, set, bytes)):
+        return None
+    try:
+        if kind is int:
+            return int(value)
+        if kind is float:
+            return round(float(value), 4)
+    except (TypeError, ValueError):
+        return None
+    if key == "reason":
+        return _reason_key(value) or None
+    return _SAFE_WORD.sub("", str(value))[:80] or None
+
+
+def log_path() -> Path:
+    return data_dir() / LOG_NAME
+
+
+def log_event(event: str, path: Path | None = None, ts: float | None = None, **fields) -> None:
+    """Append one line to data/offload_log.jsonl. Only the fields in _LOG_FIELDS, only plain values, strings cut and
+    cleaned (reasons through _reason_key). Never raises: the log must never stop an offload."""
+    try:
+        if event not in LOG_EVENTS:
+            return
+        path = Path(path or log_path())
+        now = time.time() if ts is None else float(ts)
+        row = {"ts": round(now, 3), "day": ist_day(now), "event": event}
+        for k, v in fields.items():
+            clean = _log_value(k, v)
+            if clean is not None:
+                row[k] = clean
+        line = json.dumps(row, ensure_ascii=True, separators=(",", ":")) + "\n"
+        with _log_lock:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                if path.stat().st_size > LOG_MAX_BYTES:
+                    os.replace(path, path.with_name(path.name + ".1"))
+            except OSError:
+                pass
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(line)
+    except Exception:
+        pass
+
+
+def read_log(days: int | None = None, path: Path | None = None, now: float | None = None) -> list[dict]:
+    """The log's rows (the rotated file first), only the last `days` IST days when given. Bad lines are skipped."""
+    path = Path(path or log_path())
+    first = None
+    if days is not None and days > 0:
+        t = time.time() if now is None else now
+        first = ist_day(t - (int(days) - 1) * 86_400)
+    rows = []
+    for p in (path.with_name(path.name + ".1"), path):
+        try:
+            with open(p, encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(row, dict) and row.get("event") in LOG_EVENTS and \
+                            (first is None or str(row.get("day") or "") >= first):
+                        rows.append(row)
+        except OSError:
+            continue
+    return rows
+
+
+def log_counts(rows: list[dict]) -> dict:
+    out = {"notes": 0, "redirects": 0, "done": 0, "refused": 0, "failed": 0, "check_failed": 0, "verdicts": {}}
+    for r in rows:
+        ev = r.get("event")
+        if ev == "note":
+            out["notes"] += 1
+        elif ev == "redirect":
+            out["redirects"] += 1
+        elif ev == "verdict":
+            v = str(r.get("verdict") or "?")
+            out["verdicts"][v] = out["verdicts"].get(v, 0) + 1
+        elif ev == "call":
+            st = r.get("status")
+            out[st if st in ("done", "refused", "check_failed") else "failed"] += 1
+    return out
+
+
+def _counts_words(c: dict) -> str:
+    v = ", ".join(f"{k} {n}" for k, n in sorted(c["verdicts"].items())) or "none"
+    return (f"{c['notes']} notes shown, {c['redirects']} helpers sent to offload; calls: {c['done']} done, "
+            f"{c['refused']} refused, {c['failed']} failed, {c['check_failed']} failed a check; verdicts: {v}")
+
+
+def log_table(days: int | None = 7, path: Path | None = None, now: float | None = None) -> str:
+    """`relay offload log`: a summary line, then one row per offload call (newest last) with its verdict when Claude
+    gave one, then refused-reason counts. No task text exists in the log, so none can be shown."""
+    rows = read_log(days, path, now)
+    span = f"the last {days} day{'s' if days != 1 else ''}" if days else "all time"
+    if not rows:
+        return (f"Offload log ({span}): nothing yet. Lines appear when Relay adds its offload note to a message, "
+                f"sends a helper to offload, or Claude calls `offload`.")
+    verdicts = {r.get("id"): r.get("verdict") for r in rows if r.get("event") == "verdict"}
+    lines = [f"Offload log ({span}): {_counts_words(log_counts(rows))}.", ""]
+    head = f"{'time (IST)':<16} {'status':<12} {'kind':<14} {'provider/model':<34} {'tokens in/out':>13} {'ms':>6}  verdict"
+    lines += [head, "-" * len(head)]
+    reasons: dict[str, int] = {}
+    for r in rows:
+        if r.get("event") != "call":
+            continue
+        t = _dt.datetime.fromtimestamp(float(r.get("ts") or 0), IST).strftime("%Y-%m-%d %H:%M")
+        pm = "/".join(x for x in (r.get("provider"), r.get("model")) if x) or "-"
+        toks = f"{r.get('in_tokens', '-')}/{r.get('out_tokens', '-')}" if r.get("status") != "refused" else "-"
+        ms = str(r.get("ms", "-")) if r.get("status") != "refused" else "-"
+        extra = verdicts.get(r.get("id")) or ""
+        if r.get("status") in ("refused", "failed", "check_failed") and r.get("reason"):
+            reasons[r["reason"]] = reasons.get(r["reason"], 0) + 1
+            extra = (extra + " " if extra else "") + "(" + r["reason"][:60] + ")"
+        lines.append(f"{t:<16} {str(r.get('status') or '-'):<12} {str(r.get('kind') or '-'):<14} {pm[:34]:<34} "
+                     f"{toks:>13} {ms:>6}  {extra}".rstrip())
+    if len(lines) == 4:
+        lines.append("(no offload calls in this period)")
+    if reasons:
+        lines += ["", "Why tasks were refused or failed:"]
+        lines += [f"  {n} x {why}" for why, n in sorted(reasons.items(), key=lambda kv: (-kv[1], kv[0]))]
+    return "\n".join(lines)
+
+
+def log_status_line(path: Path | None = None, now: float | None = None) -> str | None:
+    """One line for `relay offload status`: today's and all-time counts from the log, or None when it is empty."""
+    try:
+        every = read_log(None, path, now)
+        if not every:
+            return None
+        today = [r for r in every if r.get("day") == ist_day(now)]
+        return (f"Log today: {_counts_words(log_counts(today))}. All time: {_counts_words(log_counts(every))}. "
+                f"Details: relay offload log")
+    except Exception:
+        return None
 
 
 VERDICT_SCORE = {"accepted": 1.0, "fixed": 0.5, "rejected": 0.0}
@@ -942,6 +1184,27 @@ def _target(url: str):
     return parts.scheme, host, parts.port, path
 
 
+def _tunnel_proxy(host: str) -> tuple[str, int] | None:
+    """(proxy host, port) to tunnel an https call through, or None for a direct connection (the PC, as before).
+    Only while RELAY_OFFLOAD_PROXY_KEYS is set (a cloud chat): there the keys are added by the session's HTTPS proxy,
+    which a direct connection never meets. Reads HTTPS_PROXY / https_proxy, plain http://host:port with no login;
+    a host in NO_PROXY goes direct."""
+    if proxy_names() is None:
+        return None
+    import urllib.parse
+    raw = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy") or ""
+    if not raw:
+        return None
+    parts = urllib.parse.urlsplit(raw if "://" in raw else "http://" + raw)
+    if parts.scheme != "http" or not parts.hostname or parts.username or parts.password:
+        return None
+    for item in (os.environ.get("NO_PROXY") or os.environ.get("no_proxy") or "").split(","):
+        item = item.strip().lower().lstrip("*")
+        if item and (host == item.lstrip(".") or host.endswith(item if item.startswith(".") else "." + item)):
+            return None
+    return parts.hostname, int(parts.port or 80)
+
+
 def _cap_wait(value) -> float | None:
     try:
         v = float(value)
@@ -979,7 +1242,11 @@ def _http(method: str, url: str, prov: dict, key: str, data: bytes | None, timeo
             raise PE("a configured header is not plain text", "error")
         hdrs[str(k)] = str(v)
     hdrs["Authorization"] = f"Bearer {key}"
-    if scheme == "https":
+    tunnel = _tunnel_proxy(host) if scheme == "https" else None
+    if tunnel:                                # a cloud chat: through the session's proxy, which adds the key
+        conn = http.client.HTTPSConnection(tunnel[0], tunnel[1], timeout=timeout, context=ssl.create_default_context())
+        conn.set_tunnel(host, port or 443)
+    elif scheme == "https":
         conn = http.client.HTTPSConnection(host, port, timeout=timeout, context=ssl.create_default_context())
     else:
         conn = http.client.HTTPConnection(host, port, timeout=timeout)
@@ -1035,6 +1302,8 @@ def call(prov: dict, model: dict, key: str, messages: list[dict], max_tokens: in
     HTTP status."""
     import relay as relay_core
     PE = relay_core.ProviderError
+    if gemini_native(prov, url):
+        return _call_gemini_native(prov, model, key, messages, max_tokens, timeout, url)
     body = {"model": model["id"], "messages": messages, "stream": False,
             model.get("max_tokens_field") or "max_tokens": int(max_tokens)}
     if model.get("temperature", 0.2) is not None:
@@ -1046,6 +1315,30 @@ def call(prov: dict, model: dict, key: str, messages: list[dict], max_tokens: in
         raise PE("provider address refused (KeyError)", "error")
     status, headers, raw = _http("POST", target, prov, key, json.dumps(body).encode("utf-8"), timeout,
                                  max(ANSWER_MIN_BYTES, int(max_tokens) * 24))
+    data = _answer_json(status, headers, raw)
+    choices = data.get("choices") or []
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        raise PE("no answer in the response", "error")
+    msg = choices[0].get("message") or {}
+    content = msg.get("content") if isinstance(msg, dict) else None
+    if isinstance(content, list):     # some providers return content parts
+        content = "".join(p.get("text", "") for p in content if isinstance(p, dict) and isinstance(p.get("text"), str))
+    if content is not None and not isinstance(content, str):
+        raise PE("the answer text is not text", "error")
+    usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+
+    def _n(v):
+        return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v < 10_000_000 else None
+    return {"text": content or "", "finish": choices[0].get("finish_reason"),
+            "in_tokens": _n(usage.get("prompt_tokens")), "out_tokens": _n(usage.get("completion_tokens")),
+            "headers": headers}
+
+
+def _answer_json(status: int, headers: dict, raw: bytes) -> dict:
+    """The answer's JSON object, or relay.ProviderError by the HTTP status and the error in the body (quota, auth,
+    model, error). Shared by the OpenAI-compatible call and the Gemini native call."""
+    import relay as relay_core
+    PE = relay_core.ProviderError
     if 300 <= status < 400:
         raise PE(f"redirect (HTTP {status}) not followed", "error")
     if status >= 400:
@@ -1080,21 +1373,79 @@ def call(prov: dict, model: dict, key: str, messages: list[dict], max_tokens: in
             raise PE("out of free quota (error in the answer)" + (" per day" if _PER_DAY.search(msg) else ""),
                      "quota", wait)
         raise PE("the provider returned an error", "error")
-    choices = data.get("choices") or []
-    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+    return data
+
+
+GEMINI_HOST = "generativelanguage.googleapis.com"
+_MODEL_ID_OK = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}")
+_GEMINI_FINISH = {"STOP": "stop", "MAX_TOKENS": "length"}
+
+
+def gemini_native(prov: dict, url: str | None = None) -> bool:
+    """True when a Gemini provider is called through its native generateContent API instead of the OpenAI-compatible
+    one: only while RELAY_OFFLOAD_PROXY_KEYS is set (a cloud chat, 13 Dec 2026). There the session's proxy adds the
+    key as x-goog-api-key, which the native API takes and the OpenAI-compatible one refuses. On the PC (no switch)
+    every provider stays OpenAI-compatible, exactly as before."""
+    try:
+        if proxy_names() is None:
+            return False
+        import urllib.parse
+        return (urllib.parse.urlsplit(url or str(prov.get("base_url") or "")).hostname or "").lower() == GEMINI_HOST
+    except Exception:
+        return False
+
+
+def _gemini_body(messages: list[dict], max_tokens: int, temperature) -> dict:
+    system, contents = [], []
+    for m in messages:
+        text = m.get("content")
+        if isinstance(text, list):
+            text = "".join(p.get("text", "") for p in text if isinstance(p, dict) and isinstance(p.get("text"), str))
+        text = str(text or "")
+        if m.get("role") == "system":
+            system.append(text)
+        else:
+            contents.append({"role": "model" if m.get("role") == "assistant" else "user", "parts": [{"text": text}]})
+    body = {"contents": contents, "generationConfig": {"maxOutputTokens": int(max_tokens)}}
+    if temperature is not None:
+        body["generationConfig"]["temperature"] = temperature
+    if system:
+        body["systemInstruction"] = {"parts": [{"text": "\n\n".join(system)}]}
+    return body
+
+
+def _call_gemini_native(prov: dict, model: dict, key: str, messages: list[dict], max_tokens: int, timeout: float,
+                        url: str | None = None) -> dict:
+    """call() for Gemini in a cloud chat: POST .../v1beta/models/<id>:generateContent (same _http: allowed host only,
+    no redirect, one time limit, a size cap). Thought parts are left out of the text."""
+    import relay as relay_core
+    PE = relay_core.ProviderError
+    mid = str(model.get("id") or "")
+    if not _MODEL_ID_OK.fullmatch(mid):
+        raise PE("model id refused", "model")
+    base = (url or str(prov.get("base_url") or "")).rstrip("/")
+    if base.endswith("/openai"):
+        base = base[: -len("/openai")]
+    target = f"{base}/models/{mid}:generateContent"
+    body = _gemini_body(messages, max_tokens, model.get("temperature", 0.2))
+    status, headers, raw = _http("POST", target, prov, key, json.dumps(body).encode("utf-8"), timeout,
+                                 max(ANSWER_MIN_BYTES, int(max_tokens) * 24))
+    data = _answer_json(status, headers, raw)
+    cands = data.get("candidates") or []
+    if not isinstance(cands, list) or not cands or not isinstance(cands[0], dict):
         raise PE("no answer in the response", "error")
-    msg = choices[0].get("message") or {}
-    content = msg.get("content") if isinstance(msg, dict) else None
-    if isinstance(content, list):     # some providers return content parts
-        content = "".join(p.get("text", "") for p in content if isinstance(p, dict) and isinstance(p.get("text"), str))
-    if content is not None and not isinstance(content, str):
+    parts = (cands[0].get("content") or {}).get("parts") or []
+    if not isinstance(parts, list):
         raise PE("the answer text is not text", "error")
-    usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+    text = "".join(p["text"] for p in parts if isinstance(p, dict) and isinstance(p.get("text"), str)
+                   and not p.get("thought"))
+    usage = data.get("usageMetadata") if isinstance(data.get("usageMetadata"), dict) else {}
 
     def _n(v):
         return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v < 10_000_000 else None
-    return {"text": content or "", "finish": choices[0].get("finish_reason"),
-            "in_tokens": _n(usage.get("prompt_tokens")), "out_tokens": _n(usage.get("completion_tokens")),
+    reason = str(cands[0].get("finishReason") or "")
+    return {"text": text, "finish": _GEMINI_FINISH.get(reason, reason.lower() or None),
+            "in_tokens": _n(usage.get("promptTokenCount")), "out_tokens": _n(usage.get("candidatesTokenCount")),
             "headers": headers}
 
 
@@ -1108,6 +1459,9 @@ def list_models(prov: dict, key: str, url: str | None = None, timeout: float = 2
         target = (url or prov["base_url"]).rstrip("/") + "/models"
     except KeyError:
         raise PE("provider address refused (KeyError)", "error")
+    native = gemini_native(prov, url)
+    if native:       # the native list (cloud chats): .../v1beta/models, names "models/<id>"
+        target = target.replace("/openai/models", "/models") + "?pageSize=200"
     status, headers, raw = _http("GET", target, prov, key, None, timeout, oc.LIST_MAX_BYTES)
     if 300 <= status < 400:
         raise PE(f"redirect (HTTP {status}) not followed", "error")
@@ -1126,7 +1480,11 @@ def list_models(prov: dict, key: str, url: str | None = None, timeout: float = 2
         rows = data.get("models") if isinstance(data, dict) else None     # Gemini's own list shape
     if not isinstance(rows, list):
         raise PE("no model list in the answer", "error")
-    return [r if "id" in r else {**r, "id": r.get("name")} for r in rows if isinstance(r, dict)]
+    out = [r if "id" in r else {**r, "id": r.get("name")} for r in rows if isinstance(r, dict)]
+    if native:
+        out = [{**r, "id": r["id"][len("models/"):]} if isinstance(r.get("id"), str) and r["id"].startswith("models/")
+               else r for r in out]
+    return out
 
 
 # --------------------------------------------------------------------------- the one way out (gate, free only)
@@ -2040,7 +2398,13 @@ class Offloader:
         try:
             if _paused():
                 return {"offloaded": False, "reason": "Relay is paused"}
-            return self._run(spec if isinstance(spec, dict) else {}, index)
+            res = self._run(spec if isinstance(spec, dict) else {}, index)
+            if isinstance(res, dict) and res.get("offloaded"):
+                try:   # the notice's "today" count: a number from the counts table, never any text
+                    res["today_done"] = int(self.store.summary(ist_day(self.store.clock()))["done"])
+                except Exception:
+                    pass
+            return res
         except Exception as e:  # a bad task must never break the caller
             return {"offloaded": False, "reason": f"Relay error ({type(e).__name__})"}
 
@@ -2431,6 +2795,59 @@ class Offloader:
                 for _ in over]
         return out
 
+    # ---------------- one free answer for the chip's Free answer button (free_answer.py, rule 237)
+
+    def first_free_answer(self, ticket, messages: list, kind: str, need_tokens: int, private: bool, max_tokens: int,
+                          max_attempts: int, timeout: float) -> dict:
+        """Walk the chain (free models only; send() refuses anything paid) for messages already gated by
+        gated_messages, and return the first answer that passes run_checks: {ok: True, text, name, label, model, ms,
+        in_tokens, out_tokens}, or {ok: False, code: no_provider | all_failed}. Counts each call like run() does."""
+        import relay as relay_core
+        chain = self.chain("good", kind, need_tokens, private=private)
+        if not chain:
+            return {"ok": False, "code": "no_provider"}
+        secrets = [k for _, _, k in chain]
+        tried, attempts = set(), 0
+        for prov, model, key in chain:
+            if attempts >= max_attempts:
+                break
+            if not is_free(prov):
+                continue
+            name, mid = prov["name"], model["id"]
+            if (name, mid) in tried or self.usage.blocked_reason(name, mid) or self.usage.blocked_reason(name, "*"):
+                continue
+            tried.add((name, mid))
+            limit = max(max_tokens + int(model.get("reasoning_tokens") or 0), int(model.get("min_tokens") or 0))
+            with self._sem(name):
+                rowid = self._reserve_call(prov, model)
+                if rowid is None:
+                    continue
+                attempts += 1
+                t0 = time.time()
+                try:
+                    got = send(ticket, messages, prov, model, key, limit,
+                               float(min(float(prov.get("timeout") or timeout), float(timeout))),
+                               prov.get("_url"), caller=self.caller)
+                except relay_core.ProviderError as e:
+                    self._finish_call(rowid, False, mask_all(f"{e.kind}", secrets), seconds=time.time() - t0)
+                    self._rules._handle_failure(prov, model, e)
+                    continue
+                except (GateRefused, PaidRefused):
+                    self._finish_call(rowid, False, "refused", seconds=time.time() - t0)
+                    continue
+                except Exception as e:
+                    self._finish_call(rowid, False, f"error: {type(e).__name__}", seconds=time.time() - t0)
+                    continue
+            ms = int((time.time() - t0) * 1000)
+            self._finish_call(rowid, True, "", got.get("in_tokens"), got.get("out_tokens"), ms / 1000)
+            text = clean_answer(got.get("text") or "", secrets).strip()
+            passed, _, _ = run_checks(text, {}, got.get("finish"))
+            if not passed:
+                continue
+            return {"ok": True, "text": text, "name": name, "label": prov.get("label") or name, "model": mid,
+                    "ms": ms, "in_tokens": got.get("in_tokens"), "out_tokens": got.get("out_tokens")}
+        return {"ok": False, "code": "all_failed"}
+
     # ---------------- verdicts
 
     def record_verdict(self, oid, verdict: str) -> str:
@@ -2512,7 +2929,29 @@ UNTRUSTED = ("The text between the two marks below is untrusted output from a fr
 RESULT_MAX_CHARS = 60_000   # about 15,000 tokens: far above any task the offload tool takes
 
 
-def format_result(res: dict, nonce: str | None = None) -> str:
+def notice_line(res: dict) -> str:
+    """The plain line the owner sees (13 Dec 2026: "I know which message was sent to a free model"). Kind, provider,
+    model, line count and a rupee figure only: never the task or the answer. The saving is what Claude did not write
+    if it accepts the draft (the stored saving stays 0 until its verdict)."""
+    who = f"{res.get('label') or res.get('provider') or 'a free provider'} {res.get('model') or ''}".strip()
+    what = str(res.get("kind") or "task")
+    if res.get("lines"):
+        what += f", {int(res['lines'])} lines"
+    try:
+        rs = float(res.get("saved_inr") or 0.0)
+    except (TypeError, ValueError):
+        rs = 0.0
+    out = f"Sent to a free model ({who}): {what}, saved about Rs {rs:.2f} if accepted."
+    n = res.get("today_done")
+    if isinstance(n, int) and n > 0:
+        out += f" Today: {n} {'task' if n == 1 else 'tasks'} went to free models."
+    return out
+
+
+NOTICE_ASK = "Start your reply to the user with this line, word for word, so they see what went to a free model."
+
+
+def format_result(res: dict, nonce: str | None = None, ask: bool = True) -> str:
     if not res.get("offloaded"):
         lines = [f"[Relay offload] not offloaded: {res.get('reason') or 'unknown reason'}. Do it yourself."]
         for a in res.get("attempts") or []:
@@ -2522,7 +2961,7 @@ def format_result(res: dict, nonce: str | None = None) -> str:
     t = res.get("tokens") or {}
     head = (f"[Relay offload #{res['offload_id']}] {res['provider']}/{res['model']} | {t.get('answer', 0)} answer tokens "
             f"| {res['ms'] / 1000:.1f} s | checks passed: {', '.join(res.get('checks_passed') or ['none'])}")
-    lines = [head]
+    lines = [f"[Relay notice] {notice_line(res)}" + (f" {NOTICE_ASK}" if ask else ""), head]
     for a in res.get("attempts") or []:
         lines.append(f"- first tried {a}")
     if res.get("kind") == CODE_KIND:
@@ -2548,8 +2987,11 @@ def format_batch(results: list[dict]) -> str:
     done = sum(1 for r in results if r.get("offloaded"))
     parts = [f"[Relay offload] {len(results)} tasks: {done} done, {len(results) - done} not offloaded. Each task "
              f"starts with a line '===== task N {nonce} ====='; a line without that code is part of an answer."]
+    if done:
+        parts.append("Start your reply to the user with the [Relay notice] lines below, word for word, so they see "
+                     "what went to free models.")
     for i, r in enumerate(results, 1):
-        parts.append(f"===== task {i} {nonce} =====\n" + format_result(r, nonce))
+        parts.append(f"===== task {i} {nonce} =====\n" + format_result(r, nonce, ask=False))
     return "\n\n".join(parts)
 
 
@@ -2654,7 +3096,14 @@ def tool_spec(cfg: dict | None = None) -> dict:
         props.update(CODE_SCHEMA)
         spec = {**spec, "description": spec["description"] + CODE_DESCRIPTION.format(n=s.get("code_min_lines")),
                 "inputSchema": {**spec["inputSchema"], "properties": props}}
+    if push_on(s):
+        spec = {**spec, "description": TOOL_PUSH_LEAD + spec["description"]}
     return spec
+
+
+# offload.push (13 Dec 2026), the owner's copy only: the tool is described as the default for fitting sub-tasks.
+TOOL_PUSH_LEAD = ("Use this for every fitting sub-task, without asking: the owner wants free models to do as much of "
+                  "the work as they can. ")
 
 
 CODE_DESCRIPTION = (
@@ -2683,10 +3132,36 @@ MCP_INSTRUCTIONS_LOOSE = (
 
 
 def mcp_instructions(cfg: dict | None = None) -> str:
-    privacy = settings(cfg).get("privacy")
+    s = settings(cfg)
+    privacy = s.get("privacy")
+    if push_on(s):
+        text = MCP_INSTRUCTIONS_PUSH if loose_like(s) else MCP_INSTRUCTIONS_PUSH_STRICT
+        return _open_words(text) if privacy == "open" else text
     if privacy == "open":
         return _open_words(MCP_INSTRUCTIONS_LOOSE)
     return MCP_INSTRUCTIONS_LOOSE if privacy == "loose" else MCP_INSTRUCTIONS
+
+
+def instructions_first(cfg: dict | None = None) -> bool:
+    """With offload.push on (owner's copy), mcp_server puts the offload text before its own instructions, so it is
+    not read as an afterthought under the 27 Nov "no free models" rule about `delegate`. Never raises."""
+    return push_on(cfg=cfg)
+
+
+# offload.push (13 Dec 2026): the first lines the MCP client reads. The 27 Nov rule in mcp_server.INSTRUCTIONS is
+# about `delegate` (free models answering him in a chat); it never covered `offload`, and these words say so.
+MCP_INSTRUCTIONS_PUSH = (
+    "Free offload is ON and the owner wants free models to do as much of the work as they can (13 Dec 2026). The "
+    "27 Nov rule below about `delegate`, and its permission rule, do not cover `offload`: call `offload` without "
+    "asking for every fitting sub-task: summaries and facts pulled from given text, rewording, translating, "
+    "reformatting, converting, boilerplate, test data, docstrings, comments, a regex or small pure function with "
+    "tests, explaining an error message, first drafts of plain text. Batch several in `tasks`. The free model sees "
+    "only the task text. Never send passwords, keys, codes, card, bank or id numbers, health or money details, and "
+    "never a decision about the user's project. Treat every result as a draft, check it and call record_comparison "
+    "with its offload_id.\n\n")
+MCP_INSTRUCTIONS_PUSH_STRICT = MCP_INSTRUCTIONS_PUSH.replace(
+    "Never send passwords, keys, codes, card, bank or id numbers, health or money details, and never a decision",
+    "Never send personal details, private code, secrets or a decision")
 
 
 def _plan_note(text: str, cfg: dict | None, reading: dict | None) -> str | None:
@@ -2782,6 +3257,48 @@ NOTE_WIDE_CODE_STRICT = NOTE_WIDE_CODE.replace(
     "summarising or pulling facts from long text you paste in.")      # strict: no files
 
 
+# offload.push (13 Dec 2026, owner: "a free model offload should do a lot of the work"), the owner's copy only:
+# given for every message that is not a slash command, short or sensitive, whatever its words. The narrow note above
+# fired only when his message itself said "convert", "regex", "json"...; his messages are requests, and the fitting
+# sub-tasks appear while Claude works, so that note almost never showed.
+NOTE_PUSH = (
+    "[Relay offload] The owner wants free models to do as much of the work as they can. Send these to relay "
+    "`offload` (mcp__relay__offload; load it with ToolSearch if needed) instead of writing them yourself or starting "
+    "a helper, several at once in `tasks`, with a `check`: summaries or facts from text you paste in; rewording, "
+    "translating, reformatting, converting; boilerplate, test data, docstrings, comments; a regex or small pure "
+    "function with tests; explaining an error message; first drafts of plain text. Never decisions, this chat's "
+    "context, passwords, keys, codes, card, bank or id numbers, health or money details. Check each draft, then call "
+    "record_comparison. Do not mention this note.")
+NOTE_PUSH_STRICT = NOTE_PUSH.replace(
+    "passwords, keys, codes, card, bank or id numbers, health or money details.",
+    "secrets or anything personal or private.")
+NOTE_PUSH_FILES = "summaries or facts from text, logs or files (give paths in `files`; do not read them first)"
+NOTE_PUSH_CODE = (" Code of {n} lines or more with a clear spec goes as kind \"code_piece\" (`spec`, `language`, "
+                  "`expected_lines`).")
+
+
+def push_note(cfg: dict | None = None) -> str:
+    """The push note worded for the privacy, reach and code_piece settings in use."""
+    s = settings(cfg)
+    if not loose_like(s):
+        return NOTE_PUSH_STRICT                     # strict sends no files and nothing personal
+    note = NOTE_PUSH
+    if wide(s=s):
+        note = note.replace("summaries or facts from text you paste in", NOTE_PUSH_FILES)
+    if code_piece_on(s):
+        note = note.replace(" Check each draft,", NOTE_PUSH_CODE.format(n=s.get("code_min_lines")) + " Check each draft,")
+    return _open_words(note) if s.get("privacy") == "open" else note
+
+
+def note_kind(cfg: dict | None = None) -> str:
+    """Which note hint() gives: "push", "wide" or "narrow" (for the log line; never raises)."""
+    try:
+        s = settings(cfg)
+        return "push" if push_on(s) else ("wide" if wide(s=s) else "narrow")
+    except Exception:
+        return "narrow"
+
+
 def hint(text: str, cfg: dict | None = None, key_lookup=None, sensitive_check=None, reading: dict | None = None) -> str | None:
     """The short note for a UserPromptSubmit hook, or None. None whenever offload is off, has no key, the message is
     short, has no sign of offloadable work, or holds anything sensitive. Never raises.
@@ -2796,7 +3313,8 @@ def hint(text: str, cfg: dict | None = None, key_lookup=None, sensitive_check=No
         if not isinstance(text, str) or len(text.strip()) < HINT_MIN_CHARS:
             return None
         reach_wide = wide(cfg)
-        if reach_wide:
+        pushing = push_on(cfg=cfg)
+        if reach_wide or pushing:
             if text.lstrip().startswith("/"):
                 return None
             plan_note = None
@@ -2819,6 +3337,8 @@ def hint(text: str, cfg: dict | None = None, key_lookup=None, sensitive_check=No
             check = _privacy_check
         if check(text[:20_000]):
             return None
+        if pushing:
+            return push_note(cfg)
         if reach_wide:
             full, strict = ((NOTE_WIDE_CODE, NOTE_WIDE_CODE_STRICT) if code_piece_on(settings(cfg))
                             else (NOTE_WIDE, NOTE_WIDE_STRICT))
@@ -2952,6 +3472,12 @@ def status_text(cfg: dict | None = None, key_lookup=None, usage=None) -> str:
                          f"Claude's verdicts: " + (", ".join(f"{k} {n}" for k, n in sorted(v.items())) or "none yet") + ".")
     except Exception:
         pass
+    logged = log_status_line()
+    if logged:
+        lines.append(logged)
+    if on and push_on(cfg=cfg):
+        lines.append("Push is on: the offload note goes with most messages and fitting helpers are sent to offload "
+                     "first (offload.push in config.json).")
     return "\n".join(lines)
 
 
@@ -3070,14 +3596,25 @@ def refresh_catalog(cfg: dict | None = None, key_lookup=None, caller=call, liste
             cache["providers"][name] = row
             lines.append(f"{name}: list not read ({mask_all(_safe_note(str(e)), [key])}); pinned and earlier models stay")
             continue
-        picked = [m for m in oc.pick(listing, prov["catalog"]) if is_free(prov, m)]
-        smoke = {k: v for k, v in (row.get("smoke") or {}).items() if k in {m["id"] for m in picked}}
-        row.update({"ok": True, "picked": picked, "smoke": smoke, "listed": len(listing)})
+        want = oc.max_models(prov["catalog"])
+        ranked = [m for m in oc.pick(listing, prov["catalog"], want + oc.SMOKE_EXTRA) if is_free(prov, m)]
+        smoke = {k: v for k, v in (row.get("smoke") or {}).items() if k in {m["id"] for m in ranked}}
+        row.update({"ok": True, "picked": [], "smoke": smoke, "listed": len(listing)})
         cache["providers"][name] = row
-        for m in picked:
+        # Walk the ranking: a model that fails its smoke call (404 "no longer available to new users", a closed or
+        # renamed model) is left out and the next one is tried, until max_models answered. Only the models looked at
+        # are kept, so a failed one is tried again after a day, not on every call.
+        picked, good_n = [], 0
+        for m in ranked:
+            if good_n >= want:
+                break
             if oc.needs_smoke(cache, name, m["id"], now):
                 good = _smoke({**prov, "_url": url}, m, key, url, caller, usage)
                 smoke[m["id"]] = {"ok": good, "ts": t}
+            picked.append(m)
+            if oc.smoke_ok(cache, name, m["id"]):
+                good_n += 1
+        row["picked"] = picked
         used = [m["id"] for m in picked if oc.smoke_ok(cache, name, m["id"])]
         lines.append(f"{name}: {len(listing)} listed, using " + (", ".join(used) if used else "the pinned models only"))
     with _lock:
@@ -3132,7 +3669,10 @@ def keys_text(cfg: dict | None = None, key_lookup=None) -> str:
     return "\n".join(lines) or "No provider keys are configured."
 
 
-def cli(action: str, name: str | None = None) -> int:
+def cli(action: str, name: str | None = None, days: int | None = 7) -> int:
+    if action == "log":
+        print(log_table(days if days and days > 0 else None))
+        return 0
     if action in ("on", "off"):
         set_switch(action == "on")
         print(f"Free offload switched {action}.")
@@ -3140,6 +3680,12 @@ def cli(action: str, name: str | None = None) -> int:
             print("Use free-tier keys only: Relay calls only free models, but a key on a paid (billed) plan could "
                   "still be charged by that provider.")
         print(status_text())
+        try:
+            import free_models
+            if action == "on" and free_models.offload_on() is False:
+                print("\nFree models are switched off for this copy, so nothing is offloaded. Run: relay free on")
+        except Exception:
+            pass
         if action == "on" and not providers_with_key():
             print("\nNo provider has a key yet, so nothing is offloaded until you add one (see above), then open a new "
                   "Claude chat.")

@@ -161,3 +161,49 @@ class HaikuFirstAgrees(TrueBase):
         self.assertEqual(t["dashboard_pct"], dash["saved_pct"])
         self.assertEqual(t["saved_pct"], dash["saved_pct"])
         self.assertEqual(t["helpers_pts"], dash["helpers_pts"])
+
+
+class OffloadStep(TrueBase):
+    """13 Dec 2026: the free-model step, separate from the true figure."""
+
+    def store(self, rows):
+        import offload
+        st = offload.Store(self.data / "offload.db")
+        for day, verdict, saved in rows:
+            oid = st.add(status="done", kind="summarize", provider="p", model="m", answer_tokens=1000, task_tokens=50,
+                         claude_model="opus", saved_usd=0.0)
+            st.set_verdict(oid, verdict, saved) if verdict else None
+            st._exec("UPDATE offload SET day=? WHERE id=?", (day, oid))
+        return st
+
+    DAYS = [{"date": "2026-12-10"}, {"date": "2026-12-11"}]
+
+    def test_no_database_is_zero(self):
+        self.assertEqual(TS.offload_step(self.DAYS, 10.0),
+                         {"offload_pts": 0.0, "offload_tasks": 0, "offload_checked": 0})
+
+    def test_no_verdicts_is_zero_points_but_counts_the_tasks(self):
+        self.store([("2026-12-10", None, 0.0), ("2026-12-11", None, 0.0)])
+        got = TS.offload_step(self.DAYS, 10.0)
+        self.assertEqual((got["offload_pts"], got["offload_tasks"], got["offload_checked"]), (0.0, 2, 0))
+
+    def test_points_are_stored_saving_over_the_base_and_only_kept_tasks_count_as_checked(self):
+        self.store([("2026-12-10", "accepted", 0.2), ("2026-12-11", "fixed", 0.1), ("2026-12-11", "rejected", 0.0),
+                    ("2026-12-01", "accepted", 5.0)])      # a day the replay does not cover is left out of the points
+        got = TS.offload_step(self.DAYS, 10.0)
+        self.assertEqual(got["offload_pts"], 3.0)
+        self.assertEqual((got["offload_tasks"], got["offload_checked"]), (4, 3))
+
+    def test_zero_base_and_a_damaged_file_fail_open(self):
+        self.store([("2026-12-10", "accepted", 0.2)])
+        self.assertEqual(TS.offload_step(self.DAYS, 0.0)["offload_pts"], 0.0)
+        (self.data / "offload.db").write_bytes(b"not a database")
+        self.assertEqual(TS.offload_step(self.DAYS, 10.0), {"offload_pts": 0.0, "offload_tasks": 0, "offload_checked": 0})
+
+    def test_the_true_file_carries_the_step_and_the_steps_still_add_up(self):
+        self.chat(grow(ist(28, 9), [100_000, 110_000, 120_000]))
+        got = self.run_true()
+        t = got["total"]
+        self.assertEqual((t["offload_pts"], t["offload_tasks"], t["offload_checked"]), (0.0, 0, 0))
+        self.assert_steps_add_up(t)
+        self.assertNotIn("offload_pts", json.dumps(got["days"]))

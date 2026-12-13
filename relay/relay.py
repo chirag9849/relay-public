@@ -1303,19 +1303,40 @@ def _cli_run(argv=None) -> int:
     sub.add_parser("stop", help="unload the local models and stop Ollama, freeing the graphics card")
     u = sub.add_parser("update", help="invite copies: get the newest signed Relay from the person who invited you")
     u.add_argument("--again", action="store_true", help="install even when this is already the newest version")
-    o = sub.add_parser("offload", help="free model offload: status, on, off, test (one tiny live call per key) or "
-                                       "refresh (read each provider's model list now, at most once a day otherwise)")
-    o.add_argument("action", nargs="?", default="status", choices=["status", "on", "off", "test", "refresh"])
+    o = sub.add_parser("offload", help="free model offload: status, on, off, test (one tiny live call per key), "
+                                       "refresh (read each provider's model list now, at most once a day otherwise) "
+                                       "or log (what was offloaded, refused or failed; no text)")
+    o.add_argument("action", nargs="?", default="status", choices=["status", "on", "off", "test", "refresh", "log"])
     o.add_argument("provider", nargs="?", default=None, help="test only this provider (name from config.json)")
+    o.add_argument("--days", type=int, default=7, help="log only: the last N days (0 = all time; default 7)")
     sub.add_parser("keys", help="which provider keys are present or missing (never shows a key)")
-    sub.add_parser("key", help="Mac: change the Anthropic key Relay uses (tested first, saved in the Keychain)")
+    fr = sub.add_parser("free", help="free models (Groq, Gemini) for simple messages and side tasks: on, off or status "
+                                     "(a friend copy's own choice; never shows a key)")
+    fr.add_argument("action", nargs="?", default="status", choices=["status", "on", "off"])
+    k = sub.add_parser("key", help="Mac: change the Anthropic key Relay uses (tested first, saved in the Keychain)")
+    k.add_argument("--provider", choices=["groq", "gemini", "openrouter"], default=None,
+                   help="instead: add or change the free-model key of this provider (the offload)")
+    sl = sub.add_parser("slim", help="optional: move long notes about single files out of CLAUDE.md into files Claude "
+                                     "Code loads only when those files are opened (preview unless --apply; --undo)")
+    sl.add_argument("folder", nargs="?", default=None, help="the project folder (default: this folder)")
+    sl.add_argument("--apply", action="store_true", help="do it (a backup is kept; every line is checked first)")
+    sl.add_argument("--undo", action="store_true", help="put the backup back and remove the files slim made")
     args = ap.parse_args(argv)
+    if args.cmd == "slim":                     # owner's message 258 (13 Dec 2026): only when the person asks
+        import slim
+        return slim.cli(args.folder, args.apply, args.undo)
     if args.cmd == "update":                   # the same signed update as Update-Relay.cmd and the Relay window
         import updater
         return updater.main(["--again"] if args.again else [])
     if args.cmd == "key":                      # the Relay app's "Change API key" (4 Dec 2026)
+        if args.provider:                      # a free-model key (13 Dec 2026): the Mac twin of the Relay window's card
+            import free_keys
+            return free_keys.run_add(args.provider)
         import key_change
         return key_change.run_change()
+    if args.cmd == "free":                     # the friend opt-in for free models (13 Dec 2026)
+        import free_models
+        return free_models.cli(args.action)
     if args.cmd == "keys":                     # free offload (2 Dec 2026)
         import offload
         print(offload.keys_text())
@@ -1332,7 +1353,7 @@ def _cli_run(argv=None) -> int:
             return 1
     if args.cmd == "offload":                  # free offload (2 Dec 2026)
         import offload
-        return offload.cli(args.action, args.provider)
+        return offload.cli(args.action, args.provider, days=args.days)
     if args.cmd == "cloud-settings":
         import cloud_settings
         return cloud_settings.cli(args.path, args.all, args.check, load_config().get("cloud_settings_roots") or [],

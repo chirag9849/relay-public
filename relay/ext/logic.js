@@ -165,8 +165,108 @@
       // page's picker does not list Fable. Only with a Fable cell marked as the pick.
       out.fableWhy = (out.recCell && out.recCell.model === 'fable' && p.fable && typeof p.fable.why === 'string')
         ? plainWords(p.fable.why).slice(0, 300) : null;
+      out.freeAnswer = normalizeFree(p.free_answer);
     }
     return out;
+  }
+
+  // Rule 237: the server's word on a free answer for this draft. null = the switch is off (no button at all).
+  var FREE_KINDS = ['format', 'rewrite', 'summary', 'translate', 'define', 'explain', 'email'];
+  function normalizeFree(f) {
+    if (!f || typeof f !== 'object' || typeof f.eligible !== 'boolean') return null;
+    var kind = FREE_KINDS.indexOf(f.kind) >= 0 ? f.kind : null;
+    var eligible = f.eligible === true && kind !== null;
+    var inr = typeof f.claude_inr === 'number' && isFinite(f.claude_inr) && f.claude_inr >= 0 ? f.claude_inr : null;
+    return { eligible: eligible, kind: eligible ? kind : null,
+             reason: typeof f.reason === 'string' ? f.reason.slice(0, 200) : '',
+             claudeInr: eligible ? inr : null };
+  }
+
+  // The button's words: "Free answer" (and what Claude would cost, when known) or the reason it is off.
+  // With the free brain's word (rule 237, 13 Dec 2026 addition) the note also says its reason.
+  function freeLine(f) {
+    if (!f) return null;
+    if (!f.eligible) return { label: 'Free answer', title: f.reason || 'Not a task a free model does well.', on: false };
+    var cost = f.claudeInr !== null && f.claudeInr !== undefined ? 'saves about Rs ' + (f.claudeInr >= 1
+      ? f.claudeInr.toFixed(1) : f.claudeInr.toFixed(2)) : '';
+    var note = f.brain ? (cost ? cost.charAt(0).toUpperCase() + cost.slice(1) + '. ' : '') + (f.reason || '') : cost;
+    return { label: 'Free answer', title: (f.reason || 'A free model can answer this.') + (cost ? ' (' + cost + ')' : ''),
+             on: true, cost: note };
+  }
+
+  // ---- The free brain (rule 237 addition, 13 Dec 2026): POST /free_brain says per message whether free models
+  // can take it all ("free"), some pieces ("part") or none ("claude"). Until the server has it (a 404), the old
+  // offer rule above stands. Nothing here decides: it only reads the server's word.
+  var BRAIN_VERDICTS = ['free', 'part', 'claude'];
+  var TURNS_MAX = 6;              // the last few visible turns, both sides
+  var TURN_CHARS = 2000;          // each one cut to this
+
+  function normalizeBrain(b) {
+    if (!b || typeof b !== 'object' || BRAIN_VERDICTS.indexOf(b.verdict) < 0) return null;
+    var pieces = Array.isArray(b.pieces) ? b.pieces.length : 0;
+    return {
+      verdict: b.verdict,
+      kind: typeof b.kind === 'string' ? b.kind.slice(0, 40) : null,
+      reason: typeof b.reason === 'string' ? plainWords(b.reason).slice(0, 200) : '',
+      pieces: pieces,
+      contextNeeded: b.context_needed === true,
+      private: b.private === true,
+      offer: b.offer === true && b.verdict === 'free' && b.private !== true
+    };
+  }
+
+  // The words a verdict is shown with, the same on every surface (chip, desk helper, Code band).
+  function brainWords(br) {
+    if (!br) return '';
+    if (br.verdict === 'free') return 'Free: could go to free models';
+    if (br.verdict === 'part') return br.pieces > 0 ? 'Part: ' + br.pieces + (br.pieces === 1 ? ' piece' : ' pieces') +
+      ' can go free' : 'Part: some of it can go free';
+    return 'Claude';
+  }
+
+  // The old offer (normalizeFree's shape) with the brain's word laid over it. The brain decides whether the button
+  // is lit; its reason is shown. A private message is never offered.
+  function mergeBrain(f, br) {
+    if (!br) return f;
+    var base = f || { eligible: false, kind: null, reason: '', claudeInr: null };
+    var on = br.offer;
+    // Private wins over any other reason; "part" always says how many pieces could go free.
+    var reason = br.private ? 'It holds private details, which stay on this PC.'
+      : br.verdict === 'part' ? brainWords(br) + '. ' + (br.reason || 'Claude answers the rest.')
+      : br.reason || (on ? 'A free model can answer this.' : 'Claude should answer this one.');
+    return { eligible: on, kind: on ? (br.kind || base.kind) : null, reason: reason,
+             claudeInr: on ? (base.claudeInr !== undefined ? base.claudeInr : null) : null,
+             brain: true, verdict: br.verdict, words: brainWords(br), contextNeeded: br.contextNeeded,
+             private: br.private };
+  }
+
+  // The last visible turns, oldest first, each {role: "user" | "assistant", text} cut to TURN_CHARS. The caller
+  // gives them in page order and never in a temporary chat.
+  function priorTurns(list) {
+    var out = [];
+    (Array.isArray(list) ? list : []).forEach(function (t) {
+      if (!t || (t.role !== 'user' && t.role !== 'assistant') || typeof t.text !== 'string') return;
+      var s = t.text.replace(/\s+\n/g, '\n').trim();
+      if (s) out.push({ role: t.role, text: s.slice(0, TURN_CHARS) });
+    });
+    return out.slice(-TURNS_MAX);
+  }
+
+  // The answer panel's state from the background's reply (no text is kept beyond the panel).
+  function freeReply(r) {
+    if (!r || r.ok !== true || !r.data || typeof r.data !== 'object') {
+      var status = r && r.status;
+      return { ok: false, text: status === 403 ? 'Relay refused this (paused, or not allowed).'
+        : 'Relay did not answer. Is it running?' };
+    }
+    var d = r.data;
+    if (d.ok !== true || typeof d.answer !== 'string') {
+      return { ok: false, text: typeof d.reason === 'string' && d.reason ? d.reason.slice(0, 300)
+        : 'No free answer this time.' };
+    }
+    return { ok: true, text: d.answer, id: Number.isInteger(d.id) ? d.id : null,
+             by: (typeof d.provider === 'string' ? d.provider.slice(0, 40) : 'a free model'),
+             ms: typeof d.ms === 'number' ? d.ms : null };
   }
 
   function normalizeSwitch(s) {
@@ -593,7 +693,10 @@
     truncName: truncName, parseSize: parseSize, parseCounts: parseCounts, parseThumb: parseThumb,
     idxPhrase: idxPhrase, routerLine: routerLine, indexLine: indexLine, optionLabel: optionLabel, ratingOn: ratingOn, RATING_UNTIL_FALLBACK: RATING_UNTIL_FALLBACK,
     markedStrings: markedStrings, profileState: profileState,
-    memoryRows: memoryRows, markParts: markParts, memoryOpen: memoryOpen, memPageUrl: memPageUrl
+    memoryRows: memoryRows, markParts: markParts, memoryOpen: memoryOpen, memPageUrl: memPageUrl,
+    normalizeFree: normalizeFree, freeLine: freeLine, freeReply: freeReply, FREE_KINDS: FREE_KINDS,
+    normalizeBrain: normalizeBrain, brainWords: brainWords, mergeBrain: mergeBrain, priorTurns: priorTurns,
+    TURNS_MAX: TURNS_MAX, TURN_CHARS: TURN_CHARS
   };
   root.RelayLogic = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

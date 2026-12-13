@@ -11,6 +11,7 @@ os.environ["RELAY_APP_SESSIONS"] = os.path.join(_DATA, "no-app-sessions")   # ne
 # No test may hold a real key: a failed assertion prints the value it got (29 Nov: a Gemini key was printed).
 for _name in [n for n in os.environ if n.upper().endswith("_API_KEY")]:
     del os.environ[_name]
+os.environ.pop("RELAY_OFFLOAD_PROXY_KEYS", None)   # a cloud chat's proxy switch never makes a test keyed
 os.environ["RELAY_NO_KEYCHAIN"] = "1"           # no test reads a real macOS Keychain
 os.environ["RELAY_NO_USER_ENV"] = "1"           # no test reads a real key from the Windows user environment
 os.environ["CHATSEARCH_HOME"] = os.path.join(_DATA, "no-chatsearch")   # absent folder: nothing reaches the real Chat Search inbox
@@ -18,6 +19,7 @@ os.environ["RELAY_NO_POPUP"] = "1"              # ext_version.popup never shows 
 os.environ.setdefault("RELAY_NO_LEARNING", "1")
 os.environ.setdefault("RELAY_NO_SHARED", "1")        # learning_switch.refresh never reaches the real service
 os.environ.setdefault("RELAY_NO_SAVINGS_RUN", "1")   # sync_savings never replays the real transcripts
+os.environ["RELAY_PICKER_CONFIG"] = "off"      # picker.setting(): the owner's config.json never fixes a picker in a test
 atexit.register(shutil.rmtree, _DATA, True)
 
 

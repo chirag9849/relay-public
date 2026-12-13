@@ -13,6 +13,8 @@
 //   GET  /v1/friend_stats  the owner reads them per invite, named by his own label for it (OWNER_KEY only)
 //   POST /v1/messages/forget  deletes every message of the caller's install, at any time, switch on or off
 //   GET  /v1/messages  the owner reads them (OWNER_KEY only)
+//   GET  /v1/pickers  the owner reads each friend PC's newest picker counts (whole numbers already sent with /v1/sync,
+//                   rule 236, 13 Dec 2026), for the one-time picker test eval/picker_final.py (OWNER_KEY only)
 //   /v1/batch, /v1/table   switched off (410): they took data and gave the table to anyone
 // Who may call /v1/sync: either
 //   - a friend's PC, with "proof": {payload, sig} in the body, the invite service's signed activation token. The
@@ -564,6 +566,22 @@ async function handleReadFriendStats(request, env) {
   return json({ friends: await friendTable(env) }, 200, { "cache-control": "no-store" });
 }
 
+// ---- /v1/pickers: each friend install's newest checked snapshot, its picker counts and shadow pairs only (rule 236).
+// The owner's own install is left out (his PC reads its own numbers). Whole numbers that /v1/sync already validated.
+async function handleReadPickers(request, env) {
+  if ((await whoIs(request, env, null)) !== "owner") return json({ error: "not allowed" }, 401);
+  const own = await installIdFor("owner");
+  const newest = new Map();
+  for (const r of (await recentRows(env)).map(stored)) {
+    if (!r.verified || r.install_id === own || (!r.pickers && !r.shadow)) continue;
+    const old = newest.get(r.install_id);
+    if (!old || (r.t ?? 0) > (old.t ?? 0)) newest.set(r.install_id, r);
+  }
+  const installs = [...newest.values()].map((r) => ({ who: String(r.install_id).slice(0, 8), day: r.day,
+    pickers: r.pickers || {}, shadow: r.shadow || {} })).sort((a, b) => (a.who < b.who ? -1 : 1));
+  return json({ installs }, 200, { "cache-control": "no-store" });
+}
+
 // ---- friends' messages
 
 // {state: "on"|"off", changed: ms} from the invite service's setting. "on" stays on until the owner turns it off.
@@ -660,6 +678,10 @@ export default {
         if (request.method === "GET") return await handleReadMessages(request, env);
         if (request.method !== "POST") return json({ error: "POST or GET only" }, 405);
         return await handleMessages(request, env);
+      }
+      if (url.pathname === "/v1/pickers") {
+        if (request.method !== "GET") return json({ error: "GET only" }, 405);
+        return await handleReadPickers(request, env);
       }
       if (url.pathname === "/v1/messages/forget") {
         if (request.method !== "POST") return json({ error: "POST only" }, 405);

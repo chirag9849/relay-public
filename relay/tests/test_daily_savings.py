@@ -454,3 +454,79 @@ class HaikuFirst(Base):
         self.setup_task()
         for c in DS.load(self.root):
             self.assertNotIn("regex", json.dumps(c, default=str))
+
+
+class FreeBlocks(HaikuFirst):
+    """free_estimate and free_brain blocks (13 Dec 2026): numbers only, from temp data dirs."""
+
+    def est(self, **kw):
+        d = {"generated_at": "2026-12-13T10:00:00+05:30", "samples": {"chat": 120, "code": 80},
+             "free_share": {"chat": 0.31, "code": 0.12}, "part_share": {"chat": 0.2, "code": 0.1}, "pass_rate": 0.8,
+             "monthly_inr_avoidable": 1000, "haircut": 0.2, "estimate_inr_after_haircut": 800, "basis": "sample", "estimate_pct_after_haircut": 9.5,
+             "text": "secret words", "samples_text": ["x"]}
+        d.update(kw)
+        p = Path(self.tmp) / "free_estimate.json"
+        p.write_text(json.dumps(d), encoding="utf-8")
+        return p
+
+    def test_estimate_block_keeps_numbers_only(self):
+        b = DS.free_estimate_block(self.est())
+        self.assertEqual(b["estimate_inr_after_haircut"], 800)
+        self.assertEqual(b["estimate_pct_after_haircut"], 9.5)
+        self.assertEqual(b["samples"], {"chat": 120, "code": 80})
+        self.assertNotIn("secret", json.dumps(b))
+        self.assertNotIn("text", b)
+
+    def test_estimate_block_drops_bad_surface_names_and_values(self):
+        b = DS.free_estimate_block(self.est(free_share={"Bad Name!": 0.5, "chat": 7, "code": "x", "ok": 0.4}))
+        self.assertEqual(b["free_share"], {"ok": 0.4})
+
+    def test_no_file_or_no_estimate_is_none(self):
+        self.assertIsNone(DS.free_estimate_block(Path(self.tmp) / "nope.json"))
+        self.assertIsNone(DS.free_estimate_block(self.est(estimate_inr_after_haircut="lots")))
+        bad = Path(self.tmp) / "bad.json"
+        bad.write_text("{not json", encoding="utf-8")
+        self.assertIsNone(DS.free_estimate_block(bad))
+
+    def test_free_brain_all_zero_is_none(self):
+        fake = mock.Mock()
+        fake.summary.return_value = {"days": 30, "saved_inr": 0.0, "by_surface": {"chat": {"asked": 0, "answered": 0}},
+                                     "verdicts": {"free": 0, "claude": 0}}
+        with mock.patch.dict("sys.modules", {"free_brain": fake}):
+            self.assertIsNone(DS.free_brain_block(30))
+
+    def test_free_brain_absent_is_none(self):
+        with mock.patch.dict("sys.modules", {"free_brain": None}):
+            self.assertIsNone(DS.free_brain_block())
+
+    def test_free_brain_summary_is_filtered(self):
+        fake = mock.Mock()
+        fake.summary.return_value = {"days": 30, "saved_inr": 12.5, "note": "text",
+                                     "by_surface": {"chat": {"asked": 4, "answered": 3, "saved_inr": 12.5, "text": "x"}},
+                                     "verdicts": {"good": 2, "bad": 1, "words": "no"}}
+        with mock.patch.dict("sys.modules", {"free_brain": fake}), mock.patch.object(DS, "offload_on", return_value=False):
+            b = DS.free_brain_block(30)
+        fake.summary.assert_called_with(30, offload=False)
+        self.assertEqual(b["saved_inr"], 12.5)
+        self.assertEqual(b["by_surface"]["chat"]["asked"], 4)
+        self.assertNotIn("text", json.dumps(b))
+        self.assertEqual(b["verdicts"]["good"], 2)
+
+    def test_run_carries_the_blocks_when_present(self):
+        self.setup_task()
+        self.est()
+        fake = mock.Mock()
+        fake.summary.return_value = {"days": 30, "saved_inr": 3}
+        with mock.patch.dict("sys.modules", {"free_brain": fake}), \
+                mock.patch.object(DS.budget, "data_dir", return_value=Path(self.tmp)):
+            p = self.run_it()
+        self.assertEqual(p["free_estimate"]["haircut"], 0.2)
+        self.assertEqual(p["free_brain"]["saved_inr"], 3)
+
+    def test_run_without_them_keeps_the_old_shape(self):
+        self.setup_task()
+        with mock.patch.dict("sys.modules", {"free_brain": None}), \
+                mock.patch.object(DS.budget, "data_dir", return_value=Path(self.tmp)):
+            p = self.run_it()
+        self.assertNotIn("free_estimate", p)
+        self.assertNotIn("free_brain", p)

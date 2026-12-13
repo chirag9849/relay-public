@@ -45,7 +45,7 @@
   }
 
   function sweepForeign() {
-    var nodes = document.querySelectorAll('#relay-chip,#relay-rate');
+    var nodes = document.querySelectorAll('#relay-chip,#relay-rate,#relay-dock,#relay-free');
     for (var i = 0; i < nodes.length; i++) if (nodes[i].getAttribute('data-relay-gen') !== GEN) nodes[i].remove();
   }
 
@@ -59,7 +59,7 @@
           var added = recs[i].addedNodes;
           for (var j = 0; j < added.length; j++) {
             var id = added[j].id;
-            if ((id === 'relay-chip' || id === 'relay-rate') && added[j].getAttribute('data-relay-gen') !== GEN) {
+            if ((id === 'relay-chip' || id === 'relay-rate' || id === 'relay-dock' || id === 'relay-free') && added[j].getAttribute('data-relay-gen') !== GEN) {
               sweepForeign();
               return;
             }
@@ -134,6 +134,7 @@
   var REPLY_POLL = T && T.replyPoll != null ? T.replyPoll : 500;
   var RATE_MS = T && T.rateMs != null ? T.rateMs : 60000;           // the dislike row goes away by itself
   var THANKS_MS = T && T.thanksMs != null ? T.thanksMs : 2000;      // "Thanks" stays this long after a click
+  var QUIET_MAX = 500;                                                      // chats remembered as "don't show again"
   var LONG_STABLE_MS = T && T.longStableMs != null ? T.longStableMs : 6000;   // quiet needed when no action row is found
   var ARM_MS = T && T.armMs != null ? T.armMs : 2000;     // a chat must be watched this long before regenerate or edit counts
   var ANCHOR_MS = T && T.anchorMs != null ? T.anchorMs : 2000;   // the sent message must be on the page this soon
@@ -145,6 +146,7 @@
   var DRAFT_MIN = 40;
   var DRAFT_MAX = 20000;
   var ROUTE_LIMIT = T && T.routeLimit != null ? T.routeLimit : 6300;   // a little over the service worker's limit
+  var BRAIN_LIMIT = T && T.brainLimit != null ? T.brainLimit : 8300;   // rule 237: the free brain may read with a model (the worker gives up at 8 s)
   var PLACE_GAP = 8;               // the chip keeps this far from the window edges and the message box
   var ROOM_MIN = 220;              // with this much room above the message box the chip scrolls inside rather than cover it
   var MSG_FAILED = 'Could not switch, pick it yourself';
@@ -170,6 +172,7 @@
     quick: null,         // { typed, plan }: the server's instant answer for the current draft
     closed: null,        // { hadText } after he closes the chip: nothing shown or asked until the box empties
     pos: null,           // { left, top } where he dragged the chip, or null for above the message box
+    dockPos: null,       // { left, top } where he dragged the search dock, or null for its place in the top bar
     offer: null,         // what the page's picker offers: { models, efforts, forModel }, read after a failed switch
     split: null,         // { text, how } from the last settled answer
     copied: false,
@@ -179,6 +182,8 @@
     lastSource: null,
     shownKey: null,
     chatId: null,
+    quiet: false,        // "Don't show this again for this chat": hides the long-chat note and the switch advice (owner, 13 Dec 2026)
+    quietKey: null,      // SHA-256 of this chat's id: the only thing kept about the chat
     convo: null,
     convoAt: 0,
     typed: 0,            // counts every change of the draft or its attachments
@@ -187,11 +192,14 @@
 
   // Relay Memory search panel (J22). Its words and results live here only: never in storage, never in a draft, and
   // never sent anywhere but the one /memory/search request through the service worker.
+  // Free answer (rule 237): the panel with a free model's answer. Its text lives only in the panel.
+  var free = { panel: null, card: null, body: null, foot: null, seq: 0, id: null };
+
   var mem = {
     installed: null,     // what /memory/status last said (null: not asked yet or no answer)
     chats: 0, page: '',
     askedAt: 0, asking: null,
-    panel: null, box: null, list: null, foot: null,
+    panel: null, box: null, list: null, foot: null, card: null,
     words: '', rows: [], sel: -1, clear: true,
     view: 'idle',        // idle | searching | rows | none | down | missing | noserver
     seq: 0, timer: null
@@ -602,7 +610,30 @@
     return null;
   }
 
+  // Per chat, kept in this browser (chrome.storage.local "relayQuiet", {sha256(chat id): true}); never sent anywhere.
+  async function loadQuiet() {
+    var id = L.chatIdFromPath(path());
+    if (!id) { state.quietKey = null; state.quiet = false; return; }
+    try {
+      var key = await sha256(id), all = (await store.get('relayQuiet')) || {};
+      if (L.chatIdFromPath(path()) !== id) return;       // he moved on while this was read
+      state.quietKey = key; state.quiet = all[key] === true;
+    } catch (e) { state.quietKey = null; state.quiet = false; }
+  }
+
+  async function hideForChat() {
+    if (!state.quietKey) return;
+    var all = (await store.get('relayQuiet')) || {};
+    all[state.quietKey] = true;
+    var keys = Object.keys(all);
+    while (keys.length > QUIET_MAX) delete all[keys.shift()];      // the oldest go first
+    await store.set('relayQuiet', all);
+    state.quiet = true;
+    render();
+  }
+
   async function refreshLong() {
+    await loadQuiet();
     var c = await getConvo(false);
     if (!c) { state.long = null; return; }
     var tokens = L.estimateTokens(c);
@@ -673,6 +704,11 @@
       if (plan.ok && (plan.paused || Object.keys(plan.options).length)) {
         plan.source = 'server'; plan.asked = ctx.current; plan.chatTokens = ctx.chatTokens;   // for the best pick words
         plan.late = !fast && !!(r.data.haiku && r.data.haiku.opus === 'late');   // the server goes on reading and keeps Opus's answer
+        if (plan.freeAnswer) {           // rule 237: what the Free answer button sends, the same draft the pick read
+          plan.freeReq = { text: text, pasted: (att && att.pasted) || '', first: ctx.first === true,
+                           chat_tokens: ctx.chatTokens || 0, attachments: ctx.attachments || 0 };
+          if (!fast) askBrain(plan, text, ctx, att);    // the free brain's word follows; the pick is not held for it
+        }
         return plan;
       }
     }
@@ -680,6 +716,43 @@
     var local = L.normalizePlan(E.plan(text, { first: ctx.first, current: ctx.current, chatTokens: ctx.chatTokens, attachments: ctx.attachments, lastModel: ctx.current }), ctx.current);
     local.source = 'local';
     return local;
+  }
+
+  // Rule 237 addition (13 Dec 2026): the free brain (POST /free_brain) says whether free models can take this
+  // message, part of it, or none, and whether it needs the chat so far. Asked only while the server offers free
+  // answers at all (the plan has a free_answer field), never for a temporary chat (getPick asks no server there).
+  // A 404 means a Relay without the brain: the old offer rule stands and the brain is not asked again for a while.
+  var BRAIN_RETRY_MS = 10 * 60 * 1000;
+  var brainOffUntil = 0;
+
+  async function askBrain(plan, text, ctx, att) {
+    if (Date.now() < brainOffUntil || isTemporary()) return;
+    var turns = ctx.first ? [] : visibleTurns();
+    var body = { text: text, pasted: (att && att.pasted) || '', surface: 'chat',
+                 files: (att && att.files) || [], prior_turns: turns };
+    var r = await withTimeout(send('free_brain', body), BRAIN_LIMIT);
+    if (dead || !r) return;
+    if (!r.ok) { if (r.status === 404) brainOffUntil = Date.now() + BRAIN_RETRY_MS; return; }
+    var br = L.normalizeBrain(r.data);
+    if (!br || isTemporary()) return;
+    plan.freeAnswer = L.mergeBrain(plan.freeAnswer, br);
+    // The chat so far goes with the click only when the brain says it is needed and the message is not private.
+    if (plan.freeReq) plan.freeReq.prior_turns = br.contextNeeded && !br.private && turns.length ? turns : null;
+    if (state.pick && state.pick.plan === plan) render();
+  }
+
+  // The last few turns shown on the page, oldest first (L.priorTurns cuts them). Nothing from a temporary chat, and
+  // nothing that was seen in one.
+  function visibleTurns() {
+    if (isTemporary()) return [];
+    var els = firstMatches(SEL.userMsg).map(function (e) { return { el: e, role: 'user' }; })
+      .concat(firstMatches(SEL.replyMsg).map(function (e) { return { el: e, role: 'assistant' }; }));
+    els.sort(function (a, b) { return follows(a.el, b.el) ? -1 : follows(b.el, a.el) ? 1 : 0; });
+    var list = els.slice(-L.TURNS_MAX).map(function (t) {
+      var s = t.role === 'user' ? rawText(t.el) : answerText(t.el, rawText);
+      return wasPrivate(s) ? null : { role: t.role, text: s };
+    }).filter(Boolean);
+    return L.priorTurns(list);
   }
 
   function effortFor(plan, model) {
@@ -1299,12 +1372,6 @@
       wait.appendChild(el('span', state.provisional ? 'Still checking, this may change' : 'Choosing a model...'));
       bar.appendChild(wait);
     }
-    if (mem.installed === true) {
-      var ms = btn('Search chats', openMemory);
-      ms.className = 'relay-memb';
-      ms.title = 'Search your past chats with Relay Memory (Alt+M)';
-      bar.appendChild(ms);
-    }
     var x = btn('×', closeChip);
     x.className = 'relay-x';
     x.title = 'Close. It comes back with your next message.';
@@ -1346,10 +1413,11 @@
       ra.appendChild(btn('Use this summary', useSummary));
       ra.appendChild(btn('Cancel', cancelAwaiting));
       root.appendChild(ra); any = true;
-    } else if (!state.paused && !state.serverPaused && state.long && !state.busy) {
+    } else if (!state.paused && !state.serverPaused && state.long && !state.busy && !state.quiet) {
       var rl = el('div', null, 'relay-row relay-long');
       rl.appendChild(el('span', 'This chat is long (about ' + Math.round(state.long.tokens / 1000) + 'k tokens).'));
       rl.appendChild(btn('Continue in a fresh chat with a summary', continueFresh));
+      if (state.quietKey) rl.appendChild(btn("Don't show this again for this chat", hideForChat));
       if (state.long.files.length) rl.appendChild(el('span', 'Files here: ' + state.long.files.join(', '), 'relay-note'));
       root.appendChild(rl); any = true;
     }
@@ -1363,12 +1431,21 @@
     // Rule 70: while the draft is changing no pick is shown, only the loading line in the top bar.
     if (!state.paused && state.pick && !state.busy && !state.settling) {
       var plan = state.pick.plan;
+      var freeOn = !!(plan.freeAnswer && plan.freeAnswer.eligible && plan.freeReq && !isTemporary());
+      if (freeOn) root.appendChild(freeRow(plan));      // rule 237: offered first when a free model can do it
       if (plan.grid.length) {
         // Owner, 28 Nov 2026: the whole table of models and efforts, every time, with the best pick also said in words.
         root.appendChild(el('div', L.bestLine(plan), 'relay-row relay-best'));
         if (plan.fableWhy) root.appendChild(el('div', plan.fableWhy, 'relay-row relay-best relay-should'));
-        var should = L.switchLine(plan, state.pick.current);
-        if (should) root.appendChild(el('div', should, 'relay-row relay-best relay-should'));
+        var should = state.quiet ? '' : L.switchLine(plan, state.pick.current);
+        if (should) {
+          root.appendChild(el('div', should, 'relay-row relay-best relay-should'));
+          if (state.quietKey) {
+            var rq = el('div', null, 'relay-row relay-quiet');
+            rq.appendChild(btn("Don't show this again for this chat", hideForChat));
+            root.appendChild(rq);
+          }
+        }
         var table = gridRow(plan);
         if (plan.why) table.title = plan.why;
         root.appendChild(table);
@@ -1386,6 +1463,7 @@
         if (plan.why) row2.title = plan.why;
         root.appendChild(row2);
       }
+      if (plan.freeAnswer && !freeOn) root.appendChild(freeRow(plan));   // dimmed, with the reason it is off
       noteShown(plan);
       addFooter(root, plan);
       any = true;
@@ -1417,13 +1495,244 @@
       mem.installed = r.data.installed === true;
       mem.chats = typeof r.data.chats === 'number' && isFinite(r.data.chats) && r.data.chats >= 0 ? Math.floor(r.data.chats) : 0;
       mem.page = L.memPageUrl(r.data.page) || MEM_PAGE;
-      if (was !== mem.installed && chip) render();
+      if (was !== mem.installed) renderDock();
       if (mem.panel) memFoot();
     });
     return mem.asking;
   }
 
   function memOpen() { return !!(mem.panel && mem.panel.isConnected); }
+
+  // ---- the search dock (owner, 13 Dec 2026: "a weird box that I can move around ... somewhere easy to locate with a
+  // search icon ... I shouldn't have to move it"). A small round button with a magnifying glass, fixed in the top bar
+  // area (a class in chip.css, never over the chat text), only while Relay Memory is installed. Dragging is optional:
+  // the place is kept in storage (relayDockPos), a double-click puts it back. The panel opens under it.
+
+  var dock = null, dockDrag = null, dockMoved = false;
+  var DOCK_GAP = 8;
+
+  function searchIcon() {
+    var NS = 'http://www.w3.org/2000/svg';
+    var svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('class', 'relay-dock-icon');
+    svg.setAttribute('viewBox', '0 0 20 20');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('focusable', 'false');
+    var c = document.createElementNS(NS, 'circle');
+    c.setAttribute('cx', '8.5'); c.setAttribute('cy', '8.5'); c.setAttribute('r', '5.5');
+    var l = document.createElementNS(NS, 'path');
+    l.setAttribute('d', 'M12.6 12.6 17 17');
+    svg.appendChild(c); svg.appendChild(l);
+    return svg;
+  }
+
+  function renderDock() {
+    if (dead) return;
+    if (mem.installed !== true) {
+      if (dock) { dock.remove(); dock = null; }
+      return;
+    }
+    if (dock && dock.isConnected) { placeDock(); return; }
+    dock = document.createElement('button');
+    dock.type = 'button';
+    dock.id = 'relay-dock';
+    dock.setAttribute('data-relay-gen', GEN);
+    dock.title = 'Search my chats (Alt+M)';
+    dock.setAttribute('aria-label', 'Search my chats');
+    dock.setAttribute('aria-keyshortcuts', 'Alt+M');
+    dock.appendChild(searchIcon());
+    dock.addEventListener('pointerdown', startDock);
+    dock.addEventListener('dblclick', resetDock);
+    dock.addEventListener('click', function (e) {
+      e.stopPropagation();
+      if (dockMoved) { dockMoved = false; return; }     // the end of a drag is not a click
+      if (memOpen()) closeMemory(true); else openMemory();
+    });
+    document.body.appendChild(dock);
+    placeDock();
+  }
+
+  // Default: the place the style sheet gives it. Dragged: kept inside the window.
+  function placeDock() {
+    if (!dock) return;
+    if (state.dockPos) {
+      var root = document.documentElement, vw = root.clientWidth || window.innerWidth, vh = root.clientHeight || window.innerHeight;
+      dock.style.right = 'auto';
+      dock.style.left = clamp(state.dockPos.left, DOCK_GAP, Math.max(DOCK_GAP, vw - DOCK_GAP - dock.offsetWidth)) + 'px';
+      dock.style.top = clamp(state.dockPos.top, DOCK_GAP, Math.max(DOCK_GAP, vh - DOCK_GAP - dock.offsetHeight)) + 'px';
+    } else {
+      dock.style.left = ''; dock.style.top = ''; dock.style.right = '';
+    }
+  }
+
+  function startDock(e) {
+    if (e.button !== 0) return;
+    var r = dock.getBoundingClientRect();
+    dockMoved = false;
+    dockDrag = { dx: e.clientX - r.left, dy: e.clientY - r.top, x: e.clientX, y: e.clientY, moved: false };
+  }
+
+  function moveDock(e) {
+    if (!dockDrag) return;
+    if (e.buttons === 0) { endDock(); return; }
+    if (!dockDrag.moved && Math.abs(e.clientX - dockDrag.x) + Math.abs(e.clientY - dockDrag.y) < 4) return;
+    dockDrag.moved = true;
+    state.dockPos = { left: e.clientX - dockDrag.dx, top: e.clientY - dockDrag.dy };
+    placeDock();
+    memAnchor();
+  }
+
+  function endDock() {
+    if (!dockDrag) return;
+    var moved = dockDrag.moved;
+    dockDrag = null;
+    if (!moved || !dock) return;
+    dockMoved = true;
+    var r = dock.getBoundingClientRect();
+    state.dockPos = { left: Math.round(r.left), top: Math.round(r.top) };
+    store.set('relayDockPos', state.dockPos);
+  }
+
+  function resetDock() {
+    state.dockPos = null;
+    dockMoved = false;
+    store.remove('relayDockPos');
+    placeDock();
+    memAnchor();
+  }
+
+  // The panel opens under the dock (right edges lined up), or above it when the dock sits low in the window.
+  function memAnchor() {
+    var card = mem.card;
+    if (!card || !card.isConnected) return;
+    var root = document.documentElement, vw = root.clientWidth || window.innerWidth, vh = root.clientHeight || window.innerHeight;
+    var w = Math.min(720, vw * 0.92);
+    if (!dock || !dock.isConnected) {      // no dock (it cannot happen while it is installed): the middle, as before
+      card.style.left = Math.max(0, (vw - w) / 2) + 'px'; card.style.top = Math.round(vh * 0.12) + 'px'; card.style.bottom = 'auto';
+      card.style.maxHeight = Math.round(vh * 0.88 - 16) + 'px';
+      return;
+    }
+    var r = dock.getBoundingClientRect();
+    card.style.left = clamp(r.right - w, DOCK_GAP, Math.max(DOCK_GAP, vw - DOCK_GAP - w)) + 'px';
+    if (vh - r.bottom < 260 && r.top > vh - r.bottom) {
+      card.style.top = 'auto';
+      card.style.bottom = (vh - r.top + DOCK_GAP) + 'px';
+      card.style.maxHeight = Math.max(120, r.top - 2 * DOCK_GAP) + 'px';
+    } else {
+      card.style.bottom = 'auto';
+      card.style.top = (r.bottom + DOCK_GAP) + 'px';
+      card.style.maxHeight = Math.max(120, vh - r.bottom - 2 * DOCK_GAP) + 'px';
+    }
+  }
+
+  function onResize() { place(); placeDock(); memAnchor(); freeAnchor(); }
+
+  // ---- Free answer (rule 237). His click sends the draft to Relay on this PC, which runs the privacy gate and asks a
+  // free model. The answer shows in a panel beside the composer: Copy, Ask Claude instead, Not good. Nothing is ever
+  // typed into the message box, sent to Claude or pressed for him; Ask Claude instead only closes the panel.
+
+  function freeRow(plan) {
+    var line = L.freeLine(plan.freeAnswer);
+    var row = el('div', null, 'relay-row relay-free-row' + (line.on ? '' : ' relay-free-off'));
+    var b = btn(line.label, function () { if (line.on) openFree(plan.freeReq); });
+    b.className = 'relay-free-btn' + (line.on ? ' relay-free-lit' : '');
+    b.title = line.title;
+    if (!line.on) b.setAttribute('aria-disabled', 'true');
+    row.appendChild(b);
+    row.appendChild(el('span', line.on ? (line.cost || 'A free model can do this.') : line.title, 'relay-note'));
+    return row;
+  }
+
+  function freeOpen() { return !!(free.panel && free.panel.isConnected); }
+
+  function openFree(req) {
+    if (dead || !req) return;
+    closeFree(false);
+    var wrap = el('div', null, 'relay-free-wrap');
+    wrap.id = 'relay-free';
+    wrap.setAttribute('data-relay-gen', GEN);
+    var card = el('div', null, 'relay-free');
+    card.setAttribute('role', 'dialog');
+    card.setAttribute('aria-label', 'Free answer');
+    var head = el('div', null, 'relay-free-head');
+    head.appendChild(el('span', 'Free answer', 'relay-free-title'));
+    var x = btn('Close', function () { closeFree(true); });
+    x.className = 'relay-free-x';
+    head.appendChild(x);
+    var body = el('div', 'Asking a free model...', 'relay-free-body relay-free-wait');
+    var foot = el('div', null, 'relay-free-foot');
+    card.appendChild(head); card.appendChild(body); card.appendChild(foot);
+    wrap.appendChild(card);
+    free.panel = wrap; free.card = card; free.body = body; free.foot = foot; free.id = null;
+    document.body.appendChild(wrap);
+    freeAnchor();
+    var seq = ++free.seq;
+    var ask = { op: 'answer', text: req.text, pasted: req.pasted, first: req.first,
+                chat_tokens: req.chat_tokens, attachments: req.attachments, surface: 'extension' };
+    if (req.prior_turns && req.prior_turns.length && !isTemporary()) ask.prior_turns = req.prior_turns;
+    send('free_answer', ask).then(function (r) {
+      if (dead || seq !== free.seq || !freeOpen()) return;   // closed or asked again meanwhile
+      showFree(L.freeReply(r));
+    });
+  }
+
+  function showFree(got) {
+    var body = free.body, foot = free.foot;
+    body.className = 'relay-free-body' + (got.ok ? '' : ' relay-free-bad');
+    body.textContent = got.text;                       // text only: nothing from the model is read as markup
+    while (foot.firstChild) foot.removeChild(foot.firstChild);
+    free.id = got.ok ? got.id : null;
+    if (got.ok) {
+      var cp = btn('Copy', function () {
+        copyText(got.text).then(function (ok) {
+          cp.textContent = ok ? 'Copied' : 'Could not copy';
+          if (ok && free.id !== null) send('free_answer', { op: 'verdict', id: free.id, verdict: 'copied' });
+        });
+      });
+      foot.appendChild(cp);
+    }
+    foot.appendChild(btn('Ask Claude instead', function () { closeFree(true); }));
+    if (got.ok && free.id !== null) {
+      var bad = btn('Not good', function () {
+        send('free_answer', { op: 'verdict', id: free.id, verdict: 'not_good' });
+        bad.textContent = 'Noted'; bad.disabled = true;
+      });
+      foot.appendChild(bad);
+    }
+    if (got.ok) foot.appendChild(el('span', 'From ' + got.by + '. Not sent to Claude.', 'relay-free-by'));
+    freeAnchor();
+  }
+
+  // Close the panel; with toBox the cursor goes back into the message box (rule 122), nothing else happens there.
+  function closeFree(toBox) {
+    free.seq++;
+    if (free.panel) free.panel.remove();
+    free.panel = free.card = free.body = free.foot = null; free.id = null;
+    if (toBox) backToBox();
+  }
+
+  // Beside the composer: to its right when there is room, else just above it.
+  function freeAnchor() {
+    var card = free.card;
+    if (!card || !card.isConnected) return;
+    var root = document.documentElement, vw = root.clientWidth || window.innerWidth, vh = root.clientHeight || window.innerHeight;
+    var c = composerEl(), r = c ? boxRect(c) : null;
+    var w = Math.min(560, vw - 2 * PLACE_GAP);
+    if (r && vw - r.right >= 340 + 2 * PLACE_GAP) {
+      w = Math.min(w, vw - r.right - 2 * PLACE_GAP);
+      card.style.left = (r.right + PLACE_GAP) + 'px';
+      card.style.top = 'auto';
+      card.style.bottom = Math.max(PLACE_GAP, vh - r.bottom) + 'px';
+      card.style.maxHeight = Math.max(160, r.bottom - 2 * PLACE_GAP) + 'px';
+    } else {
+      var above = r ? Math.max(PLACE_GAP, vh - r.top + PLACE_GAP) : 120;
+      card.style.left = clamp(r ? r.left : (vw - w) / 2, PLACE_GAP, Math.max(PLACE_GAP, vw - PLACE_GAP - w)) + 'px';
+      card.style.top = 'auto';
+      card.style.bottom = above + 'px';
+      card.style.maxHeight = Math.max(160, vh - above - 2 * PLACE_GAP) + 'px';
+    }
+    card.style.width = w + 'px';
+  }
 
   function openTab(href) {
     if (T && T.openTab) { T.openTab(href); return; }
@@ -1460,9 +1769,11 @@
     panel.addEventListener('click', function (e) {   // a click on a line or an empty spot keeps the typing in the box
       if (!(e.target && e.target.closest && e.target.closest('button')) && mem.box) mem.box.focus();
     });
+    mem.card = panel;
     mem.panel = wrap; mem.box = box; mem.list = list; mem.foot = foot;
     mem.words = ''; mem.rows = []; mem.sel = -1; mem.clear = true; mem.view = 'idle';
     document.body.appendChild(wrap);
+    memAnchor();
     box.focus();
     memDraw();
     memFoot();
@@ -1475,7 +1786,7 @@
     clearTimeout(mem.timer);
     mem.seq++;                         // an answer still on its way is dropped
     if (mem.panel) mem.panel.remove();
-    mem.panel = mem.box = mem.list = mem.foot = null;
+    mem.panel = mem.box = mem.list = mem.foot = mem.card = null;
     mem.words = ''; mem.rows = []; mem.sel = -1; mem.view = 'idle';
     if (toBox) backToBox();
   }
@@ -2197,6 +2508,8 @@
     }
     var pos = await store.get('relayPos');   // where he dragged the chip
     if (pos && typeof pos === 'object' && isFinite(pos.left) && isFinite(pos.top)) { state.pos = { left: +pos.left, top: +pos.top }; place(); }
+    var dpos = await store.get('relayDockPos');   // where he dragged the search dock
+    if (dpos && typeof dpos === 'object' && isFinite(dpos.left) && isFinite(dpos.top)) { state.dockPos = { left: +dpos.left, top: +dpos.top }; placeDock(); }
     var sel = await store.get('relaySelectors');
     if (sel && typeof sel === 'object') {
       ['thumb', 'thumbName', 'thumbSize', 'thumbPreview'].forEach(function (k) {
@@ -2209,7 +2522,7 @@
   var lastHref = null;
   async function onUrlChange() {
     state.seq++;      // a pick still on its way belongs to the old chat
-    state.pick = null; state.msg = null; state.long = null; state.convo = null; state.awaiting = null; state.notice = null;
+    state.pick = null; state.msg = null; state.long = null; state.quiet = false; state.quietKey = null; state.convo = null; state.awaiting = null; state.notice = null;
     state.autoDone = false; state.suppressed = false; state.shownKey = null; state.prev = null; state.paused = false; state.serverPaused = false;
     state.settling = false; state.provisional = false; state.closed = null; state.quick = null; state.split = null; state.copied = false; state.offer = null; state.infoOpen = false;
     clearTimeout(timer); clearTimeout(qtimer); clearTimeout(lateTimer); lateText = null;
@@ -2231,11 +2544,17 @@
     on(window, 'keydown', onMemoryKey, true);
     on(window, 'focus', function () { memCheck(false); });
     on(document, 'click', noteStop, { capture: true, passive: true });
-    on(window, 'resize', place, { passive: true });
+    on(window, 'resize', onResize, { passive: true });
     try {
       if (chrome.storage.onChanged) chrome.storage.onChanged.addListener(function (ch, area) {   // another tab moved the chip
         if (dead) return;
-        if (area !== 'local' || !ch || !ch.relayPos || drag) return;
+        if (area !== 'local' || !ch) return;
+        if (ch.relayDockPos && !dockDrag) {     // another tab moved the search dock
+          var dv = ch.relayDockPos.newValue;
+          state.dockPos = dv && isFinite(dv.left) && isFinite(dv.top) ? { left: +dv.left, top: +dv.top } : null;
+          placeDock();
+        }
+        if (!ch.relayPos || drag) return;
         var v = ch.relayPos.newValue;
         state.pos = v && isFinite(v.left) && isFinite(v.top) ? { left: +v.left, top: +v.top } : null;
         place();
@@ -2248,6 +2567,10 @@
     on(window, 'pointermove', moveDrag, { passive: true });
     on(window, 'pointerup', endDrag, { passive: true });
     on(window, 'pointercancel', endDrag, { passive: true });
+    on(window, 'pointermove', moveDock, { passive: true });
+    on(window, 'pointerup', endDock, { passive: true });
+    on(window, 'pointercancel', endDock, { passive: true });
+    memCheck(false);                   // is Relay Memory there? (the search dock; it needs no chip)
     lastHref = path() + '|' + location.search;
     every(function () {
       var h = path() + '|' + location.search;

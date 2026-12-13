@@ -23,6 +23,9 @@ NL = chr(10)
 KIT_MARK = "relay-cloud/"
 CLOUD_MD = Path(__file__).resolve().parent / "cloud" / "CLAUDE.cloud.md"
 VERSION_RE = re.compile(r"^KIT_VERSION = (\d+)", re.M)
+# Helpers with no model named run on Sonnet, in every chat (owner, 14 Dec 2026, message 266). Only a default: a model
+# named on the Agent call or in an agent's own file still wins, so "OPUS NEEDED" helpers keep Opus.
+HELPER_ENV = {"CLAUDE_CODE_SUBAGENT_MODEL": "sonnet"}
 
 
 def _hook(script: str) -> dict:
@@ -66,6 +69,8 @@ def cloud_safe(settings: dict) -> dict:
            if not SECRET_NAME_RE.search(k) and not looks_local_path(v)}
     if "autoCompactWindow" in settings:          # the documented cloud route for the same setting
         env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = str(settings["autoCompactWindow"])
+    for k, v in HELPER_ENV.items():              # every repo gets the helper default, even if the user's file has none
+        env.setdefault(k, v)
     if env:
         out["env"] = env
     return out
@@ -185,6 +190,32 @@ def run(paths, check: bool = False, settings_file: Path | None = None, out=print
     return 1 if bad else 0
 
 
+def settings_merge_lines() -> list[str]:
+    """Bash lines that add HELPER_ENV to ~/.claude/settings.json, keeping every other key and any value already set.
+    A file that is not valid JSON is left alone; any error does nothing (|| true), so a setup script never fails here."""
+    pairs = ", ".join(f'"{k}": "{v}"' for k, v in HELPER_ENV.items())
+    return [
+        "python3 - <<'RELAY_SETTINGS_END' || true",
+        "import json, os",
+        'p = os.path.expanduser("~/.claude/settings.json")',
+        "d = {}",
+        "if os.path.exists(p):",
+        "    try:",
+        '        d = json.load(open(p, encoding="utf-8"))',
+        "    except ValueError:",
+        "        d = None",
+        'if isinstance(d, dict) and isinstance(d.setdefault("env", {}), dict):',
+        "    for k, v in {" + pairs + "}.items():",
+        '        d["env"].setdefault(k, v)',
+        "    os.makedirs(os.path.dirname(p), exist_ok=True)",
+        '    tmp = p + ".relay-tmp"',
+        '    with open(tmp, "w", encoding="utf-8") as f:',
+        "        json.dump(d, f, indent=2)",
+        "    os.replace(tmp, p)",
+        "RELAY_SETTINGS_END",
+    ]
+
+
 def setup_script() -> str:
     """A bash setup script for the claude.ai cloud environment (Settings, root setup script), plus the env line to paste.
     Only a placeholder for the key; the real value is typed into the environment's variables in the claude.ai UI."""
@@ -196,6 +227,9 @@ def setup_script() -> str:
         "cat > ~/.claude/CLAUDE.md <<'RELAY_CLAUDE_MD_END'",
         md,
         "RELAY_CLAUDE_MD_END",
+        "",
+        "# Helpers with no model named run on Sonnet (only added when the settings file has no value for it).",
+        *settings_merge_lines(),
         "",
         "# Environment variables to add in the same environment (optional; the Haiku check in the kit):",
         "#   RELAY_ANTHROPIC_API_KEY=<your key>",

@@ -10,8 +10,22 @@
    or 4 would give Sonnet goes to Haiku when its brief is clear and carries its own check; "RELAY CHECK <id>:" and
    "SONNET REDO <id>:" helpers always run on Sonnet. No API call.
 
+6. Free offload push (offload.push, owner's own copy only, 13 Dec 2026; config offload.helper_redirect, default
+   true): a helper whose whole brief is one fitting pure-compute task (a summary, translation, conversion, rewrite,
+   extraction, test data, docstring, regex or error explanation, with its data in the brief) that passes Relay's
+   privacy gate is stopped once with a deny that tells Claude to send the brief to `offload` instead. A brief whose
+   first line starts "RELAY KEEP:" always runs as a helper. Logged as event "redirect" in data/offload_log.jsonl.
+
+7. Lean helpers (13 Dec 2026, owner: "the orchestrator gives a little more information, and the helper agent just does
+   the job without much reading"; config helpers.lean and helpers.lean_explore, default true): after steps 1 to 6,
+   lean() adds one footer line to the brief (work from the brief's facts, open only the files it names, stop once
+   answered), and a read-only search brief for a general helper (find, locate, list, read and report; no edit, build,
+   run, review, debug or analysis words) becomes the built-in Explore type with the model decided above, so the helper
+   starts without the project notes (CLAUDE.md files) Claude Code gives other helpers. A brief whose first line starts
+   "FULL HELPER:" is left as written. Logged as "lean": "explore" | "footer".
+
 The output has updatedInput (the complete input) and no permissionDecision, so his permission prompts are not
-skipped. Fails open: any error prints nothing and exits 0. Standard library only, well under 3 s.
+skipped; only step 6 denies, and only to send the work to `offload`. Fails open: any error prints nothing and exits 0. Standard library only, well under 3 s.
 Config switch: config.json helpers.model_hook (default true), read on every run.
 Log: data/helper_model.jsonl (RELAY_DATA_DIR honoured), counts only: time, type, from, to, reason. No prompt text.
 """
@@ -202,6 +216,153 @@ def _haiku_tag(ti: dict, label: str, cfg: dict):
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": new}}, rec
 
 
+RELAY_KEEP = re.compile(r"^\s*(?:RELAY KEEP:|RELAY CHECK\b|SONNET REDO\b)", re.I)   # kept, and the Haiku test's tags
+REDIRECT_KINDS = ("summarize", "translate", "convert", "rewrite", "extract", "test_data", "docstring", "regex",
+                  "explain_error")
+REDIRECT_MIN_DATA = 80          # characters of data after the instruction: a brief with no data is not compute
+REDIRECT_TEXT = (
+    "Relay offload push (the owner wants free models to do as much of the work as they can): this helper's brief is "
+    "one self-contained {kind} task that passed Relay's privacy gate, so do not start a helper for it. Call relay "
+    "`offload` (mcp__relay__offload) with the brief as `task` (a short impersonal instruction, then the data), with a "
+    "`check` if you can, then review the draft and call record_comparison. If offload answers \"not offloaded\" or "
+    "the draft is poor, start this helper again with \"RELAY KEEP:\" as the first line of its brief.")
+
+
+def _push_may_be_on(cfg: dict) -> bool:
+    """Cheap check before offload.py is imported (most helper calls never need it): offload.push is true and
+    helper_redirect is not false in this config, and offload is switched on there or `relay offload on|off` was used.
+    offload.push_on and offload.active then decide."""
+    o = (cfg or {}).get("offload") or {}
+    if not isinstance(o, dict) or o.get("push") is not True or o.get("helper_redirect") is False:
+        return False
+    if o.get("enabled") is True:
+        return True
+    return (Path(os.environ.get("RELAY_DATA_DIR") or (RELAY_DIR / "data")) / "offload.json").is_file()
+
+
+def _offload_mod():
+    if str(RELAY_DIR) not in sys.path:
+        sys.path.insert(0, str(RELAY_DIR))
+    import offload
+    return offload
+
+
+def offload_redirect(ti: dict, cfg: dict):
+    """(hook output, log record) that sends a fitting helper brief to `offload`, or None. Only with offload.push on
+    (the owner's own copy), offload active (on, not paused, a provider key) and offload.helper_redirect not false.
+    The brief must not start "RELAY KEEP:", must not be judging or review work, must be one of REDIRECT_KINDS with a
+    data block, and must pass offload.gate under the privacy setting in use (which fails closed). Never raises; any
+    doubt is None, and the helper runs as before."""
+    try:
+        prompt = str(ti.get("prompt") or "")
+        if not prompt.strip() or RELAY_KEEP.match(prompt):
+            return None
+        if KEEP.search(str(ti.get("description") or "")) or KEEP.search(prompt[:600]):
+            return None
+        if not _push_may_be_on(cfg):
+            return None
+        off = _offload_mod()
+        s = off.settings(cfg)
+        if s.get("helper_redirect") is False or not off.push_on(s):
+            return None
+        kind = off.task_kind(prompt)
+        if kind not in REDIRECT_KINDS:
+            return None
+        import offload_gate
+        _, data = offload_gate.split_task(prompt)
+        if len(data.strip()) < REDIRECT_MIN_DATA:
+            return None
+        ok, _ = off.gate(prompt, "", privacy=s.get("privacy"), max_chars=int(s.get("max_task_chars") or 0))
+        if not ok:
+            return None
+        if not off.active(cfg):
+            return None
+    except Exception:
+        return None
+    off.log_event("redirect", kind=kind)
+    out = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                  "permissionDecisionReason": REDIRECT_TEXT.format(kind=kind.replace("_", " "))},
+           "systemMessage": "Relay: this helper's task goes to a free model first (offload push)."}
+    return out, {"type": str(ti.get("subagent_type") or "general-purpose"), "from": str(ti.get("model") or "inherit"),
+                 "to": "offload", "reason": "offload_push"}
+
+
+FULL_HELPER = re.compile(r"^\s*FULL HELPER:", re.I)
+LEAN_MARK = "[Relay lean helper]"
+LEAN_FOOTER = ("\n\n" + LEAN_MARK + " Work from the facts in this brief and do not look again for what it already "
+               "states. Open only the files it names, or the fewest needed. Stop as soon as the task is done and report "
+               "what was asked, no more.")
+NO_FOOTER_TYPES = BUILTIN_PINNED - {"explore"}     # web pages, the guide and the status line read no project files
+EXPLORE_FROM = {"", "general-purpose"}
+EXPLORE_MODELS = {"sonnet", "opus", "haiku"}        # Explore pins its own model: switch only with one named here
+READ_WORDS = re.compile(r"\b(?:find|finds|locate|search|grep|look\s+(?:up|for|at|through|in)|list|where|which|read|"
+                        r"check\s+(?:whether|if|that|which)|report|count|show)\b", re.I)
+NEGATED = re.compile(r"\b(?:do not|don'?t|never|without|nothing|not|no)\b[^.\n;:]{0,60}", re.I)
+ACT_WORDS = re.compile(
+    r"\b(?:edit\w*|writ(?:e|es|ing)|wrote|creat\w*|add(?:s|ed|ing)?|chang\w*|modif\w*|fix\w*|implement\w*|build\w*|"
+    r"commit\w*|push\w*|delet\w*|remov\w*|renam\w*|install\w*|run|runs|running|execut\w*|tested|testing|"
+    r"test\s+(?:it|that|whether|if|the)|refactor\w*|updat\w*|patch\w*|deploy\w*|generat\w*|draft\w*|compos\w*|"
+    r"apply|applies|merg\w*|mov(?:e|es|ing)|replac\w*|insert\w*|send\w*|post|posts|posting|publish\w*|download\w*|"
+    r"fetch\w*|brows\w*|web|url|https?|plan\w*|propos\w*|suggest\w*|recommend\w*|compar\w*|evaluat\w*|assess\w*|"
+    r"analy[sz]\w*|explain\w*|summar\w*|why|cause\w*|debug\w*|diagnos\w*|reason\w*|decid\w*|verif\w*)\b", re.I)
+
+
+def lean_settings(cfg: dict) -> tuple[bool, bool]:
+    """(footer on, Explore switch on). helpers.lean false turns both off; helpers.lean_explore false only the switch."""
+    h = (cfg or {}).get("helpers")
+    h = h if isinstance(h, dict) else {}
+    on = h.get("lean") is not False
+    return on, on and h.get("lean_explore") is not False
+
+
+def read_only_search(prompt: str, description: str = "") -> bool:
+    """A brief that only finds, reads and reports: a search word near the start, and no word that edits, runs,
+    reviews, reasons or fetches anywhere (a negated one, "do not edit", does not count). Doubt is False."""
+    text = (description + "\n" + prompt).strip()
+    if not text or not READ_WORDS.search(text[:600]) or KEEP.search(text):
+        return False
+    return not ACT_WORDS.search(NEGATED.sub(" ", text))
+
+
+def lean(event: dict, cfg: dict, out, rec):
+    """Step 7 on what decide() returned: the footer and the Explore switch. Never raises; on any doubt the result
+    of decide() is returned unchanged."""
+    try:
+        if event.get("tool_name") != "Agent" or not isinstance(event.get("tool_input"), dict):
+            return out, rec
+        footer_on, explore_on = lean_settings(cfg)
+        if not footer_on:
+            return out, rec
+        spec = (out or {}).get("hookSpecificOutput") or {}
+        if spec.get("permissionDecision"):
+            return out, rec                          # an offload redirect: the helper does not start
+        ti = spec.get("updatedInput") if isinstance(spec.get("updatedInput"), dict) else event["tool_input"]
+        prompt = str(ti.get("prompt") or "")
+        stype = str(ti.get("subagent_type") or "")
+        low = stype.strip().lower()
+        if not prompt.strip() or FULL_HELPER.match(prompt) or LEAN_MARK in prompt:
+            return out, rec
+        if low in NO_FOOTER_TYPES or ":" in low:
+            return out, rec
+        new = dict(ti)
+        what = "footer"
+        model = str(new.get("model") or "").strip().lower()
+        if (explore_on and low in EXPLORE_FROM and model in EXPLORE_MODELS
+                and read_only_search(prompt, str(ti.get("description") or ""))):
+            new["subagent_type"] = "Explore"
+            what = "explore"
+        new["prompt"] = prompt + LEAN_FOOTER
+        if out is None:
+            out = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": new}}
+        else:
+            out = {**out, "hookSpecificOutput": {**spec, "updatedInput": new}}
+        m = str(ti.get("model") or "inherit")
+        rec = {**(rec or {"type": stype or "general-purpose", "from": m, "to": m, "reason": "lean"}), "lean": what}
+        return out, rec
+    except Exception:
+        return out, rec
+
+
 def decide(event: dict, cfg: dict) -> tuple[dict | None, dict | None]:
     """(hook output or None, log record or None)."""
     if event.get("tool_name") != "Agent":
@@ -212,6 +373,9 @@ def decide(event: dict, cfg: dict) -> tuple[dict | None, dict | None]:
     stype = str(ti.get("subagent_type") or "")
     if pinned(stype, event):
         return None, None
+    redirect = offload_redirect(ti, cfg)
+    if redirect:
+        return redirect
     tagged = _haiku_tag(ti, stype or "general-purpose", cfg)
     if tagged is not None:
         return tagged
@@ -271,6 +435,7 @@ def main() -> None:
         if pause.is_paused():
             return
         out, rec = decide(event, cfg)
+        out, rec = lean(event, cfg, out, rec)
         if rec:
             log(rec)
         if out:

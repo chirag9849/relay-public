@@ -45,11 +45,13 @@ JUDGE_DEFAULTS = {"monthly_inr": 500.0, "inr_per_usd": 88.0}
 
 
 TEXT_KIND = "text-learning"      # eval/text_learning.py, the one-time last learning round: its own pool (5 Dec 2026)
+FINAL_KIND = "picker-final"      # eval/picker_final.py, the one-time picker test (13 Dec 2026, rule 236): its own pool
 
 
 def pool_of(kind) -> str:
     k = str(kind or "")
-    return "judge" if k.startswith("judge") else "text" if k.startswith(TEXT_KIND) else "router"
+    return ("judge" if k.startswith("judge") else "text" if k.startswith(TEXT_KIND)
+            else "final" if k.startswith(FINAL_KIND) else "router")
 
 
 def _pool_sql(pool: str) -> str:
@@ -57,7 +59,9 @@ def _pool_sql(pool: str) -> str:
         return " AND kind LIKE 'judge%'"
     if pool == "text":
         return f" AND kind LIKE '{TEXT_KIND}%'"
-    return f" AND kind NOT LIKE 'judge%' AND kind NOT LIKE '{TEXT_KIND}%'"
+    if pool == "final":
+        return f" AND kind LIKE '{FINAL_KIND}%'"
+    return f" AND kind NOT LIKE 'judge%' AND kind NOT LIKE '{TEXT_KIND}%' AND kind NOT LIKE '{FINAL_KIND}%'"
 
 
 def data_dir() -> Path:
@@ -144,6 +148,17 @@ def total_spend_inr() -> float:
         con = _connect()
         try:
             row = con.execute("SELECT COALESCE(SUM(inr), 0) FROM api_spend").fetchone()
+        finally:
+            con.close()
+    return float(row[0] or 0.0)
+
+
+def pool_total_inr(pool: str) -> float:
+    """One pool's spend over all months (eval/picker_final.py counts its Rs 400 ceiling with pool "final")."""
+    with _lock:
+        con = _connect()
+        try:
+            row = con.execute("SELECT COALESCE(SUM(inr), 0) FROM api_spend WHERE 1=1" + _pool_sql(pool)).fetchone()
         finally:
             con.close()
     return float(row[0] or 0.0)

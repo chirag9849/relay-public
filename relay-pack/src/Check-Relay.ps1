@@ -64,7 +64,10 @@ if ($Json) {
             }
         }
     } catch { $picks = $null }
-    [IO.File]::WriteAllText($Json, (ConvertTo-Json @{ checks = $rows; picks = $picks } -Depth 4), (New-Object System.Text.UTF8Encoding($false)))
+    # The parts and which are chosen (data\parts.json; none saved = every part, as an older install had them).
+    $chosen = Get-RelayParts
+    $partRows = @($RelayParts | ForEach-Object { [ordered]@{ id = $_.Id; name = $_.Name; plain = $_.Plain; on = [bool]$chosen[$_.Id] } })
+    [IO.File]::WriteAllText($Json, (ConvertTo-Json @{ checks = $rows; picks = $picks; parts = $partRows } -Depth 4), (New-Object System.Text.UTF8Encoding($false)))
     exit 0
 }
 
@@ -140,23 +143,23 @@ if (-not $NoFix) {
         Write-Host ''
         $a = Read-Answer '  Start the Relay server now? (Y/n) '
         if ($null -ne $a -and $a -match '^\s*(y|yes)?\s*$') {
-            Start-Hidden (Join-Path $Target 'Start-RelayServer.vbs')
-            Start-Hidden (Join-Path $Target 'Start-DeskHelper.vbs')
+            Start-Hidden 'server'
+            if (Test-RelayPart 'desk') { Start-Hidden 'desk' }
             $wait = $(if ($FakeBin -and $env:RELAY_TEST_WAIT) { [int]$env:RELAY_TEST_WAIT } else { 15 })
             $up = Test-ServerUp (Get-ServerPort) $wait
             if ($up) { Say 'The server answers now.' } else { Warn 'The server still does not answer. Sign out of Windows and in again.' }
             $changed = $true
         }
     }
-    # Fix for the sign-in tasks that are missing or switched off (one that starts something else is left; the setup replaces it)
-    $fixIds = @($checks | Where-Object { $_.Id -like 'task_*' -and $_.Status -eq 'NOT YET' -and $_.Note -match 'is not there|is switched off' } | ForEach-Object { $_.Id })
+    # Fix for the sign-in tasks that are missing, switched off or still start through a .vbs (one that starts something else is left; the setup replaces it)
+    $fixIds = @($checks | Where-Object { $_.Id -like 'task_*' -and $_.Status -eq 'NOT YET' -and $_.Note -match 'is not there|is switched off|still starts it through' } | ForEach-Object { $_.Id })
     if ($fixIds.Count) {
         Write-Host ''
         $a = Read-Answer '  Add the missing sign-in task(s) now, so Relay starts as soon as you sign in? (Y/n) '
         if ($null -ne $a -and $a -match '^\s*(y|yes)?\s*$') {
             foreach ($spec in @(Get-RelayTaskSpecs)) {
                 if ($fixIds -notcontains $spec.Id) { continue }
-                try { Register-RelayStartTask $spec.Name $spec.Vbs $spec.Description; Say ('Added the sign-in task "' + $spec.Name + '".') }
+                try { Register-RelayStartTask $spec.Name $spec.Role $spec.Description; Say ('Added the sign-in task "' + $spec.Name + '".') }
                 catch { Warn ('Could not add the sign-in task "' + $spec.Name + '" (' + $_.Exception.Message + '). It still starts from the Startup folder, a minute or two after you sign in.') }
             }
             $changed = $true

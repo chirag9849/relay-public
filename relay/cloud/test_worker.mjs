@@ -301,6 +301,32 @@ test("shadow counts: optional, keys 'on>other' of two different pickers, exact w
   assert.equal((await send(batch({ rows: [], shadow: "x" }), env)).status, 400);
 });
 
+// ---- GET /v1/pickers (rule 236): the owner reads each friend PC's newest picker counts, nothing else
+const readPickers = (env, headers = owner.headers, method = "GET") =>
+  worker.fetch(new Request("https://x.test/v1/pickers", { method, headers }), env, {});
+test("pickers read: owner only, newest snapshot per friend PC, his own install left out, no ids beyond 8 characters", async () => {
+  const env = mkenv();
+  assert.equal((await send(batch({ rows: [], pickers: { "7p": counts() }, shadow: { "7p>10p": sh() } }), env, { i: 1 })).status, 200);
+  assert.equal((await send(batch({ rows: [], pickers: { "10p": counts({ n: 9, right: 5, wrong: 4 }) } }), env, { i: 2 })).status, 200);
+  assert.equal((await send(batch({ rows: [], pickers: { "17p": counts() } }), env, owner)).status, 200);
+  assert.equal((await send(batch(), env, { i: 3 })).status, 200);          // ratings only: no picker numbers to give
+  for (const h of [{}, { authorization: "Bearer " + OWNER_KEY + "x" }]) assert.equal((await readPickers(env, h)).status, 401);
+  assert.equal((await readPickers(env, owner.headers, "POST")).status, 405);
+  const res = await readPickers(env);
+  assert.equal(res.status, 200);
+  const { installs } = await res.json();
+  assert.equal(installs.length, 2, "two friends; the owner's own snapshot and a ratings-only one are left out");
+  for (const r of installs) {
+    assert.deepEqual(Object.keys(r).sort(), ["day", "pickers", "shadow", "who"]);
+    assert.equal(r.who.length, 8);
+  }
+  const all = installs.map((r) => r.pickers);
+  assert.ok(all.some((p) => p["7p"] && p["7p"].n === 3));
+  assert.ok(all.some((p) => p["10p"] && p["10p"].wrong === 4));
+  assert.ok(installs.some((r) => r.shadow["7p>10p"]));
+  assert.ok(!all.some((p) => p["17p"]), "the owner's numbers never come back from here");
+});
+
 // ---- sync
 const mineBack = async (i, env, rows = [row()]) => (await (await send(batch({ rows }), env, { i })).json()).table;
 const age = (db) => {       // make every stored snapshot older than MIN_WRITE_SECONDS

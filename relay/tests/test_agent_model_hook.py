@@ -142,11 +142,13 @@ class HookTests(unittest.TestCase):
             h.main()
         out = json.loads(pr.call_args[0][0])
         self.assertEqual(out["hookSpecificOutput"]["updatedInput"]["model"], "sonnet")
-        self.assertTrue(out["hookSpecificOutput"]["updatedInput"]["prompt"].endswith("WORDS é"))
+        self.assertTrue(out["hookSpecificOutput"]["updatedInput"]["prompt"].startswith("SECRET WORDS é"))
+        self.assertTrue(out["hookSpecificOutput"]["updatedInput"]["prompt"].endswith(h.LEAN_FOOTER))
         log = (data / "helper_model.jsonl").read_text(encoding="utf-8")
         self.assertNotIn("SECRET", log)
         row = json.loads(log.splitlines()[0])
-        self.assertEqual({"t", "type", "from", "to", "reason"}, set(row))
+        self.assertEqual({"t", "type", "from", "to", "reason", "lean"}, set(row))
+        self.assertEqual(row["lean"], "footer")
         with mock.patch.object(h, "_config", lambda: {"helpers": {"model_hook": False}}), \
                 mock.patch("sys.stdin", mock.Mock(buffer=mock.Mock(read=lambda: ev.encode("utf-8")))), mock.patch("builtins.print") as pr:
             h.main()

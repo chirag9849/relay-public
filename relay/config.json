@@ -1,5 +1,6 @@
 {
   "_readme": "Relay settings. Cloud models are tried top to bottom; the first one with quota left answers. Edit freely, no restart needed.",
+  "picker": {"default": "10p", "fixed": true},
   "local": {
     "base_url": "http://127.0.0.1:11434",
     "model": "inkling-2-mini:26b-a5b",
@@ -234,6 +235,9 @@
     "file_roots": [],
     "_code_piece": "code_piece (5 Dec 2026, the owner's words: offload real pieces of code with a clear spec and a cheap check). The offload tool takes kind code_piece: a spec, a language and expected_lines (code_min_lines or more), optional tests and files; the free model returns only the code. Relay parses it (never runs it), checks the spec's names, the length, that it is whole and that it makes no call from a fixed list (subprocess, os.system, eval, exec, network, file deletes, registry writes) the spec did not name; one retry on the same model, then the next free provider, then back to Claude. Read only on the owner's own copy (offload_plan.owners_copy): every pack keeps it off whatever this says.",
     "code_piece": false,
+    "_push": "push (13 Dec 2026, the owner's words: a free model offload should do a lot of the work, with logging so he can see what is happening). true = while offload is on, the offload note goes with every message that is not a slash command, short or sensitive (not only messages with words like convert or json), the MCP instructions start with the offload words and say the 27 Nov delegate rule does not cover offload, the tool is described as the default for fitting sub-tasks, and (helper_redirect true) a helper whose whole brief is one pure-compute task that passes the privacy gate is sent to offload first (a brief starting RELAY KEEP: always runs as a helper). The privacy gate, free models only and Claude's check stay. Every offload, note and redirect is a line in data/offload_log.jsonl (no text); see it with: relay offload log. Read on the owner's own copy only (offload_plan.owners_copy): every pack and the public copy keep it off. false = exactly the behaviour before.",
+    "push": false,
+    "helper_redirect": false,
     "code_min_lines": 60,
     "max_file_chars": 150000,
     "max_task_chars": 60000,
@@ -475,5 +479,15 @@
         ]
       }
     ]
+  },
+  "free_answer": {
+    "_readme": "Free answer (rule 237, 13 Dec 2026). The Relay chip on claude.ai offers a Free answer button for a normal chat draft that is self-contained, not private and a kind free models do well (format, rewrite, summary, translate, define, simple explanation, short email or message). A click sends the draft to Relay, which runs the offload privacy gate and asks the free models of the offload providers above (never a paid one). Relay never sends anything to Claude, types into the box or presses Enter. Counts only in data/free_answer.db. false = no button. Packs and the public copy ship it off.",
+    "enabled": false,
+    "max_chars": 12000
+  },
+  "free_brain": {
+    "_readme": "Free brain (rule 238, 13 Dec 2026). One decision, used by the claude.ai chip, the desktop Chat tab and the Code tab hook: free (a free model can answer the whole message), part (Code tab: self-contained pieces such as explaining an error, a log summary, tests, a regex, SQL, docs or a commit message go to relay offload first) or claude. Privacy first and fail closed; follow-ups only with their earlier turns, inlined text files, reasoning; never secrets, private text, the project files or tools as a whole, or web asks. Pure CPU, no paid call. Counts only in data/free_brain.db. With it on the Free answer button uses this decision on every surface. false = off (the old Free answer rules). Packs and the public copy ship it off.",
+    "enabled": false,
+    "max_chars": 24000
   }
 }

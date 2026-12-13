@@ -18,6 +18,13 @@ The true figure starts from the dashboard's own replay (daily_savings.compute) a
                a check found. With no checked cheaper turn the redo step cannot be worked out: missing["redo"].
 Relay's own API spend is already taken off by the dashboard (relay_pts) and stays taken off here.
 The steps' points sum: dashboard - reread_pts - tests_pts - redo_pts = true (saved_pct, the estimate).
+A fifth, separate step sits after the true figure and is NOT part of it (13 Dec 2026, owner: free-model savings "as
+extra savings, like a new thing in the waterfall chart"): offload_pts, the saving of tasks sent to free models
+(offload.py), in points of the same base. It is the stored saved_usd of finished offloads (offload.saving_usd: what
+Claude would have written, at turn_cost's price for the model, in full for an accepted answer, half for a fixed one,
+nothing for a rejected one or one with no verdict yet), summed over the days the replay covers and divided by the
+tests level's base. offload_tasks counts every finished offload, offload_checked those Claude kept (accepted or fixed).
+No offload.db or an error: 0 and 0 and 0.
 Kept in the file: percentages, request counts, US$ sums per day (this PC only; relay_stats.py publishes no money) and
 dates. Never message text, paths or chat ids. Owner only: friends' copies are not replayed, so the page says the true
 figure covers his PC only (missing["friends"]).
@@ -130,7 +137,7 @@ def totals(days, weak) -> dict:
              "failed_turns": t["failed_turns"], "weak_turns": sum(int((weak.get(d["date"]) or {}).get("weak") or 0)
                                                                    for d in days),
              "failure_rate_checked": t["failure_rate_checked"], "test_days": sum(d["test_day"] for d in days),
-             "left_out_days": sum(d["left_out"] for d in days)}
+             "left_out_days": sum(d["left_out"] for d in days), **offload_step(days, base)}
     per = {r["date"]: r for r in ts["days"]}
     out_days = []
     for d in days:
@@ -140,6 +147,27 @@ def totals(days, weak) -> dict:
                          "dashboard_pct": _pct(d["dash_base_usd"], d["dash_actual_usd"], d["dash_relay_usd"]),
                          "requests": d["requests"], "test_day": d["test_day"], "left_out": d["left_out"]})
     return {"total": total, "days": out_days}
+
+
+def offload_step(days, base_usd, path=None) -> dict:
+    """The free-model offload step: points of the replay base, task count, tasks Claude kept. Counts and a percent
+    only; fails open to zeros (no data/offload.db, a damaged one, offload.py missing)."""
+    zero = {"offload_pts": 0.0, "offload_tasks": 0, "offload_checked": 0}
+    try:
+        path = Path(path or budget.data_dir() / "offload.db")
+        if not path.exists():
+            return zero
+        import offload
+        store = offload.Store(path)
+        total = store.summary()
+        seen = {d["date"] for d in days}
+        usd = sum(float(r.get("saved_usd") or 0.0) for day, r in store.by_day().items() if day in seen)
+        v = total.get("verdicts") or {}
+        return {"offload_pts": round(100.0 * usd / base_usd, 2) if base_usd > 0 and usd > 0 else 0.0,
+                "offload_tasks": int(total.get("done") or 0),
+                "offload_checked": int(v.get("accepted") or 0) + int(v.get("fixed") or 0)}
+    except Exception:
+        return zero
 
 
 def proof_summary(data: Path):

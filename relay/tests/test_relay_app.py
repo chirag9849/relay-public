@@ -33,8 +33,11 @@ class RelayAppTests(unittest.TestCase):
             "import sys\nif '--status' in sys.argv:\n    print(%r)\nelse:\n    print('Relay is now on version 4.22.')\n"
             "    raise SystemExit(%d)\n" % (json.dumps(s), status.get("code", 0)), encoding="utf-8")
 
-    def checks(self, rows):
-        body = json.dumps({"checks": [{"id": i, "label": i, "status": s, "note": n, "fix": "Run the setup."} for i, s, n in rows]})
+    def checks(self, rows, parts=None):
+        doc = {"checks": [{"id": i, "label": i, "status": s, "note": n, "fix": "Run the setup."} for i, s, n in rows]}
+        if parts is not None:
+            doc["parts"] = [{"id": i, "name": n, "plain": "what " + i + " does", "on": on} for i, n, on in parts]
+        body = json.dumps(doc)
         (self.dir / "Check-Relay.ps1").write_text(
             "param($Target,$Json,[switch]$TestKey,$Only)\n"
             "Add-Content -LiteralPath (Join-Path $Target 'calls.txt') \"json=$([bool]$Json) key=$TestKey only=$Only\"\n"
@@ -110,9 +113,8 @@ class RelayAppTests(unittest.TestCase):
 
     def test_opened_before_the_server_is_up_it_starts_it_and_looks_again(self):
         # Windows runs the Startup shortcuts last; a window opened earlier must not stay on "not running".
-        (self.dir / "Start-RelayServer.vbs").write_text(
-            "CreateObject(\"Scripting.FileSystemObject\").CreateTextFile(\"%s\").Close\n"
-            % (self.dir / "started.txt"), encoding="ascii")
+        # no VBScript: the window runs pythonw.exe (pythonw.path) on server.py itself; this stand-in only leaves a file
+        (self.dir / "server.py").write_text("open(%r, 'w').close()\n" % str(self.dir / "started.txt"), encoding="ascii")
         body = {s: json.dumps({"checks": [{"id": i, "label": i, "status": s if i == "server" else st, "note": n,
                                            "fix": "Run the setup."} for i, st, n in CHECKS]}) for s in ("NOT YET", "OK")}
         (self.dir / "Check-Relay.ps1").write_text(
@@ -131,6 +133,38 @@ class RelayAppTests(unittest.TestCase):
         self.assertIn("Relay is working", got)
         for t in ("Activated on this PC", "Activation", "Profile text in Claude", "Looking for updates..."):
             self.assertNotIn(t, got)
+
+    PARTS = [("code", "Claude Code", True), ("extras", "Helpers for Claude Code", True), ("desk", "Desktop app chip", False),
+             ("browser", "Browser chip", True)]
+
+    def parts_tool(self, exit_code=0):
+        """A stand-in Relay-Parts.ps1 (never the real one: no settings, shortcuts or tasks are touched)."""
+        (self.dir / "Relay-Parts.ps1").write_text(
+            "param($Target,$Add,$Remove)\n"
+            "Add-Content -LiteralPath (Join-Path $Target 'parts_calls.txt') \"add=$Add remove=$Remove\"\n"
+            "Write-Host 'Removing Claude Code'\n"
+            "Write-Host '  Done: Claude Code is removed.'\n"
+            "exit %d\n" % exit_code, encoding="ascii")
+
+    def test_the_parts_card_shows_each_part_and_only_where_the_installer_put_the_tool(self):
+        self.checks(CHECKS, self.PARTS)
+        got = self.shot()["texts"]
+        self.assertNotIn("Parts", got)                                  # no Relay-Parts.ps1: the owner's own folder
+        self.parts_tool()
+        got = self.shot()["texts"]
+        for t in ("Parts", "Claude Code", "what code does", "Installed", "Not installed", "[Remove]", "[Add]"):
+            self.assertIn(t, got)
+        self.assertNotIn("Desktop app", got)                            # the desk chip was not chosen: no setup row for it
+
+    def test_a_part_button_runs_the_tool_hidden_and_reads_the_list_again(self):
+        self.checks(CHECKS, self.PARTS)
+        self.parts_tool()
+        got = self.shot("Part:code")["texts"]
+        self.assertEqual((self.dir / "parts_calls.txt").read_text().split(), ["add=", "remove=code"])
+        self.assertIn("Done: Claude Code is removed.", got)
+        self.assertEqual(len(self.calls()), 2)                          # the list was read again
+        self.shot("Part:desk")
+        self.assertEqual((self.dir / "parts_calls.txt").read_text().split()[-2:], ["add=desk", "remove="])
 
     def bridge(self, exit_code=None, line=""):
         """A stand-in chatsearch_bridge.py (never the real one: no browser, no real Chat Search). exit_code None = not installed."""
@@ -166,8 +200,12 @@ class RelayAppTests(unittest.TestCase):
         "        f.write(' '.join(argv) + '\\n')\n"
         "    os.environ['RELAY_DATA_DIR'] = os.path.join(HERE, 'data')\n"
         "    os.environ['RELAY_NO_USER_ENV'] = '1'\n"
-        "    os.environ['GROQ_API_KEY'] = 'not-a-real-key'\n"
+        "    if os.environ.get('FAKE_NO_FREE_KEY') != '1':\n"
+        "        os.environ['GROQ_API_KEY'] = 'not-a-real-key'\n"
         "    sys.path.insert(0, REAL)\n"
+        "    if os.environ.get('FAKE_PACKED') == '1':\n"
+        "        import free_models\n"
+        "        free_models.packed = lambda folder=None: True\n"
         "    spec = importlib.util.spec_from_file_location('relay', os.path.join(REAL, 'relay.py'))\n"
         "    real = importlib.util.module_from_spec(spec)\n"
         "    sys.modules['relay'] = real\n"
@@ -202,12 +240,12 @@ class RelayAppTests(unittest.TestCase):
         for t in ("Free models", "Off", "[Switch on]", "[Add or change a key]", "Claude does side tasks itself."):
             self.assertIn(t, got)
         self.assertNotIn("Free models: off (optional)", got)          # the check row is not repeated under the card
-        self.assertEqual(self.relay_calls(), ["offload status"])
+        self.assertEqual(self.relay_calls(), ["free status", "offload status"])   # the owner's copy keeps the offload switch
 
     def test_the_free_models_button_switches_it_on_and_shows_today(self):
         self.free()
         got = self.shot("FreeToggle")["texts"]
-        self.assertEqual(self.relay_calls(), ["offload status", "offload on", "offload status"])
+        self.assertEqual(self.relay_calls(), ["free status", "offload status", "offload on", "offload status"])
         for t in ("On", "[Switch off]", "Today: 3 tasks, 1,200 tokens kept off Claude"):
             self.assertIn(t, got)
 
@@ -217,6 +255,24 @@ class RelayAppTests(unittest.TestCase):
         self.assertIn("offload off", self.relay_calls())
         self.assertIn("Off", got)
         self.assertIn("[Switch on]", got)
+
+    # ---- a friend's copy (13 Dec 2026): the card reads and switches the copy's own choice, `relay free status|on|off`
+    def test_a_friend_copy_with_no_key_shows_off_and_asks_for_a_key(self):
+        self.free()
+        got = self.shot("", {"FAKE_PACKED": "1", "FAKE_NO_FREE_KEY": "1"})["texts"]
+        self.assertEqual(self.relay_calls(), ["free status"])
+        for t in ("Off", "[Switch on]", "[Add or change a key]", "Off. To use it, add a free Groq or Gemini key, then switch it on."):
+            self.assertIn(t, got)
+
+    def test_a_friend_copy_switches_on_with_relay_free_and_off_again(self):
+        self.free()
+        got = self.shot("FreeToggle", {"FAKE_PACKED": "1"})["texts"]
+        self.assertEqual(self.relay_calls(), ["free status", "free on", "free status"])
+        self.assertIn("[Switch off]", got)
+        self.assertTrue((self.dir / "data" / "free_models.json").exists())
+        self.assertNotIn("not-a-real-key", (self.dir / "data" / "free_models.json").read_text())
+        self.shot("FreeToggle", {"FAKE_PACKED": "1"})
+        self.assertIn("free off", self.relay_calls())
 
     def test_when_the_state_cannot_be_read_the_card_says_so_and_the_button_is_off(self):
         got = self.shot()["texts"]                                    # no relay.py in this folder
@@ -245,6 +301,21 @@ class RelayAppTests(unittest.TestCase):
         t = (RELAY / "Start-RelayApp.vbs").read_text(encoding="ascii")
         self.assertIn("%WINDIR%", t)
         self.assertNotIn(":\\", t)
+
+
+class NoVbscriptTests(unittest.TestCase):
+    """Any machine: the window starts the server and the desk helper without a .vbs (10 Dec 2026, Windows with no VBScript)."""
+
+    def test_the_window_starts_its_parts_without_wscript_or_a_vbs(self):
+        t = (RELAY / "app" / "RelayApp.ps1").read_text(encoding="ascii")
+        body = t[t.index("function Start-Parts"):t.index("function Open-Console")]
+        self.assertIn("Get-Pythonw", body)
+        self.assertIn("server.py", body)
+        self.assertIn("--no-browser", body)
+        self.assertIn("deskhelper\\DeskHelper.ps1", body)
+        self.assertIn("-WindowStyle Hidden", body)
+        self.assertNotIn("wscript", body.lower())
+        self.assertNotIn(".vbs", body.lower())
 
 
 if __name__ == "__main__":

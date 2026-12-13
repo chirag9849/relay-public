@@ -99,6 +99,15 @@
           var mans = typeof TEST.memAnswer === 'function' ? TEST.memAnswer(msg.body) : TEST.memAnswer;
           var mdelay = typeof TEST.memDelay === 'function' ? TEST.memDelay(msg.body) : (TEST.memDelay || 10);
           setTimeout(function () { cb(mans ? JSON.parse(JSON.stringify(mans)) : { ok: false }); }, mdelay);
+        } else if (msg.type === 'free_answer') {
+          TEST.freeCalls = (TEST.freeCalls || []).concat([JSON.parse(JSON.stringify(msg.body))]);
+          var fans = msg.body && msg.body.op === 'verdict' ? { ok: true, data: { ok: true } } : TEST.freeReply;
+          setTimeout(function () { cb(fans ? JSON.parse(JSON.stringify(fans)) : { ok: false }); }, 10);
+        } else if (msg.type === 'free_brain') {
+          // Rule 237 addition: a Relay without the brain answers 404 (the default here), so the old offer stands.
+          TEST.brainCalls = (TEST.brainCalls || []).concat([JSON.parse(JSON.stringify(msg.body))]);
+          var bans = typeof TEST.brainReply === 'function' ? TEST.brainReply(msg.body) : (TEST.brainReply || { ok: false, status: 404 });
+          setTimeout(function () { cb(JSON.parse(JSON.stringify(bans))); }, 10);
         } else if (msg.type === 'policy') {
           var pol = TEST.policy || window.TEST_POLICY;
           setTimeout(function () { cb(pol ? { ok: true, data: pol } : { ok: false }); }, 5);
@@ -351,6 +360,49 @@
     check('draft carried', p.draft === 'my next question');
     check('files carried', p.files && p.files.length === 2);
     check('transcript sent to the server', TEST.handoverBody && TEST.handoverBody.conversation.indexOf('User: xxx') === 0);
+    check('never sent', stats().sends === 0);
+  };
+
+  // Owner, 13 Dec 2026: "Don't show this again for this chat" on the long-chat note and on the switch advice.
+  S.long_chat_quiet = async function () {
+    TEST.convo = bigConvo(false);
+    check('long chat offered', await until(function () { return !!chipButton('Continue in a fresh chat with a summary'); }, 4000), chipText());
+    var q = chipButton("Don't show this again for this chat");
+    check('the choice is offered', !!q, chipText());
+    q.click();
+    check('the note goes', await until(function () { return !chipButton('Continue in a fresh chat with a summary') && chipText().indexOf('This chat is long') < 0; }), chipText());
+    var kept = TEST.storage.relayQuiet || {}, keys = Object.keys(kept);
+    check('one chat remembered', keys.length === 1 && kept[keys[0]] === true, JSON.stringify(kept));
+    check('only a hash is kept, never the chat id', /^[0-9a-f]{64}$/.test(keys[0] || '') && JSON.stringify(kept).indexOf('0a1b2c3d') < 0, JSON.stringify(kept));
+    type('my next question');
+    await sleep(500);
+    check('it stays gone while he types', chipText().indexOf('This chat is long') < 0 && !chipButton('Continue in a fresh chat with a summary'), chipText());
+    check('never sent', stats().sends === 0);
+  };
+
+  S.long_chat_quiet_remembered = async function () {
+    TEST.convo = bigConvo(false);
+    type('my next question');
+    await sleep(900);
+    check('a chat he silenced shows no long-chat note', chipText().indexOf('This chat is long') < 0 && !chipButton('Continue in a fresh chat with a summary'), chipText());
+    check('never sent', stats().sends === 0);
+  };
+
+  S.long_chat_other_still_shows = async function () {
+    TEST.convo = bigConvo(false);
+    check('another chat is not silenced', await until(function () { return !!chipButton('Continue in a fresh chat with a summary'); }, 4000), chipText());
+  };
+
+  S.should_switch_quiet = async function () {
+    TEST.routePlan = gridPlan('sonnet', 'high', { 'switch': { from: 'opus', to: 'sonnet', verdict: 'yes', payback: 2 } });
+    function line() { var n = chipEl() && chipEl().querySelector('.relay-should'); return n ? n.textContent : ''; }
+    type('please refactor this module');
+    check('the advice shows', await until(function () { return tableShown() && !spinning() && !!line(); }), chipText());
+    var q = chipButton("Don't show this again for this chat");
+    check('the choice is offered', !!q, chipText());
+    q.click();
+    check('the advice goes, the table stays', await until(function () { return !line() && tableShown(); }), chipText());
+    check('remembered for this chat', Object.keys(TEST.storage.relayQuiet || {}).length === 1);
     check('never sent', stats().sends === 0);
   };
 
@@ -946,6 +998,129 @@ check('exactly centred', Math.abs((r.left + r.right) / 2 - (box.left + box.right
     check('draft change: loading, no stale table', spinning() && gridButtons().length === 0);
     check('then a fresh answer with the table again', await until(function () { return tableShown() && !spinning(); }), chipText());
     check('never sent', stats().sends === 0);
+  };
+
+  // Rule 237: the Free answer button. Lit and first when the server says the draft is eligible; a click asks Relay
+  // (the fake background here), the panel shows the answer as text, Copy records a verdict, nothing reaches the box.
+  S.free_answer = async function () {
+    TEST.routePlan = gridPlan('sonnet', 'medium', { free_answer: { eligible: true, kind: 'rewrite', code: '',
+      reason: 'A free model can rewrite this.', claude_inr: 1.6 } });
+    TEST.freeReply = { ok: true, data: { ok: true, answer: 'Please send me the report by tomorrow. <b>x</b>', provider: 'Groq',
+      id: 7, ms: 300, kind: 'rewrite' } };
+    var draft = 'Rewrite this more politely: send me the report by tomorrow';
+    type(draft);
+    check('the table shows', await until(tableShown), chipText());
+    var row = q1('.relay-free-row'), b = q1('.relay-free-btn');
+    check('Free answer is lit and the first row', !!b && b.classList.contains('relay-free-lit') && row === row.parentNode.querySelector('.relay-row'),
+      row ? row.className : 'none');
+    check('it says what Claude would cost', chipText().indexOf('saves about Rs 1.6') >= 0, chipText());
+    b.click();
+    var panel = function () { return document.getElementById('relay-free'); };
+    check('the panel opens beside the composer', await until(panel), '');
+    check('the request carries the draft and the op', await until(function () { return (TEST.freeCalls || []).length === 1; }) &&
+      TEST.freeCalls[0].op === 'answer' && TEST.freeCalls[0].text === draft, JSON.stringify(TEST.freeCalls));
+    var body = function () { return panel() && panel().querySelector('.relay-free-body'); };
+    check('the answer shows as plain text', await until(function () { return body() && body().textContent.indexOf('Please send me the report') === 0; }) &&
+      !body().querySelector('b'), body() && body().innerHTML);
+    check('it names the free model and says it was not sent to Claude', panel().textContent.indexOf('From Groq. Not sent to Claude.') >= 0, panel().textContent);
+    var fbtn = function (t) { return Array.prototype.slice.call(panel().querySelectorAll('button')).filter(function (x) { return x.textContent === t; })[0]; };
+    check('Copy, Ask Claude instead and Not good', !!fbtn('Copy') && !!fbtn('Ask Claude instead') && !!fbtn('Not good'));
+    fbtn('Not good').click();
+    check('Not good records a verdict for that answer', await until(function () { return TEST.freeCalls.some(function (c) { return c.op === 'verdict' && c.id === 7 && c.verdict === 'not_good'; }); }),
+      JSON.stringify(TEST.freeCalls));
+    check('no draft text in the verdict', JSON.stringify(TEST.freeCalls.filter(function (c) { return c.op === 'verdict'; })).indexOf('report') < 0);
+    fbtn('Ask Claude instead').click();
+    check('Ask Claude instead only closes the panel', !panel() && composer().textContent === draft, composer().textContent);
+    check('never sent, the message box untouched', stats().sends === 0 && composer().textContent === draft);
+    // An ineligible draft: the button is dimmed, after the table, with the reason, and a click asks nothing.
+    TEST.routePlan = gridPlan('sonnet', 'medium', { free_answer: { eligible: false, kind: null, code: 'code', reason: 'Code questions stay with Claude.' } });
+    type('write a python function that reverses a linked list');
+    check('the dimmed button with its reason', await until(function () { return tableShown() && !!q1('.relay-free-off'); }) &&
+      chipText().indexOf('Code questions stay with Claude.') >= 0, chipText());
+    var n = TEST.freeCalls.length;
+    q1('.relay-free-btn').click();
+    await sleep(150);
+    check('a dimmed button asks nothing', TEST.freeCalls.length === n && !panel());
+  };
+
+  // Rule 237: a Relay that refuses (paused, or a caller it does not know) says so in the panel.
+  S.free_answer_refused = async function () {
+    TEST.routePlan = gridPlan('sonnet', 'medium', { free_answer: { eligible: true, kind: 'define', code: '', reason: 'A free model can define this.' } });
+    TEST.freeReply = { ok: false, status: 403 };
+    type('what does amortisation mean');
+    check('the table shows', await until(tableShown), chipText());
+    q1('.relay-free-btn').click();
+    var body = function () { var p = document.getElementById('relay-free'); return p && p.querySelector('.relay-free-body'); };
+    check('the refusal is said', await until(function () { return body() && body().textContent === 'Relay refused this (paused, or not allowed).'; }), body() && body().textContent);
+    var p = document.getElementById('relay-free');
+    check('no Copy and no Not good on a refusal', !Array.prototype.slice.call(p.querySelectorAll('button')).some(function (x) { return x.textContent === 'Copy' || x.textContent === 'Not good'; }));
+    check('never sent', stats().sends === 0);
+  };
+
+  // Rule 237 addition (13 Dec 2026): the free brain's word. A follow-up the old rule turns down is offered when the
+  // brain says free models can take it with the chat so far; the last visible turns go with the brain's question and,
+  // since it says they are needed, with the click. "part" and a private message dim the button with the reason.
+  S.free_brain = async function () {
+    clearThread();
+    oldTurn('Here is my note to the landlord about the leak in the kitchen', 'Here is a cleaner version: Dear Mr Rao, the kitchen tap leaks.');
+    TEST.routePlan = gridPlan('sonnet', 'medium', { free_answer: { eligible: false, kind: null, code: 'follow_up',
+      reason: 'It leans on earlier messages in this chat.' } });
+    TEST.brainReply = { ok: true, data: { verdict: 'free', kind: 'rewrite', reason: 'A short rewrite of the note above.',
+      pieces: [], context_needed: true, private: false, offer: true } };
+    TEST.freeReply = { ok: true, data: { ok: true, answer: 'Hi Mr Rao, the kitchen tap is leaking.', provider: 'Gemini', id: 3, kind: 'rewrite' } };
+    type('make it shorter and a bit friendlier please');
+    check('the brain is asked for the Chat tab', await until(function () { return (TEST.brainCalls || []).length === 1; }) &&
+      TEST.brainCalls[0].surface === 'chat' && TEST.brainCalls[0].text === 'make it shorter and a bit friendlier please', JSON.stringify(TEST.brainCalls));
+    var turns = TEST.brainCalls[0].prior_turns || [];
+    check('the last visible turns go with it, oldest first', turns.length === 2 && turns[0].role === 'user' &&
+      turns[0].text.indexOf('landlord') >= 0 && turns[1].role === 'assistant' && turns[1].text.indexOf('Dear Mr Rao') >= 0, JSON.stringify(turns));
+    check('without the screen-reader heading', turns.length === 2 && turns[1].text.indexOf('Claude responded') < 0, JSON.stringify(turns));
+    check('the brain lights the button first, with its reason', await until(function () { return !!q1('.relay-free-lit'); }) &&
+      q1('.relay-free-row') === q1('.relay-free-row').parentNode.querySelector('.relay-row') &&
+      chipText().indexOf('A short rewrite of the note above.') >= 0, chipText());
+    q1('.relay-free-btn').click();
+    check('the click carries the turns the brain asked for', await until(function () { return (TEST.freeCalls || []).length === 1; }) &&
+      (TEST.freeCalls[0].prior_turns || []).length === 2, JSON.stringify(TEST.freeCalls));
+    var panel = function () { return document.getElementById('relay-free'); };
+    check('the answer shows', await until(function () { return panel() && panel().textContent.indexOf('Hi Mr Rao') >= 0; }), panel() && panel().textContent);
+    Array.prototype.slice.call(panel().querySelectorAll('button')).filter(function (x) { return x.textContent === 'Ask Claude instead'; })[0].click();
+    // "part": dimmed, after the table, saying how many pieces could go free.
+    TEST.brainReply = { ok: true, data: { verdict: 'part', kind: null, reason: '', pieces: [{ kind: 'summary' }, { kind: 'format' }],
+      context_needed: false, private: false, offer: false } };
+    type('summarise the report above and then decide which vendor we should pick');
+    check('part is dimmed with its pieces', await until(function () { return !!q1('.relay-free-off') && chipText().indexOf('Part: 2 pieces can go free') >= 0; }), chipText());
+    var n = TEST.freeCalls.length;
+    q1('.relay-free-btn').click(); await sleep(150);
+    check('a dimmed button asks nothing', TEST.freeCalls.length === n && !panel());
+    // A private message is never offered, whatever the rest of the answer says.
+    TEST.brainReply = { ok: true, data: { verdict: 'free', kind: 'rewrite', reason: 'Easy.', pieces: [], context_needed: true, private: true, offer: true } };
+    TEST.routePlan = gridPlan('sonnet', 'medium', { free_answer: { eligible: true, kind: 'rewrite', code: '', reason: 'A free model can rewrite this.' } });
+    type('rewrite my note with my account number in it');
+    check('private: dimmed with the privacy reason', await until(function () { return !!q1('.relay-free-off') && chipText().indexOf('private details') >= 0; }), chipText());
+    // The brain says it needs no earlier turn: the click sends none.
+    TEST.brainReply = { ok: true, data: { verdict: 'free', kind: 'define', reason: 'A plain definition.', pieces: [], context_needed: false, private: false, offer: true } };
+    type('what does amortisation mean in simple words');
+    check('lit again', await until(function () { return !!q1('.relay-free-lit') && chipText().indexOf('A plain definition.') >= 0; }), chipText());
+    q1('.relay-free-btn').click();
+    check('no turns when none are needed', await until(function () { return TEST.freeCalls.length === n + 1; }) && !TEST.freeCalls[n].prior_turns, JSON.stringify(TEST.freeCalls[n]));
+    check('never sent', stats().sends === 0);
+  };
+
+  // A Relay without the brain (404): the old offer rule stands, and the brain is not asked again for a while.
+  S.free_brain_absent = async function () {
+    TEST.routePlan = gridPlan('sonnet', 'medium', { free_answer: { eligible: true, kind: 'rewrite', code: '', reason: 'A free model can rewrite this.', claude_inr: 1.6 } });
+    type('Rewrite this more politely: send me the report by tomorrow');
+    check('the old offer is lit', await until(function () { return !!q1('.relay-free-lit'); }) && chipText().indexOf('saves about Rs 1.6') >= 0, chipText());
+    check('the brain was asked once', await until(function () { return (TEST.brainCalls || []).length === 1; }), JSON.stringify(TEST.brainCalls));
+    await sleep(100);
+    type('Rewrite this more kindly: send me the slides by tonight');
+    check('the next draft is shown', await until(function () { return TEST.routeCalls.some(function (c) { return c.text.indexOf('slides') >= 0; }) && !!q1('.relay-free-lit'); }), chipText());
+    await sleep(200);
+    check('and the brain is not asked again', TEST.brainCalls.length === 1, TEST.brainCalls.length);
+    // No free_answer field (the switch is off): no button and no brain question.
+    TEST.routePlan = gridPlan('sonnet', 'medium');
+    type('Rewrite this more kindly: please send me the slides');
+    check('the table shows with no Free answer button', await until(tableShown) && !q1('.relay-free-btn'), chipText());
   };
 
   S.grid_effort_only_change = async function () {
@@ -2278,6 +2453,10 @@ check('exactly centred', Math.abs((r.left + r.right) / 2 - (box.left + box.right
     follow_up_quiet_local: function () { TEST.routeMode = 'down'; TEST.routePlan = null; },
     server_hang_local: function () { TEST.routeMode = 'hang'; },
     long_chat_server: function () { TEST.convo = bigConvo(false); },
+    long_chat_quiet: function () { TEST.convo = bigConvo(false); },
+    long_chat_quiet_remembered: function () { TEST.convo = bigConvo(false); TEST.storage.relayQuiet = { 'fcd0af9c440f1e9c79c8c05f596f64b4715704498ea061449e16174fe95d0aaf': true }; },
+    long_chat_other_still_shows: function () { TEST.convo = bigConvo(false); TEST.storage.relayQuiet = { '0000000000000000000000000000000000000000000000000000000000000000': true }; },
+    should_switch_quiet: function () {},
     long_chat_fallback: function () { TEST.convo = bigConvo(false); TEST.handover = { ok: true, data: { text: null, reason: 'sensitive' } }; },
     long_chat_fallback_unreachable: function () { TEST.convo = bigConvo(false); TEST.handover = { ok: false }; },
     pending_applied: function () { TEST.storage.relayPending = { text: 'HANDOVER NOTE from Haiku', draft: 'my next question', files: ['plan.pdf'], project: null, at: Date.now() }; }
@@ -2298,6 +2477,7 @@ check('exactly centred', Math.abs((r.left + r.right) / 2 - (box.left + box.right
   function memEl() { return document.getElementById('relay-memory'); }
   function memBox() { return document.querySelector('#relay-memory .relay-mem-q'); }
   function memRows() { return Array.prototype.slice.call(document.querySelectorAll('#relay-memory .relay-mem-row')); }
+  function dockEl() { return document.getElementById('relay-dock'); }
   function memText() { var m = memEl(); return m ? m.textContent : ''; }
   function memType(text) { var b = memBox(); b.focus(); b.value = text; b.dispatchEvent(new Event('input', { bubbles: true })); }
   function keyOn(target, init) {
@@ -2316,10 +2496,9 @@ check('exactly centred', Math.abs((r.left + r.right) / 2 - (box.left + box.right
   }
 
   S.mem_opens_on_button = async function () {
-    type('please refactor this module');
-    check('chip shown', await until(chipShown));
-    check('Search chats button in the header row', await until(function () { return !!document.querySelector('#relay-chip .relay-bar .relay-memb'); }));
-    chipButton('Search chats').click();
+    check('the search dock is there with no chip', await until(function () { return !!dockEl(); }) && !chipShown());
+    check('and the chip bar has no Search chats button', !document.querySelector('#relay-chip .relay-memb'));
+    dockEl().click();
     check('the panel opens', await until(function () { return !!memEl(); }));
     check('its text box has the focus', document.activeElement === memBox());
     check('it says what to do first', memText().indexOf('Type to search your chats') >= 0, memText());
@@ -2327,12 +2506,72 @@ check('exactly centred', Math.abs((r.left + r.right) / 2 - (box.left + box.right
     check('palette width min(720px, 92vw)', Math.abs(w - Math.min(720, window.innerWidth * 0.92)) <= 1, w);
     check('the last line counts the chats', memText().indexOf('1234 chats · Open Relay Memory') >= 0, memText());
     check('the box is not the message box', !memBox().matches('[data-testid="chat-input"]') && document.querySelector('[data-testid="chat-input"]') === composer());
+    dockEl().click();
+    check('a second click on the dock closes it', !memEl());
+    dockEl().click();
+    check('and it opens again', await until(function () { return !!memEl(); }));
     var foot = document.querySelector('#relay-memory .relay-mem-open');
     foot.click();
     check('Open Relay Memory opens the page in a new tab', (TEST.tabs || []).indexOf('http://127.0.0.1:8740/') >= 0, JSON.stringify(TEST.tabs));
     check('and the panel closes', !memEl());
     check('the cursor is back in the message box', await until(function () { return document.activeElement === composer(); }, 1000));
     check('never sent', stats().sends === 0);
+  };
+
+  // The search dock (13 Dec 2026): fixed, easy to find, a magnifier, optional drag, put back by a double-click.
+  S.dock_default_place = async function () {
+    check('the dock shows up by itself', await until(function () { return !!dockEl(); }));
+    var d = dockEl(), r = d.getBoundingClientRect(), vw = document.documentElement.clientWidth;
+    check('a button with a magnifier drawn inline', d.tagName === 'BUTTON' && !!d.querySelector('svg circle') && !!d.querySelector('svg path') && d.textContent === '');
+    check('tooltip and name', d.title === 'Search my chats (Alt+M)' && d.getAttribute('aria-label') === 'Search my chats', d.title);
+    check('in the top bar area', r.top >= 4 && r.top < 60 && r.right <= vw, JSON.stringify(r));
+    check('round and big enough to hit', Math.abs(r.width - r.height) < 1 && r.width >= 30, r.width + 'x' + r.height);
+    check('above the message box, never over it', r.bottom < document.getElementById('box').getBoundingClientRect().top);
+    check('no inline style written for the default place', !d.style.left && !d.style.top, d.getAttribute('style'));
+    check('not in the chip', !d.closest('#relay-chip'));
+    check('nothing in the draft and nothing sent', composer().textContent === '' && stats().sends === 0);
+    check('the chip stays hidden', !chipShown());
+  };
+
+  S.dock_drag_and_reset = async function () {
+    check('the dock is there', await until(function () { return !!dockEl(); }));
+    var a = dockEl().getBoundingClientRect();
+    dragBy(dockEl(), -300, 200);
+    var b = dockEl().getBoundingClientRect();
+    check('it follows the drag', Math.abs(b.left - a.left + 300) <= 3 && Math.abs(b.top - a.top - 200) <= 3, [a.left, a.top, b.left, b.top].join(' '));
+    check('the drag was not a click', !memEl());
+    check('the place is remembered', await until(function () { return !!TEST.storage.relayDockPos && Math.abs(TEST.storage.relayDockPos.left - b.left) <= 2; }), JSON.stringify(TEST.storage.relayDockPos));
+    dragBy(dockEl(), 5000, 5000);
+    var c = dockEl().getBoundingClientRect();
+    check('it cannot be dragged off the screen', c.right <= window.innerWidth + 0.5 && c.bottom <= window.innerHeight + 0.5 && c.left >= 0 && c.top >= 0, JSON.stringify(c));
+    dockEl().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+    var e = dockEl().getBoundingClientRect();
+    check('a double-click puts it back', Math.abs(e.left - a.left) <= 1 && Math.abs(e.top - a.top) <= 1 && !dockEl().style.left, JSON.stringify(e));
+    check('and forgets the place', await until(function () { return !TEST.storage.relayDockPos; }));
+    TEST.storageListeners.forEach(function (fn) { fn({ relayDockPos: { newValue: { left: 40, top: 70 } } }, 'local'); });
+    check('another tab moving it is followed', Math.abs(dockEl().getBoundingClientRect().left - 40) <= 1);
+    TEST.storageListeners.forEach(function (fn) { fn({ relayDockPos: { oldValue: { left: 40, top: 70 } } }, 'local'); });
+    check('and putting it back too', Math.abs(dockEl().getBoundingClientRect().left - a.left) <= 1);
+  };
+
+  S.dock_saved_place = async function () {
+    check('the dock is there', await until(function () { return !!dockEl(); }));
+    var r = dockEl().getBoundingClientRect();
+    check('a saved place off the screen is pulled inside', r.right <= window.innerWidth + 0.5 && r.bottom <= window.innerHeight + 0.5, JSON.stringify(r));
+  };
+
+  S.dock_panel_anchored = async function () {
+    check('the dock is there', await until(function () { return !!dockEl(); }));
+    dockEl().click();
+    check('the panel opens', await until(function () { return !!memEl(); }));
+    var d = dockEl().getBoundingClientRect(), p = document.querySelector('#relay-memory .relay-mem').getBoundingClientRect(), vw = document.documentElement.clientWidth;
+    check('under the dock', p.top >= d.bottom && p.top - d.bottom <= 16, d.bottom + ' ' + p.top);
+    check('right edges lined up (or kept inside the window)', Math.abs(p.right - d.right) <= 2 || p.left <= 9, p.right + ' ' + d.right);
+    check('inside the window', p.left >= 0 && p.right <= vw + 0.5);
+    check('the dock stays visible over the backdrop', document.elementFromPoint(d.left + d.width / 2, d.top + d.height / 2) === dockEl());
+    dragBy(dockEl(), -200, 100);
+    var d2 = dockEl().getBoundingClientRect(), p2 = document.querySelector('#relay-memory .relay-mem').getBoundingClientRect();
+    check('the panel follows a dragged dock', p2.top >= d2.bottom && p2.top - d2.bottom <= 16, d2.bottom + ' ' + p2.top);
   };
 
   S.mem_alt_m = async function () {
@@ -2457,7 +2696,7 @@ check('exactly centred', Math.abs((r.left + r.right) / 2 - (box.left + box.right
     check('chip shown', await until(chipShown));
     await until(function () { return (TEST.memStatusCalls || 0) > 0; });
     await sleep(100);
-    check('no Search chats button', !document.querySelector('#relay-chip .relay-memb'));
+    check('no search dock', !dockEl());
     var e = altM();
     await sleep(150);
     check('Alt+M does nothing', !memEl() && !e.defaultPrevented);
@@ -2478,6 +2717,11 @@ check('exactly centred', Math.abs((r.left + r.right) / 2 - (box.left + box.right
     check('a visible focus ring on the box', !memBox().matches(':focus') || getComputedStyle(memBox()).boxShadow !== 'none',
       getComputedStyle(memBox()).boxShadow);
   };
+
+  ['dock_default_place', 'dock_drag_and_reset', 'dock_panel_anchored'].forEach(function (n) {
+    SETUP[n] = function () { TEST.memStatus = MEM_STATUS; if (!TEST.memAnswer) TEST.memAnswer = MEM_ANSWER; };
+  });
+  SETUP.dock_saved_place = function () { TEST.memStatus = MEM_STATUS; TEST.storage.relayDockPos = { left: 5000, top: 5000 }; };
 
   ['mem_opens_on_button', 'mem_alt_m', 'mem_typing_rows', 'mem_old_answer_dropped', 'mem_keys', 'mem_escape',
    'mem_not_running', 'mem_fits'].forEach(function (n) {

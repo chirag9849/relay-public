@@ -624,6 +624,7 @@ class TestNoChangeWhenOff(Base):
         def run(decided):
             out = io.StringIO()
             with mock.patch.object(handoff_hook, "decide", return_value=decided), \
+                    mock.patch.object(handoff_hook, "habits_note", return_value=None), \
                     mock.patch.object(sys, "stdin", mock.Mock(buffer=io.BytesIO(json.dumps(event).encode()))), \
                     mock.patch("sys.stdout", out):
                 handoff_hook.main()
@@ -634,9 +635,19 @@ class TestNoChangeWhenOff(Base):
         self.assertEqual(printed["hookSpecificOutput"]["additionalContext"], "Hand this to one Sonnet helper.")
 
     def test_other_hooks_never_load_offload(self):
-        """route_hook and agent_model_hook do not import offload at all, so their output cannot change."""
-        for name in ("route_hook.py", "agent_model_hook.py", "turn_done_hook.py"):
+        """route_hook and turn_done_hook do not import offload at all, so their output cannot change.
+        agent_model_hook (13 Dec 2026, offload push) loads it only when offload.push is true and offload is switched
+        on: with the shipped config (offload off) and no switch file it never does."""
+        for name in ("route_hook.py", "turn_done_hook.py"):
             self.assertNotIn("offload", (ROOT / "hooks" / name).read_text(encoding="utf-8"), name)
+        import agent_model_hook
+        cfg = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
+        ev = {"tool_name": "Agent", "session_id": "s", "transcript_path": "",
+              "tool_input": {"subagent_type": "general-purpose", "description": "d",
+                             "prompt": "Summarize this text:\n\n" + "The build compiles, then the tests run. " * 6}}
+        with mock.patch.object(agent_model_hook, "_offload_mod", side_effect=AssertionError("offload loaded")):
+            out, rec = agent_model_hook.decide(ev, cfg)
+        self.assertNotEqual((rec or {}).get("reason"), "offload_push")
 
     def test_daily_savings_shape_unchanged_when_off(self):
         """data/daily_savings.json (read by the site page) gets no `offload` key while offload is off, even when

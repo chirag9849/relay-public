@@ -807,6 +807,24 @@ def handle(payload: dict, now: float | None = None) -> str | None:
     return note
 
 
+FREE_BRAIN_MAX_CHARS = 20_000     # the hook reads at most this much of a message for the free brain (time limit)
+
+
+def record_free_brain(text: str, config: dict, now: float) -> None:
+    """The free brain's decision for this Code tab message, stored as counts (data/free_brain.db; rule 238). Only with
+    free_brain.enabled; no network, no model call. Never raises."""
+    try:
+        if not ((config or {}).get("free_brain") or {}).get("enabled") is True:
+            return
+        import free_brain
+        t = text[:FREE_BRAIN_MAX_CHARS]
+        d = free_brain.decide(t, "code", cfg=config)
+        free_brain.record(d, "code", key=free_brain.text_key(t), source="hook", now=now, cfg=config,
+                          data_dir_=DATA_DIR)
+    except Exception:
+        pass
+
+
 def record_pick(learn, task, text, now, mode, turn_model, ask, plan_rec, options, config) -> None:
     """The pick shown for this Code message (pick_record.py, 4 Dec 2026), on every path that logged a task: the chip's
     answer when the chip serves the Code tab, else the mod's question, else a mode's own switch; a pick worked out but
@@ -932,6 +950,8 @@ def _handle(payload: dict, now: float | None = None) -> str | None:
             pass
         return None
 
+    if not is_test:
+        record_free_brain(text, config, now)     # rule 238: counts only, pure CPU, never blocks the message
     try:
         learning_mod, learn = _learning(config)
     except Exception:

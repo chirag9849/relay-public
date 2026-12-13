@@ -23,7 +23,7 @@ Files
   Run only from this folder with `python run_hidden.py test_deskhelper` (or `test_deskhelper.Class.test`). It runs
   them on a Windows desktop that is never shown, so no test window can take your typing (28 Nov 2026: one received two
   keypresses). Run any other way, the window tests refuse.
-- `..\Start-DeskHelper.vbs`: starts it hidden. No Startup shortcut exists; add one only after he says yes.
+- Started hidden by `powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File DeskHelper.ps1 -NoAuto` (the sign-in task, the Startup shortcut, Check Relay and the Relay window all run exactly that; `..\Start-DeskHelper.vbs` is kept for old callers only, a Windows with no VBScript cannot run it). Add a Startup shortcut only after he says yes.
 
 What it does
 - Polls every 700 ms. UI Automation work only happens while the front window belongs to process `claude` and either tab is
@@ -187,7 +187,7 @@ Run for a live test (only after he says yes)
 3. In a normal PowerShell window: `powershell -NoProfile -STA -ExecutionPolicy Bypass -File "<Relay folder>\relay\deskhelper\DeskHelper.ps1" -StateFile "$env:TEMP\deskhelper_state.json" -LogFile "$env:TEMP\deskhelper.log"`
 4. Type a draft; after about 2 s without typing the chip shows the picks above the box. Stop with Ctrl+C or `Stop-Process` on that PowerShell.
    `$env:TEMP\deskhelper_state.json` shows what it sees (tab, first, tokens, chip text, spinner, grid_shown, attachments).
-Hidden start for daily use: double-click `relay\Start-DeskHelper.vbs` (stop it from Task Manager, powershell.exe).
+Hidden start for daily use: run the `powershell.exe ... -WindowStyle Hidden -File relay\deskhelper\DeskHelper.ps1 -NoAuto` line above (stop it from Task Manager, powershell.exe).
 
 ## v6: usage index, router cost, first paint, SUI look
 
@@ -207,13 +207,17 @@ Hidden start for daily use: double-click `relay\Start-DeskHelper.vbs` (stop it f
   they were and it is asked again 10 s later (4 s while starting). Every request carries `X-Relay-Client: deskhelper`;
   the server answers `/memory/*` only for that header or the extension's own origin. A search waits up to 10 s (the
   server may start the page, up to 6 s, then asks it, up to 2.5 s).
-- Installed: the chip's last line is a small **Search chats** button. When the chip has nothing else to show, a chip with
-  only that button sits above the box; it is not counted by the dislike line (so that line never moves, rule 169) and it
-  hides rather than lie on the dislike line or on anything clickable in the app.
+- Installed (13 Dec 2026): a small round **search button** with a magnifier (drawn with GDI+, no picture file; tooltip
+  "Search my chats (Alt+M)") is its own never-activating window at a fixed place in the top bar of the Claude window,
+  180 px (scaled) in from the right edge, 10 px down, while the app is in front. It is no longer a line of the chip, so
+  there is no chip with only a button any more. Dragging is optional (an offset from the app window's top left is kept
+  in `deskhelper_dock.json` next to `deskhelper_place.json`); a double-click puts it back. A press opens the search
+  window, a second press closes it. Tests (`-InvisibleChip`) make it fully see-through (rule 106). Windows only: the
+  PowerShell was not run when it was written.
 - **Alt+M** opens the same window while the Claude app is in front: `RegisterHotKey` is taken when the app comes to the
   front and released when it (and the search window) leave, on the helper's tick. If another program holds Alt+M there is
   one try each time the app comes to the front and no error; the button still works. Tests never take the real key.
-- The window: borderless and topmost, in the middle of the Claude window, at most 720 px (scaled) and never wider than it.
+- The window: borderless and topmost, under the search button (above it when the button sits low), at most 720 px (scaled) and never wider than it.
   A search box, a line with the state ("Type to search your chats", "Searching...", "Nothing found", "No clear match.
   Closest chats:", "Relay Memory is not running" with **Start it**, which runs `chatsearch page start` hidden), up to 6 rows
   (title; source and date; the snippet with the `marks` in bold) and "<n> chats · Open Relay Memory". Search from 2

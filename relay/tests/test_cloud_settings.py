@@ -42,7 +42,8 @@ class T(unittest.TestCase):
 
     def test_filter(self):
         self.assertEqual(cs.cloud_safe(USER), {"autoCompactWindow": 300000, "env": {
-            "MCP_TOOL_TIMEOUT": "600000", "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "300000"}})
+            "MCP_TOOL_TIMEOUT": "600000", "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "300000",
+        "CLAUDE_CODE_SUBAGENT_MODEL": "sonnet"}})
 
     def test_creates_file(self):
         self.assertEqual(self.run_cs(), 0)
@@ -99,6 +100,37 @@ class T(unittest.TestCase):
         self.assertIn("RELAY_ANTHROPIC_API_KEY=<your key>", s)
         for bad in ("sk-ant", "C:" + chr(92), "E:" + chr(92), "USERNAME", "@", "Ravi"):
             self.assertNotIn(bad, s)
+
+    def test_helper_default_in_every_repo(self):
+        self.assertEqual(cs.cloud_safe({})["env"], {"CLAUDE_CODE_SUBAGENT_MODEL": "sonnet"})
+        mine = cs.cloud_safe({"env": {"CLAUDE_CODE_SUBAGENT_MODEL": "haiku"}})
+        self.assertEqual(mine["env"]["CLAUDE_CODE_SUBAGENT_MODEL"], "haiku")   # the user's own value wins
+
+    def _merge(self, before):
+        """Run the setup script's settings lines with HOME pointed at a temp folder; return the file after."""
+        import os
+        import subprocess
+        home = self.dir / "home"
+        f = home / ".claude" / "settings.json"
+        if before is not None:
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(before, encoding="utf-8")
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR"}
+        env["HOME"] = str(home)
+        r = subprocess.run(["bash", "-c", chr(10).join(cs.settings_merge_lines())], env=env,
+                           capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return f.read_text(encoding="utf-8") if f.exists() else None
+
+    def test_setup_script_settings_merge(self):
+        self.assertIn(chr(10).join(cs.settings_merge_lines()), cs.setup_script())
+        made = json.loads(self._merge(None))
+        self.assertEqual(made, {"env": {"CLAUDE_CODE_SUBAGENT_MODEL": "sonnet"}})
+        kept = json.loads(self._merge(json.dumps({"modelSettings": {"a": 1}, "env": {"X": "1"}})))
+        self.assertEqual(kept, {"modelSettings": {"a": 1}, "env": {"X": "1", "CLAUDE_CODE_SUBAGENT_MODEL": "sonnet"}})
+        own = json.loads(self._merge(json.dumps({"env": {"CLAUDE_CODE_SUBAGENT_MODEL": "opus"}})))
+        self.assertEqual(own["env"]["CLAUDE_CODE_SUBAGENT_MODEL"], "opus")
+        self.assertEqual(self._merge("{not json"), "{not json")                # a broken file is left alone
 
     def test_find_repos(self):
         (self.repo / ".git").mkdir()

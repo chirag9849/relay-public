@@ -11,7 +11,9 @@
   It first activates Relay on this PC with your PIN (not asked again on an update).
   It then asks for your own Anthropic API key, which is required (kept only as the Windows user environment variable
   RELAY_ANTHROPIC_API_KEY) and tests it with one tiny call. It then sets up the Relay server, the hooks, the desk
-  helper, the Startup shortcuts and the Claude Code settings. It lists the extra tools and plugins that are missing and
+  helper, the Startup shortcuts and the Claude Code settings. On a first install it asks which parts you want
+  (Claude Code, the helpers, the desktop app chip, the browser chip; all are ticked), and the Relay window adds or
+  removes them later. It lists the extra tools and plugins that are missing and
   asks once before it installs them. The browser extension and the Claude Profile text are done by you, one at a time.
   "Check Relay" (Start menu) shows the same list any time and finishes what is left.
 
@@ -32,6 +34,7 @@ param(
     [switch]$NoExtension,          # skip the two by-hand steps: the browser extension and the Profile text
     [switch]$NoShare,              # turn shared learning off (it is on by default)
     [ValidateSet('', 'yes', 'no')][string]$FreeModels = '',   # the free-models choice, asked on a first install; yes takes the keys from GROQ_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY in the environment
+    [string]$Parts = '',           # the parts you choose: all, none, or names like code,extras,desk,browser (default: asked on a first install, the saved choice kept on an update)
     [string]$TaskName = '',        # the sign-in task that starts the server (default: "Relay Server"; none in a throwaway run)
     [string]$DeskTaskName = '',    # the sign-in task that starts the desk helper (default: "Relay Desk Helper"; none in a throwaway run)
     [string]$WatchTaskName = ''    # the sign-in task that starts the game watcher, where it is installed (default: "Relay Game Watch"; none in a throwaway run)
@@ -78,6 +81,34 @@ if ($askFree) { $StepIds = @($StepIds[0..2]) + @('freemodels') + @($StepIds[3..(
 # updater.py always passes -SkipKey -NoPlugins -NoExtension. That is an update, and it gets the plugins too.
 $fromUpdater = $isUpdate -and $SkipKey -and $NoPlugins -and $NoExtension
 $offerPlugins = (-not $NoPlugins) -or $fromUpdater
+
+# ---- the parts you choose (owner, 10 Dec 2026): asked on a first install, kept on an update (data\parts.json). An install
+# made before parts existed had every part, so on its first update every part stays. -Parts sets them in any run.
+$partsGiven = $null
+if ($Parts) {
+    try { $partsGiven = ConvertFrom-RelayPartText $Parts }
+    catch { Write-Host ('  ' + $_.Exception.Message + ' Nothing was changed.') -ForegroundColor Red; exit 2 }
+}
+$partsBefore = $(if ($isUpdate) { Get-RelayParts } else { $null })
+$askParts = (-not $isUpdate) -and (-not $SkipKey) -and (-not $partsGiven)
+$RelayPartsNow = $(if ($partsGiven) { $partsGiven } elseif ($isUpdate) { $partsBefore } else { New-RelayPartSet $true })
+function Set-PartSteps {
+    # The step list follows the chosen parts, so "Step N of M" stays true after the parts step.
+    $ids = @('python', 'activate', 'key')
+    if ($askFree) { $ids += 'freemodels' }
+    if ($askParts) { $ids += 'parts' }
+    $ids += @('copy', 'shortcuts')
+    if ($RelayPartsNow['code']) { $ids += 'settings' }
+    if ($RelayPartsNow['extras']) { $ids += @('agents', 'claudemd', 'skills') }
+    $ids += @('tools', 'start')
+    if (-not $NoExtension) {
+        if ($RelayPartsNow['browser']) { $ids += 'extension' }
+        if ($RelayPartsNow['browser'] -or $RelayPartsNow['desk']) { $ids += 'profile' }
+    }
+    $script:StepIds = $ids
+    $script:StepTotal = $ids.Count
+}
+Set-PartSteps
 
 function Step([string]$Id, [string]$Title, [string]$Plain) {
     Write-Host ''
@@ -129,9 +160,8 @@ function Restart-StoppedRelay {
     # The server and desk helper were stopped for the copy: a setup that stops starts them again (the same calls as the last step).
     if (-not $script:StoppedProcs) { return }
     $script:StoppedProcs = $false
-    foreach ($v in 'Start-RelayServer.vbs', 'Start-DeskHelper.vbs') {
-        $f = Join-Path $Target $v
-        if (Test-Path -LiteralPath $f) { try { Start-Hidden $f } catch { } }
+    foreach ($v in @('server') + @($(if ($RelayPartsNow['desk']) { 'desk' }))) {
+        try { Start-Hidden $v } catch { }
     }
 }
 
@@ -250,38 +280,17 @@ function Stop-RelayProcesses([string]$Folder) {
     return $found
 }
 
-function New-StartupShortcut([string]$Path, [string]$Vbs, [string]$Description) {
-    $sh = New-Object -ComObject WScript.Shell
-    $lnk = $sh.CreateShortcut($Path)
-    $lnk.TargetPath = Join-Path $env:WINDIR 'System32\wscript.exe'
-    $lnk.Arguments = '"' + $Vbs + '"'
-    $lnk.WorkingDirectory = Split-Path $Vbs -Parent
-    $lnk.Description = $Description
-    $lnk.WindowStyle = 7
-    $lnk.Save()
-}
-
-# Register-RelayStartTask (the sign-in task, rule 205) is in Relay-Common.ps1, shared with Check-Relay.ps1.
-
-function Test-OwnShortcut([string]$Path, [string]$Folder) {
-    # True when the shortcut is Relay's own: its target or its arguments point into the install folder.
-    try {
-        $l = (New-Object -ComObject WScript.Shell).CreateShortcut($Path)
-        $needle = $Folder.TrimEnd('\') + '\'
-        foreach ($t in @($l.TargetPath, $l.Arguments)) {
-            if ($t -and $t.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
-        }
-    } catch { }
-    return $false
-}
+# Register-RelayStartTask (the sign-in task, rule 205), New-StartupShortcut and Test-OwnShortcut are in Relay-Common.ps1,
+# shared with Check-Relay.ps1 and Relay-Parts.ps1.
 
 function New-RelayShortcut([string]$Path) {
     # "Relay": opens the Relay window (status, Pause or Start, Update, Setup checks).
-    $sh = New-Object -ComObject WScript.Shell
-    $lnk = $sh.CreateShortcut($Path)
-    $lnk.TargetPath = Join-Path $env:WINDIR 'System32\wscript.exe'
-    $lnk.Arguments = '"' + (Join-Path $Target 'Start-RelayApp.vbs') + '"'
+    $lnk = Get-RelayLink $Path
+    $l = Get-RelayLaunch 'app'      # powershell.exe runs app\RelayApp.ps1 hidden: no VBScript, no black window behind the Relay window
+    $lnk.TargetPath = $l.Exe
+    $lnk.Arguments = $l.Arguments
     $lnk.WorkingDirectory = $Target
+    $lnk.WindowStyle = 7
     $lnk.IconLocation = Join-Path $Target 'app\relay.ico'
     $lnk.Description = 'Relay: status, updates and setup'
     $lnk.Save()
@@ -309,7 +318,7 @@ if ($fromUpdater) {
     if (-not $env:RELAY_SETUP_INTRO) {
         Write-Host ''
         Write-Host 'What will happen' -ForegroundColor Cyan
-        Say ("This installer has $StepTotal steps and takes about 10 minutes (longer if tools have to be downloaded).")
+        Say ("This installer has $(if ($askParts) { 'up to ' })$StepTotal steps and takes about 10 minutes (longer if tools have to be downloaded).")
         Say 'Before each step I say what it does, and after it I say what happened.'
         Say 'Have ready:'
         if (-not (Test-PublicEdition (Join-Path $Here 'Relay'))) { Say '  - Your PIN (the one you used for the download, like ABCD-2345; an older one has 6 digits). You type it once more here.' }
@@ -388,15 +397,25 @@ try {
     if ($keyResult -in 'ok', 'untested') { $State.key = $keyResult }
     Result $(switch ($keyResult) { 'ok' { 'the key works.' } 'untested' { 'the key is saved but NOT TESTED.' } 'saved' { 'a key is saved.' } default { 'no key yet (see the list at the end).' } })
 
-    # ------------------------------------------------------------ 3b. Free AI models for side work (a first install only)
+    # ------------------------------------------------------------ 3b. Free models (optional; a first install only, rule 177: an update never asks)
     $fm = @{ Choice = 'skip'; Keys = 0 }
     $isOwnerCopy = ((Get-CopyKind $source) -eq 'owner')   # no activation_policy.json: default yes; a friend copy: default no
     if ($askFree) {
-        Step 'freemodels' $FreeTitle 'This is your choice. Nothing is changed unless you say yes.'
+        Step 'freemodels' $FreeTitle 'This is your choice. Set it up now or skip it; nothing is changed unless you say yes.'
         $fm = Invoke-FreeModelsChoice $FreeModels $isOwnerCopy
         if ($fm.Choice -ne 'yes') { Result 'left off. You can switch it on any time in the Relay window.' }
         elseif ($fm.Keys -gt 0) { Result ('' + $fm.Keys + ' free key(s) ready. It is switched on once Relay''s files are copied.') }
         else { Result 'no working free key, so it stays off. Add a key any time in the Relay window.' }
+    }
+
+    # ------------------------------------------------------------ 3c. Which parts (a first install only)
+    if ($askParts) {
+        Step 'parts' 'Which parts of Relay you want' 'Relay itself (the server, the Relay window and your key) is always installed. You choose the rest. All are ticked; you can add or remove any of them later in the Relay window.'
+        $picked = Read-RelayPartsChoice $RelayPartsNow
+        if ($null -eq $picked) { Say 'This window cannot ask questions, so every part is installed.' } else { $RelayPartsNow = $picked }
+        $partNames = @($RelayParts | Where-Object { $RelayPartsNow[$_.Id] } | ForEach-Object { $_.Name })
+        Set-PartSteps
+        Result ($(if ($partNames.Count) { 'installing ' + ($partNames -join ', ') } else { 'no extra part, Relay itself only' }) + '. That makes ' + $StepTotal + ' steps in all.')
     }
 
     # ------------------------------------------------------------ 4. Copy files
@@ -421,7 +440,7 @@ try {
         Copy-Whole $f.FullName $dest
         $copied++
     }
-    foreach ($name in 'relay_setup.py', 'Uninstall-Relay.ps1', 'Activate-Relay.cmd', 'Update-Relay.cmd', 'Check-Relay.cmd', 'Message Sharing.cmd', 'Check-Relay.ps1', 'Relay-Common.ps1', 'Chat-Tab-Instructions.txt', 'README.txt') {
+    foreach ($name in 'relay_setup.py', 'Uninstall-Relay.ps1', 'Activate-Relay.cmd', 'Update-Relay.cmd', 'Check-Relay.cmd', 'Message Sharing.cmd', 'Check-Relay.ps1', 'Relay-Common.ps1', 'Relay-Parts.ps1', 'Chat-Tab-Instructions.txt', 'README.txt') {
         $p = Join-Path $Here $name
         if (Test-Path -LiteralPath $p) { Copy-Item -LiteralPath $p -Destination (Join-Path $Target $name) -Force }
     }
@@ -429,6 +448,13 @@ try {
     $pwFile = Join-Path $Target 'pythonw.path'
     if ($pythonw -cmatch '[^ -]') { Set-Content -LiteralPath $pwFile -Value $pythonw -Encoding Unicode }
     else { Set-Content -LiteralPath $pwFile -Value $pythonw -Encoding ASCII }
+    # The helper files go along, so the Relay window can add the helpers later without this setup folder.
+    $extrasSrc = Join-Path $Here 'Extras'
+    if (Test-Path -LiteralPath $extrasSrc) {
+        $extrasDest = Join-Path $Target 'Extras'
+        if (Test-Path -LiteralPath $extrasDest) { Remove-Item -LiteralPath $extrasDest -Recurse -Force }
+        Copy-Item -LiteralPath $extrasSrc -Destination $extrasDest -Recurse -Force
+    }
     $script:FilesCopied = $true
     Say ("Copied $copied files" + $(if ($kept -gt 0) { " (kept your own settings in $kept file(s))" } else { '' }) + '. Your data folder is never touched.')
     if (-not $freshConfig) {
@@ -444,11 +470,13 @@ try {
         foreach ($l in @($out)) { Say $l }
     }
     # Free models, only when the person said yes and gave a working key: offload.reach "wide" in this copy's config.json (and
-    # offload.privacy "open" on the owner's copy only), then `relay offload on`. Never stops the install.
+    # offload.privacy "open" on the owner's copy only), data\free_models.json on (the copy's own choice, kept by updates; the
+    # provider names only, never a key), then `relay offload on`. Never stops the install.
     if ($fm.Choice -eq 'yes' -and $fm.Keys -gt 0) {
         try {
             $fmArgs = @('free-models-apply', '--relay', $Target)
             if ($isOwnerCopy) { $fmArgs += '--owner' }
+            if (@($script:FreeKeyNames).Count -gt 0) { $fmArgs += @('--providers', (@($script:FreeKeyNames) -join ',')) }
             $out = & $py.Exe -I $helper @fmArgs
             $fmRc = $LASTEXITCODE
             foreach ($l in @($out)) { Say $l }
@@ -461,20 +489,32 @@ try {
     $stamp = Join-Path $source 'pack_version.json'
     if (Test-Path -LiteralPath $stamp) { Copy-Whole $stamp (Join-Path $Target 'pack_version.json') }
     Write-State $State
+    # The chosen parts are saved, so the next update keeps them. A part switched off with -Parts on an update goes now.
+    if ($partsBefore) {
+        foreach ($p in $RelayParts) {
+            if ($partsBefore[$p.Id] -and -not $RelayPartsNow[$p.Id]) {
+                Say ('Removing ' + $p.Name + ', which is not in -Parts:')
+                if (-not (Invoke-RelayPart 'remove' $p.Id $py $false)) { Warn ('Not all of ' + $p.Name + ' was removed. See the lines above.') }
+            }
+        }
+    }
+    try { Write-RelayParts $RelayPartsNow; Say ('Parts: ' + (Format-RelayParts $RelayPartsNow) + '. Add or remove one any time in the Relay window.') }
+    catch { Warn ('Could not save the chosen parts in ' + (Get-RelayPartsFile) + '.') }
     Result ("Relay's files are in $Target.")
 
     # ------------------------------------------------------------ 5. Shortcuts
     Step 'shortcuts' 'Making the shortcuts' 'Relay starts with Windows, and you get "Relay" on the Desktop and in the Start menu (status, Pause or Start, Update) and "Check Relay" in the Start menu.'
     New-Item -ItemType Directory -Force -Path $StartupDir | Out-Null
-    New-StartupShortcut (Join-Path $StartupDir 'Relay Server.lnk') (Join-Path $Target 'Start-RelayServer.vbs') 'Relay server (hidden)'
-    New-StartupShortcut (Join-Path $StartupDir 'Relay Desk Helper.lnk') (Join-Path $Target 'Start-DeskHelper.vbs') 'Relay desk helper (click only, hidden)'
-    Say 'Created "Relay Server" and "Relay Desk Helper" in your Startup folder. The desk helper only suggests; it never switches a model without your click.'
-    $watchVbs = Join-Path $Target 'Start-GameWatch.vbs'      # not in the pack: only where the game watcher is installed
-    if (Test-Path -LiteralPath $watchVbs) { New-StartupShortcut (Join-Path $StartupDir 'Relay Game Watch.lnk') $watchVbs 'Relay game watcher (hidden)' }
+    New-StartupShortcut (Join-Path $StartupDir 'Relay Server.lnk') 'server' 'Relay server (hidden)'
+    if ($RelayPartsNow['desk']) {
+        New-StartupShortcut (Join-Path $StartupDir 'Relay Desk Helper.lnk') 'desk' 'Relay desk helper (click only, hidden)'
+        Say 'Created "Relay Server" and "Relay Desk Helper" in your Startup folder. The desk helper only suggests; it never switches a model without your click.'
+    } else { Say 'Created "Relay Server" in your Startup folder.' }
+    if (Get-RelayLaunch 'watch') { New-StartupShortcut (Join-Path $StartupDir 'Relay Game Watch.lnk') 'watch' 'Relay game watcher (hidden)' }      # not in the pack: only where gamewatch.py is installed
     # the Startup shortcuts stay as the backup: a second copy stops at once (the server's port, the desk helper's and the
     # watcher's single-instance mutex)
     foreach ($spec in @(Get-RelayTaskSpecs)) {
-        try { Register-RelayStartTask $spec.Name $spec.Vbs $spec.Description; Say ($spec.Label.Replace(' starts at sign-in', '') + ' now starts as soon as you sign in to Windows.') }
+        try { Register-RelayStartTask $spec.Name $spec.Role $spec.Description; Say ($spec.Label.Replace(' starts at sign-in', '') + ' now starts as soon as you sign in to Windows.') }
         catch { Warn ('Could not add the sign-in task "' + $spec.Name + '" (' + $_.Exception.Message + '). ' + $spec.Label.Replace(' starts at sign-in', '') + ' still starts from the Startup folder, a minute or two later.') }
     }
     # One icon, "Relay", opens the window: status, Pause or Start, Update (no new PIN) and the setup checks.
@@ -490,6 +530,17 @@ try {
         New-RelayShortcut (Join-Path $StartMenuDir 'Relay.lnk')
         Say 'Created "Relay" in your Start menu.'
     } catch { Warn ('Could not make the "Relay" shortcut in your Start menu. Double-click Update-Relay.cmd in ' + $Target + ' to update instead.') }
+    # 13 Dec 2026: Windows keeps the old picture of a shortcut whose icon file keeps its name (an update replaced relay.ico and
+    # the Desktop kept the old logo). app\Refresh-Icons.ps1 points the "Relay" shortcuts at a copy named by the icon's content
+    # and tells Explorer. In a throwaway test run (a folder given for the shortcuts) it makes no call to Explorer. Never stops the install.
+    try {
+        $refresh = Join-Path $Target 'app\Refresh-Icons.ps1'
+        if (Test-Path -LiteralPath $refresh) {
+            $refreshArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $refresh, '-Target', $Target, '-DesktopDir', $DesktopDir, '-StartMenuDir', $StartMenuDir)
+            if ($IsThrowaway) { $refreshArgs += '-NoNotify' }
+            foreach ($l in @(& powershell.exe @refreshArgs)) { if ("$l".Trim()) { Say ("$l").Trim() } }
+        }
+    } catch { Warn 'Could not refresh the Relay icon. If the old logo still shows, restart Windows Explorer or sign out and in again.' }
     # The two older Desktop icons are replaced by "Relay": removed only once it exists, and only when they are Relay's own.
     if ($desktopLinkMade) {
         foreach ($old in 'Update Relay.lnk', 'Relay On Off.lnk') {
@@ -504,33 +555,21 @@ try {
     }
     try {
         New-Item -ItemType Directory -Force -Path $StartMenuDir | Out-Null
-        $sh = New-Object -ComObject WScript.Shell
-        $lnk = $sh.CreateShortcut((Join-Path $StartMenuDir 'Check Relay.lnk'))
+        $lnk = Get-RelayLink (Join-Path $StartMenuDir 'Check Relay.lnk')
         $lnk.TargetPath = Join-Path $Target 'Check-Relay.cmd'
         $lnk.WorkingDirectory = $Target
         $lnk.Description = 'Check that Relay works and finish what is left'
+        $ico = Join-Path $Target 'app\relay.ico'
+        if (Test-Path -LiteralPath $ico) { $lnk.IconLocation = $ico }
         $lnk.Save()
         Say 'Created "Check Relay" in your Start menu. It shows this list again any time and finishes what is left.'
     } catch { Warn ('Could not make the "Check Relay" shortcut in your Start menu. Double-click Check-Relay.cmd in ' + $Target + ' instead.') }
     Result 'shortcuts made.'
 
-    # ------------------------------------------------------------ 6. Claude Code settings
+    # ------------------------------------------------------------ 6. Claude Code settings (the Claude Code part)
+    if ($RelayPartsNow['code']) {
     Step 'settings' 'Adding Relay to your Claude Code settings (your own entries are kept)' 'Tells Claude Code to run Relay''s hooks (small helpers that add a one-line note to each message). A backup of your settings is kept.'
-    New-Item -ItemType Directory -Force -Path $ClaudeDir | Out-Null
-    $settings = Join-Path $ClaudeDir 'settings.json'
-    $out = & $py.Exe -I $helper settings-add --settings $settings --python $py.Exe --relay $Target --backup
-    $rc = $LASTEXITCODE
-    foreach ($l in @($out)) { Say $l }
-    if ($rc -ne 0) { Warn 'settings.json was not changed. Fix the problem above and run this installer again.' }
-    $out = & $py.Exe -I $helper mcp-add --file (Join-Path $ProfileDir '.claude.json') --python $py.Exe --relay $Target
-    $rc2 = $LASTEXITCODE
-    foreach ($l in @($out)) { Say $l }
-    if ($rc2 -ne 0) { Warn '.claude.json was not changed. Fix the problem above and run this installer again.' }
-    # Terminal (4 Dec 2026): Relay's status line for the `claude` command, only where there is none (yours is kept).
-    if ($env:RELAY_NO_STATUSLINE -ne '1') {
-        foreach ($l in @(& $py.Exe -I $helper statusline-add --settings $settings --python $py.Exe --relay $Target)) { Say $l }
-    }
-    if ($rc -eq 0 -and $rc2 -eq 0) { Result 'Relay is in your Claude Code settings.' } else { Warn 'Result: not everything was added. See the lines above.' }
+    if (Add-RelayCode $py) { Result 'Relay is in your Claude Code settings.' } else { Warn 'Result: not everything was added. See the lines above.' }
     # Claude Code kept new enough for autoCompactWindow (2.1.288): `claude update` once per setup or Update Relay. It never stops the install.
     if ($MayInstall -and -not $FakeBin) {
         $ccUpdate = Join-Path $Target 'claude_code_update.py'
@@ -538,45 +577,19 @@ try {
             try { foreach ($l in @(& $py.Exe -I $ccUpdate)) { Say ([string]$l).Trim() } } catch { Warn 'Could not check the Claude Code version.' }
         }
     }
-
-    # ------------------------------------------------------------ 7. Agents
-    Step 'agents' 'Installing the helper agents (only where you do not already have one of that name)' 'Four small helpers Claude can hand work to: two on Haiku, one on Sonnet, one on Opus.'
-    $agentSrc = Join-Path $Here 'Extras\agents'
-    $agentDest = Join-Path $ClaudeDir 'agents'
-    New-Item -ItemType Directory -Force -Path $agentDest | Out-Null
-    foreach ($a in 'Explore.md', 'quick-edit.md', 'builder.md', 'architect.md') {
-        $d = Join-Path $agentDest $a
-        if (Test-Path -LiteralPath $d) { Say "$a : you already have one, kept yours" }
-        else { Copy-Item -LiteralPath (Join-Path $agentSrc $a) -Destination $d; Say "$a : installed" }
     }
-    Say 'Explore and quick-edit run on Haiku, builder on Sonnet, architect on Opus.'
-    Result 'helper agents are in place.'
 
-    # ------------------------------------------------------------ 8. CLAUDE.md
-    Step 'claudemd' 'Adding Relay''s working rules to your CLAUDE.md' 'Adds one marked block of rules to your CLAUDE.md. Your own text there is not touched.'
-    $claudeMd = Join-Path $ClaudeDir 'CLAUDE.md'
-    $out = & $py.Exe -I $helper claude-md-add --file $claudeMd --section (Join-Path $Here 'Extras\claude-md-section.md')
-    foreach ($l in @($out)) { Say $l }
-    Result 'CLAUDE.md is up to date.'
+    # ------------------------------------------------------------ 7 to 9. Agents, CLAUDE.md, skills (the helpers part)
+    if ($RelayPartsNow['extras']) {
+        Step 'agents' 'Installing the helper agents (only where you do not already have one of that name)' 'Four small helpers Claude can hand work to: two on Haiku, one on Sonnet, one on Opus.'
+        if (Add-RelayAgents) { Result 'helper agents are in place.' } else { Warn 'Result: no helper agent was added.' }
 
-    # ------------------------------------------------------------ 9. Skills
-    Step 'skills' 'Installing two skills (each only if you do not have one of that name)' 'Two small skills for Claude: one keeps project notes up to date, one tidies your pinned chats.'
-    $skills = @(
-        @{ Name = 'app-build-rules'
-           About = 'It keeps RULES.md, PROGRESS.md and LOG.md up to date in each project so a new chat loses nothing.' },
-        @{ Name = 'refresh-chats'
-           About = 'In the desktop app, Code tab, say "refresh my pinned chats": you pick which chats start again fresh and which are unpinned.' }
-    )
-    foreach ($sk in $skills) {
-        $skillDest = Join-Path $ClaudeDir ('skills\' + $sk.Name)
-        if (Test-Path -LiteralPath $skillDest) { Say ($sk.Name + ': you already have a skill with that name, kept yours.') }
-        else {
-            New-Item -ItemType Directory -Force -Path (Split-Path $skillDest -Parent) | Out-Null
-            Copy-Item -LiteralPath (Join-Path $Here ('Extras\skills\' + $sk.Name)) -Destination $skillDest -Recurse
-            Say ($sk.Name + ': installed. ' + $sk.About)
-        }
+        Step 'claudemd' 'Adding Relay''s working rules to your CLAUDE.md' 'Adds one marked block of rules to your CLAUDE.md. Your own text there is not touched.'
+        if (Add-RelayClaudeMd $py) { Result 'CLAUDE.md is up to date.' } else { Warn 'Result: CLAUDE.md was not changed. See the lines above.' }
+
+        Step 'skills' 'Installing two skills (each only if you do not have one of that name)' 'Two small skills for Claude: one keeps project notes up to date, one tidies your pinned chats.'
+        if (Add-RelaySkills) { Result 'skills are in place.' } else { Warn 'Result: no skill was added.' }
     }
-    Result 'skills are in place.'
 
     # ------------------------------------------------------------ 10. Tools and plugins
     Step 'tools' 'Extra tools and plugins Relay works with' 'Lists the extra programs and plugins that are missing and asks once before installing them.'
@@ -630,27 +643,28 @@ try {
     Result $toolsResult
 
     # ------------------------------------------------------------ 11. Start
-    Step 'start' 'Starting Relay' 'Starts the Relay server and the desk helper in the background (no window) and checks that the server answers.'
+    Step 'start' 'Starting Relay' ('Starts the Relay server' + $(if ($RelayPartsNow['desk']) { ' and the desk helper' }) + ' in the background (no window) and checks that the server answers.')
     if ($NoStart) {
         Say 'Skipped (-NoStart). It starts by itself the next time you sign in to Windows.'
         Result 'not started now.'
     } else {
         $port = Get-ServerPort
-        Start-Hidden (Join-Path $Target 'Start-RelayServer.vbs')
-        Start-Hidden (Join-Path $Target 'Start-DeskHelper.vbs')
+        Start-Hidden 'server'
+        if ($RelayPartsNow['desk']) { Start-Hidden 'desk' }
         $wait = $(if ($FakeBin -and $env:RELAY_TEST_WAIT) { [int]$env:RELAY_TEST_WAIT } else { 15 })
         $script:ServerUp = Test-ServerUp $port $wait
         if ($script:ServerUp) { Result "The Relay server answers on port $port." }
-        else { Warn "The server did not answer on port $port within $wait seconds. Sign out and in again, or double-click Start-RelayServer.vbs in $Target." }
+        else { Warn "The server did not answer on port $port within $wait seconds. Sign out and in again, or open Check Relay from the Start menu and say Y." }
     }
 
     # ------------------------------------------------------------ 12 and 13. The two steps done by hand
-    if (-not $NoExtension) {
+    if ((-not $NoExtension) -and $RelayPartsNow['browser']) {
         Step 'extension' 'The Brave or Chrome extension (the chip on claude.ai)' 'You load Relay''s extension into your browser once. I tell you each click and wait for you.'
         Invoke-ExtensionStep $script:ServerUp $StartedAt $State
         Write-State $State
         Result $(switch ($State.extension) { 'seen' { 'Relay saw the extension working.' } 'done' { 'you said it is done.' } default { 'left for later (NOT YET).' } })
-
+    }
+    if ((-not $NoExtension) -and ($RelayPartsNow['browser'] -or $RelayPartsNow['desk'])) {
         Step 'profile' 'Text for the Claude desktop app Chat tab and claude.ai' 'You paste a short text into your Claude profile once, so the Chat tab and claude.ai use Relay''s advice. I copy it for you.'
         Invoke-ProfileStep $State
         Write-State $State
@@ -670,6 +684,7 @@ try {
 } catch {
     Write-Host ''
     Write-Host ('  The setup hit an error: ' + $_.Exception.Message) -ForegroundColor Red
+    try { Write-Host ('  Where: ' + ([string]$_.InvocationInfo.ScriptName) + ' line ' + $_.InvocationInfo.ScriptLineNumber + ': ' + ([string]$_.InvocationInfo.Line).Trim()) -ForegroundColor Red } catch { }
     Restart-StoppedRelay
     $code = Show-Final $true 'the setup hit an error (see the line above).'
     exit $code

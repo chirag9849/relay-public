@@ -405,12 +405,15 @@ class Hardest(Base):
     def test_the_effort_is_never_raised(self):
         for effort in ("high", "xhigh"):
             for args in ({"v5": {"class": "risk"}}, {"category": "legal_medical"}, {"category": "deliverable"}):
-                p = self.plan(self.req(), opts=opus_at(effort), cfg=TOP, **args)
+                p = self.plan(self.req(self.LONG), opts=opus_at(effort), cfg=TOP, **args)
                 self.assertEqual(picked(p), [("fable", effort)], (effort, args))
                 self.assertNotEqual(p["fable"]["effort"], "max")
         ev = fable_pick.decide(self.req(), "opus", "high", "finance_valuation", TOP, self.dir, v5_class="risk",
                                now=NOW)
         self.assertEqual((ev["source"], ev["effort"]), ("hardest", "high"))
+
+    LONG = ("draft a two page statement of purpose for the finance programme that explains why I moved from "
+            "engineering to investing, what I learned in my internship, and where I want to be in ten years")
 
     def test_the_chosen_categories_and_the_free_words_check(self):
         for category, words in (("deliverable", "a deck, assignment or case answer"),
@@ -419,11 +422,40 @@ class Hardest(Base):
                                 ("legal_medical", "legal or medical work"),
                                 ("analysis_reasoning", "a judgement or analysis question"),
                                 ("planning_personal", "advice on a decision or plan")):
-            p = self.plan(self.req(), cfg=TOP, category=category)
+            p = self.plan(self.req(self.LONG), cfg=TOP, category=category)
             self.assertEqual(picked(p), [("fable", "high")], category)
             self.assertIn(f"({words})", p["fable"]["why"])
         best = "think really hard about our pricing tiers"        # level.explicit: level 3, no call
         p = self.plan(self.req(best), cfg=TOP, category="coding_agentic")
+        self.assertEqual(picked(p), [("fable", "high")])
+        self.assertIn("your words ask for the best answer", p["fable"]["why"])
+
+    def test_a_short_message_needs_more_than_its_kind(self):
+        # message 250 (13 Dec 2026): "help write an email to my professor" got Fable because it is writing_long
+        email = "help write an email to my professor"
+        p = self.plan(self.req(email), cfg=TOP, category="writing_long")
+        self.assertEqual(picked(p), [("opus", "high")])
+        self.assertNotIn("fable", p)
+        # the other hard kinds still count when short: "Draft the indemnity clauses ..., we sign tomorrow"
+        for category in set(fable_pick.HARDEST_CATEGORIES) - set(fable_pick.SHORT_NOT_HARDEST):
+            p = self.plan(self.req(email), cfg=TOP, category=category)
+            self.assertEqual(picked(p), [("fable", "high")], category)
+        p = self.plan(self.req(" ".join(["word"] * 25)), cfg=TOP, category="writing_long")
+        self.assertNotIn("fable", p)                                   # 25 words: still short
+        # something attached, or a long message: the kind counts again
+        for extra in ({"attachments": 1}, {"pasted_chars": 4000}, {"files": [{"name": "brief.pdf"}]}):
+            p = self.plan(self.req(email, **extra), cfg=TOP, category="writing_long")
+            self.assertEqual(picked(p), [("fable", "high")], extra)
+            self.assertIn("(a piece of writing)", p["fable"]["why"])
+        p = self.plan(self.req(" ".join(["word"] * 26)), cfg=TOP, category="writing_long")
+        self.assertEqual(picked(p), [("fable", "high")])
+        # the other signals still count on a short message
+        p = self.plan(self.req(email), cfg=TOP, category="writing_long", v5={"class": "risk"})
+        self.assertEqual(picked(p), [("fable", "high")])
+        self.assertIn("(a risky message)", p["fable"]["why"])
+        p = self.plan(self.req(email), opts=opus_at("xhigh"), cfg=TOP, category="writing_long")
+        self.assertEqual(picked(p), [("fable", "xhigh")])
+        p = self.plan(self.req("think really hard about this email to my professor"), cfg=TOP, category="writing_long")
         self.assertEqual(picked(p), [("fable", "high")])
         self.assertIn("your words ask for the best answer", p["fable"]["why"])
 

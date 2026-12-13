@@ -7,10 +7,11 @@
   Stops every process that runs from the install folder, removes the two Startup shortcuts,
   removes only the three Relay hook entries, the Code tab add-on's folder in CLAUDE_CODE_PLUGIN_DIRS, the env values
   Relay set that you have not changed, the "relay" tools entry in .claude.json (only if it points at this install) and
-  the Relay block in CLAUDE.md, asks before removing Relay's API key (RELAY_ANTHROPIC_API_KEY; ANTHROPIC_API_KEY is
+  the Relay block in CLAUDE.md and the agents and skills Relay added (only while they are still Relay's copy), asks before removing Relay's API key (RELAY_ANTHROPIC_API_KEY; ANTHROPIC_API_KEY is
   never removed) and the free-model keys it saved (GROQ_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY), and deletes the install folder (not when settings.json could not be changed, so no hook is left
-  pointing at a missing file). Your autoCompactWindow, agents, skills and plugins stay (it prints
-  how to remove them).
+  pointing at a missing file). Every part goes: Claude Code, the helpers, the desktop app chip; the browser chip is
+  removed in the browser (it prints how). Your autoCompactWindow, plugins and any agent or skill you changed stay (it
+  prints how to remove them).
 #>
 [CmdletBinding()]
 param(
@@ -49,6 +50,7 @@ if (-not $WatchTaskName -and $isOwn) { $WatchTaskName = 'Relay Game Watch' }
 $ClaudeDir = Join-Path $ProfileDir '.claude'
 $Here = $PSScriptRoot
 $script:StepNo = 0
+$script:Removed = @()          # the plain list printed at the end
 
 function Step([string]$text) { $script:StepNo++; Write-Host ''; Write-Host ("Step {0}: {1}" -f $script:StepNo, $text) -ForegroundColor Cyan }
 function Say([string]$text)  { Write-Host ('  ' + $text) }
@@ -102,10 +104,19 @@ function Stop-RelayProcesses([string]$Folder) {
     return $found
 }
 
+# Shortcuts are written and read through the Unicode shell interface (Relay\app\ShellLink.ps1, 14 Dec 2026): the
+# pack keeps it in Relay\app, an installed copy in app. Without it Get-RelayLink falls back to WScript.Shell.
+foreach ($slp in (Join-Path $Here 'app\ShellLink.ps1'), (Join-Path $Here 'Relay\app\ShellLink.ps1')) {
+    if (Test-Path -LiteralPath $slp) { . $slp; break }
+}
+if (-not (Get-Command Get-RelayLink -ErrorAction SilentlyContinue)) {
+    function Get-RelayLink([string]$Path) { return (New-Object -ComObject WScript.Shell).CreateShortcut($Path) }
+}
+
 function Test-OwnShortcut([string]$Path, [string]$Folder) {
     # True when the shortcut is Relay's own: its target or its arguments point into the install folder.
     try {
-        $l = (New-Object -ComObject WScript.Shell).CreateShortcut($Path)
+        $l = Get-RelayLink $Path
         $needle = $Folder.TrimEnd('\') + '\'
         foreach ($t in @($l.TargetPath, $l.Arguments)) {
             if ($t -and $t.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $true }
@@ -163,6 +174,7 @@ foreach ($name in 'Relay Server.lnk', 'Relay Desk Helper.lnk') {
     $p = Join-Path $StartupDir $name
     if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Force; Say ("Removed $name") } else { Say ("$name was not there") }
 }
+$script:Removed += 'the desktop app chip (desk helper) and the Startup shortcuts'
 # the game watcher's shortcut is made only where the watcher is installed: only Relay's own is removed
 $p = Join-Path $StartupDir 'Relay Game Watch.lnk'
 if ((Test-Path -LiteralPath $p) -and (Test-OwnShortcut $p $Target)) { Remove-Item -LiteralPath $p -Force; Say 'Removed Relay Game Watch.lnk' }
@@ -205,13 +217,28 @@ if (-not $py -or -not (Test-Path -LiteralPath $helper)) {
     $settingsOk = ($LASTEXITCODE -eq 0)
     foreach ($l in @($out)) { Say $l }
     if (-not $settingsOk) { Warn 'Remove the three Relay hook entries in settings.json by hand.' }
+    else { $script:Removed += 'Relay in Claude Code (hooks, status line, tools)' }
     Step 'Removing the Relay tools from Claude Code (only the entry Relay added)'
     $out = & $py.Exe -I $helper mcp-remove --file (Join-Path $ProfileDir '.claude.json') --relay $Target
     foreach ($l in @($out)) { Say $l }
     if ($LASTEXITCODE -ne 0) { Warn 'Remove "relay" under mcpServers in .claude.json by hand.' }
-    Step 'Removing the Relay block from your CLAUDE.md'
-    $out = & $py.Exe -I $helper claude-md-remove --file (Join-Path $ClaudeDir 'CLAUDE.md')
-    foreach ($l in @($out)) { Say $l }
+    $partsScript = Join-Path $Here 'Relay-Parts.ps1'
+    if ($isRelay -and (Test-Path -LiteralPath $partsScript) -and (Test-Path -LiteralPath (Join-Path $Here 'Relay-Common.ps1'))) {
+        # The helpers part (10 Dec 2026): Relay's block in CLAUDE.md and the agent and skill files Relay added, each
+        # only while it is still Relay's copy. The same code as the Relay window's Remove button.
+        Step 'Removing the helpers for Claude Code (Relay''s CLAUDE.md block, and the agents and skills Relay added)'
+        $partArgs = @{ Remove = 'extras'; Target = $Target; ProfileDir = $ProfileDir; StartupDir = $StartupDir; PythonExe = $py.Exe; NoSave = $true }
+        try {
+            & $partsScript @partArgs
+            if ($LASTEXITCODE -eq 0) { $script:Removed += 'the helpers for Claude Code (agents, skills, CLAUDE.md block)' }
+            $script:ExtrasDone = $true
+        } catch { Warn ('The helpers were not removed: ' + $_.Exception.Message) }
+    }
+    if (-not $script:ExtrasDone) {
+        Step 'Removing the Relay block from your CLAUDE.md'
+        $out = & $py.Exe -I $helper claude-md-remove --file (Join-Path $ClaudeDir 'CLAUDE.md')
+        foreach ($l in @($out)) { Say $l }
+    }
 }
 
 Step 'Your Anthropic API key'
@@ -237,13 +264,20 @@ if ($isRelay -and -not $settingsOk) {
 }
 
 Write-Host ''
+if ($script:Removed.Count) {
+    Write-Host 'Removed:' -ForegroundColor Cyan
+    foreach ($r in $script:Removed) { Say $r }
+    Write-Host ''
+}
 Write-Host 'Left in place on purpose (remove them yourself if you want):' -ForegroundColor Cyan
 Say ('autoCompactWindow in ' + (Join-Path $ClaudeDir 'settings.json') + ': delete that line.')
 Say ('CLAUDE_CODE_SUBAGENT_MODEL in the env block of the same file: delete that line to put helpers back on your main model.')
-Say ('Agents: Remove-Item "' + (Join-Path $ClaudeDir 'agents') + '\Explore.md", ...\quick-edit.md, ...\builder.md, ...\architect.md')
-Say ('Skills: Remove-Item -Recurse "' + (Join-Path $ClaudeDir 'skills\app-build-rules') + '", "' + (Join-Path $ClaudeDir 'skills\refresh-chats') + '"')
+if (-not $script:ExtrasDone) {
+    Say ('Agents: Remove-Item "' + (Join-Path $ClaudeDir 'agents') + '\Explore.md", ...\quick-edit.md, ...\builder.md, ...\architect.md')
+    Say ('Skills: Remove-Item -Recurse "' + (Join-Path $ClaudeDir 'skills\app-build-rules') + '", "' + (Join-Path $ClaudeDir 'skills\refresh-chats') + '"')
+}
 Say 'Plugins: claude plugin uninstall claude-mem@thedotmack   (and superpowers@claude-plugins-official, andrej-karpathy-skills@karpathy-skills)'
-Say 'The browser extension: brave://extensions, then Remove on the "Relay model picker" card.'
+Say 'The browser chip (extension): brave://extensions (or chrome://extensions), then Remove on the "Relay model picker" card.'
 Say 'The Chat tab text: delete the Relay paragraph in Claude, Settings, Profile.'
 Write-Host ''
 Write-Host 'Done.' -ForegroundColor Green

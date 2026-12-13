@@ -6,6 +6,7 @@ import {
 import { cacheEvent, cacheGate, hasNoPlan } from './cache'
 import type { CacheInfo } from './cache'
 import { COLD_INSTRUCTIONS, IDLE_MS, checkNote, coldMessage, fromApi, planCold } from './cold'
+import { freeOnStart, freeOnSubmit, registerFree } from './free'   // rule 237: the Code tab's Free answer band, /free and pane (off with the switch)
 
 // Trim-first compaction (spec section A, trim.ts has the rules and the numbers): between prompts, when the context
 // is big and old tool data (outputs, written file contents, screenshots) is a lot of it, the conversation is
@@ -289,7 +290,8 @@ async function coldRestart($: EngineInterface, c: Cold, pending: Map<string, Com
   }
 }
 
-export const register: Register = on => {
+export const register: Register = (on, options) => {
+  registerFree(on, options)
   const cold: Cold = { notes: new Map(), prompts: 0 }  // handover messages by sid, prompts seen, the break handled
   let lastMark = 0                                 // when this chat's last request was last noted
   const pending = new Map<string, CompactMode>()  // sid -> Relay is compacting between prompts, in this mode
@@ -301,12 +303,14 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const r = await next(e)
     $.clock.every(COLD_CHECK_MS, () => { void coldRestart($, cold, pending) })
+    void freeOnStart($)
     return r
   }).catch(($, e, next) => next(e))
 
   // Start of a prompt (the earliest point $.session.compact is accepted: no turn is running yet).
   on('prompt.submit', async ($, e, next) => {
     if (!e.command) cold.prompts++
+    freeOnSubmit($)
     if (e.turnId !== undefined || e.isMeta || e.command || await paused($)) return next(e)
     try {
       const sid = await sessionKey($)

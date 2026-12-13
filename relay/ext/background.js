@@ -19,14 +19,38 @@ const MEMORY_STATUS_LIMIT_MS = 6000;
 // The server answers /memory/* only for the extension's own origin or a caller that names itself in this header
 // (a website cannot send it without a preflight, which the server refuses).
 const MEMORY_HEADERS = { 'X-Relay-Client': 'extension' };
+// Free answer (rule 237): the free models may take a while; the server gives up on its own before this.
+const FREE_LIMIT_MS = 90000;
+const FREE_TEXT_MAX = 20000;
+// The free brain (rule 237 addition, 13 Dec 2026): whether free models can take this message. It may read it with a
+// model, so it gets more time than /route; the content script shows the old offer meanwhile.
+const BRAIN_LIMIT_MS = 8000;
+const TURNS_MAX = 6;
+const TURN_CHARS = 2000;
+const FILES_MAX = 10;
 
-async function postJson(path, body, limitMs) {
+// The chat's last visible turns, as the content script read them: role and text only, cut.
+function cleanTurns(list) {
+  if (!Array.isArray(list)) return [];
+  return list.filter(t => t && (t.role === 'user' || t.role === 'assistant') && typeof t.text === 'string' && t.text)
+    .slice(-TURNS_MAX).map(t => ({ role: t.role, text: t.text.slice(0, TURN_CHARS) }));
+}
+
+// File names, kinds and sizes only (never their contents: the page does not give them).
+function cleanFiles(list) {
+  if (!Array.isArray(list)) return [];
+  return list.filter(f => f && typeof f.name === 'string').slice(0, FILES_MAX).map(f => ({
+    name: f.name.slice(0, 200), kind: typeof f.kind === 'string' ? f.kind.slice(0, 20) : '',
+    bytes: Number.isInteger(f.bytes) ? f.bytes : 0 }));
+}
+
+async function postJson(path, body, limitMs, extraHeaders) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), limitMs);
   try {
     const r = await fetch(SERVER + path, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: Object.assign({ 'Content-Type': 'application/json' }, extraHeaders || {}),
       body: JSON.stringify(body),
       signal: ctl.signal,
       cache: 'no-store'
@@ -100,6 +124,36 @@ async function handle(msg) {
     const n = msg.body && Number.isInteger(msg.body.limit) ? Math.max(1, Math.min(20, msg.body.limit)) : 8;
     return getJson('/memory/search?q=' + encodeURIComponent(q) + '&limit=' + n, MEMORY_LIMIT_MS, MEMORY_HEADERS);
   }
+  if (msg.type === 'free_answer') {
+    // Rule 237: the draft goes only to the local Relay server, which runs the privacy gate and asks a free model.
+    // Nothing goes to Claude from here, and nothing is typed or sent on the page.
+    const b = msg.body || {};
+    if (b.op === 'verdict') {
+      if (!Number.isInteger(b.id) || ['copied', 'not_good'].indexOf(b.verdict) < 0) return { ok: false, error: 'verdict' };
+      return postJson('/free_answer', { op: 'verdict', id: b.id, verdict: b.verdict }, EVENT_LIMIT_MS * 2, MEMORY_HEADERS);
+    }
+    if (b.op !== 'answer' || typeof b.text !== 'string') return { ok: false, error: 'answer' };
+    const out = {
+      op: 'answer', text: b.text.slice(0, FREE_TEXT_MAX),
+      pasted: typeof b.pasted === 'string' ? b.pasted.slice(0, FREE_TEXT_MAX) : '',
+      first: b.first === true, surface: 'extension',
+      chat_tokens: Number.isInteger(b.chat_tokens) ? b.chat_tokens : 0,
+      attachments: Number.isInteger(b.attachments) ? b.attachments : 0
+    };
+    const turns = cleanTurns(b.prior_turns);
+    if (turns.length) out.prior_turns = turns;    // only when the brain said the chat so far is needed
+    return postJson('/free_answer', out, FREE_LIMIT_MS, MEMORY_HEADERS);
+  }
+  if (msg.type === 'free_brain') {
+    // The message, file names and the last visible turns go only to the local Relay server, which decides.
+    const b = msg.body || {};
+    if (typeof b.text !== 'string') return { ok: false, error: 'text' };
+    return postJson('/free_brain', {
+      text: b.text.slice(0, FREE_TEXT_MAX),
+      pasted: typeof b.pasted === 'string' ? b.pasted.slice(0, FREE_TEXT_MAX) : '',
+      surface: 'chat', files: cleanFiles(b.files), prior_turns: cleanTurns(b.prior_turns)
+    }, BRAIN_LIMIT_MS, MEMORY_HEADERS);
+  }
   if (msg.type === 'picker') {
     // Only one of the three picker names goes out, nothing else from the page.
     const p = msg.body && msg.body.picker;
@@ -158,12 +212,80 @@ async function diskVersion() {
   }
 }
 
+// 13 Dec 2026: the owner's own copy is updated by git pull, and its manifest carries the release label by hand, so an
+// update that changes the icons or the chip but not the label never reloaded the extension (the old logo stayed). So the
+// worker also fingerprints its own files. The first look after the browser or the extension (re)loaded is what the browser
+// runs: chrome.storage.session is empty then, and is cleared by every reload. A later look that finds other files on
+// disk, the same twice 10 s apart, reloads like a new version does. No session storage (an old browser): this part is off.
+const PRINT_FILES = ['manifest.json', 'background.js', 'engine.js', 'logic.js', 'content.js', 'chip.css',
+                     'icon16.png', 'icon32.png', 'icon48.png', 'icon128.png'];
+
+async function diskPrint() {
+  try {
+    const parts = [];
+    for (const f of PRINT_FILES) {
+      const r = await fetch(chrome.runtime.getURL(f), { cache: 'no-store' });
+      if (!r.ok) return '';                  // mid-copy or missing: try again later
+      const h = new Uint8Array(await crypto.subtle.digest('SHA-256', await r.arrayBuffer()));
+      parts.push(f + ':' + Array.from(h.slice(0, 8), (b) => b.toString(16).padStart(2, '0')).join(''));
+    }
+    return parts.join('|');
+  } catch (e) {
+    return '';
+  }
+}
+
+// '' when the files are those the browser loaded (or cannot be compared), else a name for the new set of files.
+async function changedFiles() {
+  const area = chrome.storage.session || null;
+  if (!area) return '';
+  const print = await diskPrint();
+  if (!print) return '';
+  const loaded = (await area.get('loadedPrint')).loadedPrint;
+  if (!loaded) { await area.set({ loadedPrint: print }); return ''; }
+  return loaded === print ? '' : 'files:' + print;
+}
+
+// 13 Dec 2026: several browsers, and several profiles of one browser, can each run this extension. The worker cannot
+// read its profile's name (and never asks for the identity permission or an e-mail address), so each install makes a
+// random id once and keeps it in chrome.storage.local (it goes with the extension when it is removed). With the
+// browser's brand names it goes in the hello; the server keeps one row per install and names it only from the
+// profile Relay's own "Add" button just opened. Nothing else about the browser or the person is sent.
+async function installId() {
+  try {
+    const area = chrome.storage.local;
+    const have = (await area.get('relayInstallId')).relayInstallId;
+    if (typeof have === 'string' && /^[0-9a-f]{16}$/.test(have)) return have;
+    const raw = crypto.getRandomValues(new Uint8Array(8));
+    const id = Array.from(raw, (b) => b.toString(16).padStart(2, '0')).join('');
+    await area.set({ relayInstallId: id });
+    return id;
+  } catch (e) {
+    return '';           // no storage: the hello still carries the version, and the server shows "browser not known"
+  }
+}
+
+async function browserFacts() {
+  const out = { brands: [], brave: false };
+  try {
+    const uad = navigator.userAgentData;
+    if (uad && Array.isArray(uad.brands)) out.brands = uad.brands.slice(0, 8).map((b) => String(b && b.brand || '').slice(0, 40));
+  } catch (e) { /* no brand list */ }
+  try {
+    // Brave answers as Chrome in the brand list; only navigator.brave says what it is.
+    if (navigator.brave && typeof navigator.brave.isBrave === 'function') out.brave = (await navigator.brave.isBrave()) === true;
+  } catch (e) { /* not Brave */ }
+  return out;
+}
+
 async function sayHello(version) {
   // Once per browser session and version; retried by the next check while the server is off.
   const area = chrome.storage.session || null;
   try {
     if (area && (await area.get('helloSent')).helloSent === version) return;
-    const r = await postJson('/ext_hello', { version: version }, EVENT_LIMIT_MS);
+    const facts = await browserFacts();
+    const r = await postJson('/ext_hello', { version: version, id: await installId(), brands: facts.brands, brave: facts.brave },
+                             EVENT_LIMIT_MS);
     if (r.ok && area) await area.set({ helloSent: version });
   } catch (e) { /* the next check tries again */ }
 }
@@ -173,7 +295,8 @@ async function checkUpdate(force) {
   if (!force && now - lastCheck < CHECK_GAP_MS) return;
   lastCheck = now;
   const running = chrome.runtime.getManifest().version;
-  const disk = await diskVersion();
+  let disk = await diskVersion();
+  if (disk === running) disk = await changedFiles();      // the same label, other files
   if (disk && disk !== running) {
     if (seen && seen.version === disk && now - seen.at >= SETTLE_MS) {
       chrome.runtime.reload();

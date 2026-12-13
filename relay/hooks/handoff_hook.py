@@ -5,6 +5,8 @@ adds a short note: once the rest is decided, hand it to one `builder` helper and
 Claude decides (rule 121). On specified code Sonnet matched Opus at about half the cost; on open work it did not, so
 open work (level 3) is never suggested and gets the BAR note instead (config `helpers.bar`). Skips messages that name a model
 or ask for no helpers, short replies and slash commands. Logs counts only, no text. Config `helpers.handoff` (default true). Fails open: any error prints nothing.
+Also (13 Dec 2026) the HABITS note, any model, once per chat and again after each compaction: write what is known into
+helper briefs, combine checks, do not reopen files (config `helpers.habits`, default true).
 """
 from __future__ import annotations
 
@@ -49,6 +51,71 @@ BAR = (
     "[Relay level] Level 3 of 3: how good it looks or reads is what decides here. Before finishing, look at your result as "
     "the person asking would, name its two weakest points to yourself and fix them. Do not mention this note."
 )
+
+
+# 13 Dec 2026 (owner: "the orchestrator gives a little more information, and the helper agent just does the job
+# without much reading"): once per chat, and again after each compaction, any model. Config helpers.habits (default true).
+HABITS = (
+    "[Relay helpers] When you start a helper, put what you already know into its brief: the goal, the exact files "
+    "and lines, what is decided and how to check it, so it reads little and does not search again. Combine independent "
+    "checks into one step or one helper, and do not open again a file you already read in this chat. Do not mention "
+    "this note."
+)
+HABITS_DIR = "helper_habits"
+COMPACT_MARK = b'"isCompactSummary":true'
+STATE_DAYS = 30
+
+
+def _data_dir() -> Path:
+    return Path(os.environ.get("RELAY_DATA_DIR") or (ROOT / "data"))
+
+
+def habits_note(event: dict, config: dict, now: float | None = None) -> str | None:
+    """HABITS on the first typed message of a chat and on the first one after each compaction, else None. Keeps
+    one small file per chat (data/helper_habits/<session>.json: how far the transcript was read, no text) and reads
+    only the transcript bytes added since. Never raises."""
+    try:
+        if ((config or {}).get("helpers") or {}).get("habits") is False:
+            return None
+        text = typed_text(event.get("prompt"))
+        if not text or text.startswith(("/", "<")):
+            return None
+        sid = re.sub(r"[^\w.-]", "_", str(event.get("session_id") or ""))[:80]
+        if not sid:
+            return None
+        folder = _data_dir() / HABITS_DIR
+        state = folder / (sid + ".json")
+        path = Path(str(event.get("transcript_path") or ""))
+        size = path.stat().st_size if path.is_file() else 0
+        try:
+            seen = int(json.loads(state.read_text(encoding="utf-8")).get("offset", 0))
+        except (OSError, ValueError, AttributeError):
+            seen = None
+        due = seen is None
+        if not due and size > seen:
+            with path.open("rb") as f:
+                f.seek(max(0, seen - len(COMPACT_MARK)))
+                due = COMPACT_MARK in f.read().replace(b'": ', b'":')
+        if seen is not None and size < seen:
+            due = True                               # a new transcript under the same id: treat as a new chat
+        folder.mkdir(parents=True, exist_ok=True)
+        tmp = state.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"offset": size}), encoding="utf-8")
+        os.replace(tmp, state)
+        if due:
+            _prune(folder, time.time() if now is None else now)
+        return HABITS if due else None
+    except Exception:
+        return None
+
+
+def _prune(folder: Path, now: float) -> None:
+    for f in folder.glob("*.json"):
+        try:
+            if now - f.stat().st_mtime > STATE_DAYS * 86400:
+                f.unlink()
+        except OSError:
+            pass
 
 
 def typed_text(prompt: str) -> str:
@@ -127,7 +194,30 @@ def offload_note(event: dict, config: dict | None = None, reading: dict | None =
         if config is not None and not _offload_may_be_on(config):
             return None
         import offload
-        return offload.hint(text, cfg=config, reading=full_reading(reading))
+        brain = free_brain_note(text, config, offload)
+        if brain:                                 # rule 238: the named pieces of THIS message, not the general list
+            return brain
+        note = offload.hint(text, cfg=config, reading=full_reading(reading))
+        if note:                                  # the visible log (13 Dec 2026): which note, never the message
+            offload.log_event("note", note=offload.note_kind(config))
+        return note
+    except Exception:
+        return None
+
+
+def free_brain_note(text: str, config: dict | None, offload_mod) -> str | None:
+    """The free brain's directive note for this Code tab message (rule 238), or None: switched on, offload active
+    and the message has a self-contained piece ("part") or is a whole standalone question ("free"). Pure CPU, no
+    network; never raises. The generic offload note stays the fallback for every other message."""
+    try:
+        if not ((config or {}).get("free_brain") or {}).get("enabled") is True:
+            return None
+        import free_brain
+        d = free_brain.decide(text, "code", cfg=config)
+        note = free_brain.hook_note(d, config, offload_mod.active(config))
+        if note:
+            offload_mod.log_event("note", note="brain_" + d.get("verdict", ""))
+        return note
     except Exception:
         return None
 
@@ -148,6 +238,9 @@ def main() -> int:
         extra = offload_note(event, config, got)  # free offload (2 Dec 2026): None unless switched on with a key
         if extra:
             note = (note + "\n\n" + extra) if note else extra
+        habits = habits_note(event, config)
+        if habits:
+            note = (habits + "\n\n" + note) if note else habits
         if note:
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": note}}))
     except Exception:

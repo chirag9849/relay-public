@@ -244,5 +244,79 @@ class MainTests(unittest.TestCase):
         self.assertEqual(row["labels_sig"], N.labels_sig(N.read_labels(self.data / "learning.db")))
 
 
+@unittest.skipIf(N is None, "needs numpy, like the trainer")
+class FinalRetrainTests(unittest.TestCase):
+    """--final (13 Dec 2026, rule 236): the last retrain. Every label, and adopted only if better on unseen messages."""
+    setUpClass = classmethod(NightlyImproveTests.setUpClass.__func__)
+    setUp = NightlyImproveTests.setUp
+    judged = NightlyImproveTests.judged
+    run_once = NightlyImproveTests.run_once
+
+    def test_the_final_picker_labels_join_after_judged_ones_and_before_the_text_round(self):
+        a = self.judged("sonnet", "user", "declined", "first made-up message the final test judged", session="f1")
+        b = self.judged("sonnet", "user", "declined", "second made-up message both rounds labelled", session="f2")
+        (self.data / N.FINAL_LABELS_NAME).write_text(
+            "".join(json.dumps(x) + "\n" for x in [{"task": a, "ideal": "haiku"}, {"task": b, "ideal": "opus"},
+                                                    {"task": self.good, "ideal": "haiku"}, {"task": 99999, "ideal": "opus"}]),
+            encoding="utf-8")
+        (self.data / N.TEXT_LABELS_NAME).write_text(json.dumps({"task": b, "ideal": "haiku"}) + "\n", encoding="utf-8")
+        rows = {r["id"]: (r["ideal"], r["set"]) for r in N.read_labels(self.db, with_text=True)}
+        self.assertEqual(rows[self.good], ("sonnet", "judge"))     # a judged label wins
+        self.assertEqual(rows[a], ("haiku", "final"))
+        self.assertEqual(rows[b], ("opus", "final"))                # the final test's label wins over the text round's
+        self.assertNotIn(99999, rows)
+        self.assertEqual({r["id"] for r in N.read_labels(self.db)}, {self.good, self.bad})
+
+    def test_final_needs_better_on_the_held_out_third_when_nothing_is_sealed(self):
+        old = self.weights.read_bytes()
+        with mock.patch.object(N, "score", return_value=counts(8, 1)):      # a tie: the nightly would adopt
+            row = self.run_once(final=True)
+        self.assertEqual(row["result"], "kept")
+        self.assertEqual(row["gates"], {"held_out": True, "all_rows": True, "held_out_better": False})
+        self.assertTrue(row["final"])
+        self.assertEqual(self.weights.read_bytes(), old)
+        with mock.patch.object(N, "score", side_effect=[counts(8, 1), counts(9, 1), counts(8, 1), counts(8, 1)]):
+            row = self.run_once(final=True)
+        self.assertEqual(row["result"], "adopted")
+        self.assertEqual(len(list(self.dir.glob("weights.json.bak-*"))), 1)
+
+    def test_final_uses_the_sealed_messages_when_there_are_any(self):
+        isolate(self, self.data, proof_on=True)
+        (self.data / "proof_salt.txt").write_text("fixed", encoding="utf-8")
+        for i in range(40):
+            self.judged("haiku", "user", "good", f"rated message {i}", session=f"r{i}", note="")
+        sealed = [r for r in N.read_labels(self.db, keep_sealed=True) if proof.is_sealed(r["id"], "fixed")]
+        self.assertTrue(sealed)
+        # the retrained model (it carries the new labels) gets every sealed message right, the live one none
+        with mock.patch.object(N, "score", return_value=counts(8, 1)), \
+                mock.patch.object(N, "picks_right", side_effect=lambda w, rows: [bool(w.get("extra_labels"))] * len(rows)):
+            row = self.run_once(final=True)
+        self.assertNotIn("held_out_better", row["gates"])
+        self.assertEqual(row["sealed"], {"n": len(sealed), "current": 0, "retrained": len(sealed)})
+        self.assertFalse({r["id"] for r in sealed} & {t for t, _m in json.loads(self.weights.read_text())["extra_labels"]})
+        self.assertEqual(row["gates"]["sealed_better"], len(sealed) >= 2)      # two wins, no loss: 1 in 4 by luck
+        self.assertEqual(row["result"], "adopted" if len(sealed) >= 2 else "kept")
+
+    def test_main_final_runs_although_learning_is_closed_or_switched_off(self):
+        (self.data / "learning_switch.json").write_text(json.dumps({"state": "off"}), encoding="utf-8")
+        seen = []
+
+        def fake_run(weights, db, data_dir, dry_run=False, final=False, **kw):
+            seen.append(final)
+            return {"result": "kept", "final": final}
+        with mock.patch.object(N, "run", side_effect=fake_run), mock.patch.object(N, "closed", return_value=True), \
+                mock.patch("builtins.print") as out:
+            self.assertEqual(N.main([]), 0)
+            self.assertEqual(json.loads(out.call_args[0][0])["result"], "learning_off")
+            self.assertEqual(N.main(["--final"]), 0)
+        self.assertEqual(seen, [True])
+        (self.data / "learning_switch.json").unlink()
+        with mock.patch.object(N, "run", side_effect=fake_run), mock.patch.object(N, "closed", return_value=True), \
+                mock.patch("builtins.print") as out:
+            N.main([])
+            self.assertEqual(json.loads(out.call_args[0][0])["result"], "learning_closed")
+        self.assertEqual(seen, [True])
+
+
 if __name__ == "__main__":
     unittest.main()

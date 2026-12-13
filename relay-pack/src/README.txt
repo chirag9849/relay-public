@@ -128,36 +128,25 @@ How to install
 
 What it costs
 -------------
-Relay itself is free. With a key, two things use it, and Anthropic bills you for them in US dollars.
-In short: checks of replies run for two weeks only, at most 400 rupees in the first week and 250 rupees in the
-second, then none; picking models, up to 300 rupees a month.
+Relay itself is free. With a key, only picking models uses it, and Anthropic bills you for it in US dollars.
+In short: picking models, up to 300 rupees a month. Learning is over: from Relay 5.3 no reply is checked and
+nothing is paid for learning.
 - Picking models, up to 300 rupees a month: a short question to Haiku for the first message of a chat, or when the
   built-in rules are unsure. For a later message in the Code tab, Haiku reads the chat first: one question, and a
   second when the first says Sonnet, about 4 paise a message in our test. The handover button in the browser also uses
   Haiku and counts here. A routing question costs a few paise.
-- The other pickers, for learning: after a first message, the two pickers you did not choose are asked too. After a
-  later message, Haiku and Opus read the end of that chat and rate which model the message needed, and Relay notes how
-  the turn went (model, tokens, tools, time, cost). This finds which picks save most. You wait for nothing, and it never
-  happens for a private message or chat, or with Relay's learning off. It is paid from the two weeks of checks above, not
-  from picking, and stops with them: about 1 rupee a message. The text goes to Anthropic with your own key, as for a
-  normal pick. On this PC only numbers are kept from it, never the text.
 - Helper hand-off: on an Opus chat, one question to Haiku about what kind of work your message is. Long work that can
   be checked gets a note suggesting a cheaper helper; work judged on how good it looks or reads gets a note to check
   its quality. It sends your message and the last turns of the chat (never when the message or chat is private).
 - Helper models: when Claude asks for an Opus helper, Haiku may read that helper's brief to see if Sonnet is enough
   (never a private brief).
   Each question costs about 0.02 rupees, counts toward the same cap and can add one to three seconds.
-- Checking replies: Sonnet decides whether a reply was good enough, never Haiku. For some replies a second model
-  first writes its own answer to compare, which can be Opus. A check usually costs about 1 rupee, some cost more.
-  The first week's checks and learning together cost at most 400 rupees, the second week's at most 250. There is no
-  daily limit. Money not used does not carry over.
-  From day 15 no reply is checked and checks cost nothing. Free learning from your ratings goes on.
-Removing and reinstalling Relay starts the two weeks again.
+- No learning costs: Relay no longer checks replies, asks other pickers or retrains, so none of that is paid
+  ("learning": {"closed": true} in config.json; an update closes it in an older copy too). Before 5.3, checks of
+  replies ran for two weeks only, then none. Free learning from your own ratings goes on.
 Relay counts at 88 rupees to the US dollar, with days and months in Indian time. Before each call it works out the
-most that call could cost, and does not make it if that could pass the cap. At the routing cap, Relay carries on with
-its built-in rules. At a checks cap, no more replies are checked until the next week, and after day 14 never.
-Change the caps in %LOCALAPPDATA%\Relay\config.json: "api_budget" (monthly_inr) for picking and "judge"
-(week_total_inr, written as [week 1, week 2]) for checks.
+most that call could cost, and does not make it if that could pass the cap.
+Change the cap in %LOCALAPPDATA%\Relay\config.json: "api_budget" (monthly_inr).
 At the routing cap, and when the key cannot be used, Relay carries on with its built-in rules.
 Free model offload is off. It sends nothing and costs nothing unless you add a key for Groq, Cloudflare, Google
 (Gemini) or OpenRouter and run "relay offload on". Use free-tier keys only: Relay calls only free models, but a key
@@ -219,10 +208,9 @@ What is pooled with other Relay users, as numbers only (counts and daily totals)
   (one-way hash) ID of this PC. Never your PIN. The service checks the signature and that your invite still stands
   (so when the invite is cancelled, sharing stops too). It then ignores the random number above and files your
   counts under a one-way hash of your invite id, so one invite counts as one install.
-- How each picker (7p, 10p, 17p) did on your first messages: how many, which models it picked, how many used
-  another model, were disliked or checked, and what its calls cost. Also how often each of the other two pickers
-  would have picked a weaker, the same or a stronger model, on first and on later messages. Numbers only, with the
-  round above.
+- How the picker did on your first messages: how many, which models it picked, how many used another model or were
+  disliked, and what its calls cost. Numbers only, with the round above. This pooling stops when the person who gave
+  you Relay switches learning off; the two lists below do not.
   Plainly: the invite id is in what is sent, so the owner, who knows which invite is whose, could match your counts
   to your invite. The counts stay anonymous to other users, and still contain no messages. Switch sharing off (see
   below) if you do not want that.
@@ -243,6 +231,8 @@ What is pooled with other Relay users, as numbers only (counts and daily totals)
 
 Sharing your messages (the person who gave you Relay decides, you can stop)
 -----------------------------------------------------------------------------
+- From Relay 5.3, with learning closed, no message is ever shared, whatever the switch says. What follows is how it
+  worked in older copies.
 - What: the person who gave you Relay may read the messages you send to Claude, to make Relay's picks better. This is
   separate from the counts above. It is off until that person switches it on.
 - When: only while that person has it switched on. Relay then shows one information window with only an OK button
@@ -278,7 +268,7 @@ Free AI models for side work (your choice, asked once at install)
 Switching things off
 --------------------
 Open %LOCALAPPDATA%\Relay\config.json in Notepad. Inside the section named below, change "enabled": true to false.
-- Reply checks off: "judge": {"enabled": false}. No more replies are sent to be checked.
+- Reply checks off: "judge": {"enabled": false}. No more replies are sent to be checked. (Already off from 5.3.)
 - Reading replies in the desktop app's Chat tab off: put "capture_chat": false in deskhelper\config.json, then sign out
   of Windows and in again.
 - Sharing off: "shared": {"enabled": false}. Nothing more is pooled, and at its next round Relay removes the combined
@@ -375,7 +365,7 @@ Cloud chats
 If something does not work
 --------------------------
 - The chip does not show: check that the server answers: open http://127.0.0.1:8765/api/pause in a browser.
-  If it does not, double-click Start-RelayServer.vbs in the Relay folder.
+  If it does not, open "Check Relay" in the Start menu and say Y to start it.
 - A hook error in Claude Code: Relay's hooks never block a message; if one fails, your message goes through
   unchanged. Uninstall and reinstall to refresh them.
 - On the Chat tab, the chip needs the Claude desktop app in front and its window not minimised.

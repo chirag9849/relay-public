@@ -69,6 +69,10 @@ SCENARIOS = {
     "follow_up_quiet_local": "",
     "server_hang_local": "",
     "long_chat_server": "",
+    "long_chat_quiet": "",
+    "long_chat_quiet_remembered": "",
+    "long_chat_other_still_shows": "",
+    "should_switch_quiet": "",
     "pending_applied": "",
     "long_chat_fallback": "",
     "long_chat_fallback_unreachable": "",
@@ -89,6 +93,10 @@ SCENARIOS = {
     "settle_from_storage": "",
     "settle_default_2000": "",
     "grid_and_greyed": "",
+    "free_answer": "",   # rule 237
+    "free_answer_refused": "",
+    "free_brain": "",        # rule 237 addition: the free brain's word
+    "free_brain_absent": "",
     "grid_effort_only_change": "&model=Sonnet&effort=Medium",
     "grid_after_auto_switch": "",
     "grid_when_already_on_rec": "",
@@ -157,6 +165,12 @@ SCENARIOS = {
     "mem_hidden_when_not_installed": "",
     "mem_fits 390": "&w=390&h=800",
     "mem_fits 1920": "&w=1920&h=1000",
+    "dock_default_place 1920": "&w=1920&h=1000",
+    "dock_default_place 390": "&w=390&h=800",
+    "dock_drag_and_reset": "",
+    "dock_saved_place": "",
+    "dock_panel_anchored 1920": "&w=1920&h=1000",
+    "dock_panel_anchored 390": "&w=390&h=800",
 }
 # Nothing outside its box (28 Nov 2026): every chip state at these window widths and text scales. w and h set the
 # headless window; font scales every font in the chip.

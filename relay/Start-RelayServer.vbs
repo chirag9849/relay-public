@@ -1,3 +1,4 @@
+' Kept for old callers only. Nothing in Relay starts through this file any more (10 Dec 2026): a Windows without VBScript cannot run it. See Get-RelayLaunch in relay-pack/src/Relay-Common.ps1.
 ' Start the Relay web server (and the OpenAI-compatible endpoint Open WebUI uses) hidden.
 ' No terminal window and no browser. The server uses no graphics card; it starts the local AI
 ' only when a question needs it. A second copy refuses to start if port 8765 is taken.

@@ -1,5 +1,5 @@
 """Game watcher: stops the local AI (Ollama) as soon as a game starts and keeps it off until the
-game closes. Started hidden at Windows sign-in (Start-GameWatch.vbs). Standard library only.
+game closes. Started hidden at Windows sign-in (a sign-in task or Startup shortcut runs pythonw.exe on it). Standard library only.
 
 Process names and pids come from a ToolHelp snapshot (works for anti-cheat protected games such
 as VALORANT where OpenProcess fails); full paths from QueryFullProcessImageNameW when allowed.
