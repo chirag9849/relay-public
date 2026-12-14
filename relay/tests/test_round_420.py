@@ -46,8 +46,8 @@ class Readers(test_picker.Base):
         return self.post(o, key, body, timeout, opener)
 
     def test_a_late_opus_answer_is_kept_for_the_next_ask_and_paid_once(self):
-        self.wait = 2.2
-        with mock.patch.object(picker, "TOTAL_S", 1.4), mock.patch.object(picker, "LATE_S", 8.0):
+        self.wait = 3.6       # past TOTAL_S, so Opus is late; TOTAL_S leaves 1.4 s over LEAST_S for a slow machine's Haiku step
+        with mock.patch.object(picker, "TOTAL_S", 2.6), mock.patch.object(picker, "LATE_S", 8.0):
             a = self.ask()
             self.assertEqual((a["opus"], a["model"]), ("late", picker.cheapest(a["haiku_chances"], "17p")))
             b = self.ask()                                   # still reading: waits for it

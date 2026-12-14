@@ -307,8 +307,11 @@ class Fixes(Base):
                 self.assertEqual(sr.LAST["reason"], "private")
         picker.choose("7p")
         started = time.monotonic()
+        sr._sensitive(long.strip())                                         # what a scan of all 300 KB costs on this machine
+        whole = time.monotonic() - started
+        started = time.monotonic()
         sr.classify(long, {"first": True}, FRIEND)
-        self.assertLess(time.monotonic() - started, 0.15)                  # a scan of both ends, not of 300 KB
+        self.assertLess(time.monotonic() - started, whole / 3)              # a scan of both ends, not of 300 KB (about 1/8 here)
         self.haiku = '{"model":"sonnet","effort":"medium","confidence":0.9}'
         with mock.patch.object(sr, "_post", side_effect=self.post):         # his own copy still sends it (rule 89)
             self.assertEqual(sr.classify(RAW, {"first": True}, CFG)["model"], "sonnet")

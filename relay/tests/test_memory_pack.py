@@ -15,6 +15,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tests import CI_SLOW
+
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -284,7 +286,7 @@ class Caching(Base):
         for _ in range(5):
             p.build("internship topic7 notes")
         per = (time.perf_counter() - t) / 5
-        self.assertLess(per, 0.05, f"{per * 1000:.1f} ms")
+        self.assertLess(per, 0.05 * CI_SLOW, f"{per * 1000:.1f} ms")
 
     def test_sources_parsed_once_until_files_change(self):
         self._big(50)

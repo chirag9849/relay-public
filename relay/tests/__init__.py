@@ -22,6 +22,9 @@ os.environ.setdefault("RELAY_NO_SAVINGS_RUN", "1")   # sync_savings never replay
 os.environ["RELAY_PICKER_CONFIG"] = "off"      # picker.setting(): the owner's config.json never fixes a picker in a test
 atexit.register(shutil.rmtree, _DATA, True)
 
+# GitHub's shared machines (CI set) are slower and noisier than a PC: a speed limit is widened there, never dropped
+CI_SLOW = 3.0 if os.environ.get("CI") else 1.0
+
 
 # ---- tests that need the owner's git-ignored relay/eval folder (his weights and real-prompt shots): they skip, never error
 import unittest as _unittest

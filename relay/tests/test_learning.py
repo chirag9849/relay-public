@@ -23,10 +23,11 @@ sys.path.insert(0, str(HERE.parent))
 
 import learning  # noqa: E402
 from learning import CATEGORIES, Learning, categorize  # noqa: E402
+from tests import CI_SLOW  # noqa: E402
 
 # Seconds per call the two test_fast checks allow. His Windows PC keeps the tight limit; a shared build
 # machine (GitHub sets CI=true) and slower macOS / Linux boxes get headroom, since their clock speed varies.
-FAST_LIMIT_S = 0.002 if sys.platform == "win32" and not os.environ.get("CI") else 0.01
+FAST_LIMIT_S = 0.002 if sys.platform == "win32" and not os.environ.get("CI") else 0.01 * CI_SLOW
 
 NOON = _dt.datetime(2026, 11, 27, 12, 0, 0).timestamp()     # local noon, so the date is unambiguous
 
@@ -212,7 +213,7 @@ class CategorizeTests(unittest.TestCase):
         text = ("please summarise this " + "lorem ipsum dolor sit amet " * 400)
         t0 = time.perf_counter()
         categorize(text)
-        self.assertLess((time.perf_counter() - t0) * 1000, 25.0)
+        self.assertLess((time.perf_counter() - t0) * 1000, 25.0 * CI_SLOW)
 
 
 def make(tmp, config=None, clock=None):

@@ -635,12 +635,15 @@ class TestSent(V3Case):
 
     def test_it_waits_for_a_message_logged_a_moment_later(self):
         self.httpd.sent_inline = False
+        before = set(threading.enumerate())
         self.assertEqual(self.send()[0], 200)
         time.sleep(0.2)
         tid = self.task()
         end = time.time() + 5
         while time.time() < end and not self.rows():
             time.sleep(0.02)
+        for t in set(threading.enumerate()) - before:    # the linking thread still holds learning.db; Windows cannot delete an open file
+            t.join(5)
         self.assertEqual((self.routed(tid), len(self.rows())), ("haiku", 1))
 
     def test_a_late_route_answer_for_that_draft_does_not_replace_it(self):
