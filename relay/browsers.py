@@ -24,7 +24,7 @@ import os
 import re
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 PLATFORM = "mac" if sys.platform == "darwin" else "windows" if os.name == "nt" else "other"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -117,17 +117,18 @@ def find_browsers(platform: str = PLATFORM, env=None, exists=os.path.exists, reg
                         "data": str(_join(base, rel)) if base else ""})
     elif platform == "mac":
         home = home or str(Path.home())
+        mac = PurePosixPath   # Mac paths are built the Mac way wherever this runs (the tests also run on Windows)
         for b in BROWSERS:
             app = ""
-            for base in ("/Applications", str(Path(home) / "Applications")):
-                cand = os.path.join(base, b["mac_app"] + ".app")
+            for base in ("/Applications", str(mac(home) / "Applications")):
+                cand = str(mac(base) / (b["mac_app"] + ".app"))
                 if exists(cand):
                     app = cand
                     break
             if not app:
                 continue
             out.append({"id": b["id"], "name": b["name"], "page": b["page"], "app": app, "app_name": b["mac_app"],
-                        "data": str(Path(home) / "Library" / "Application Support" / b["mac_data"])})
+                        "data": str(mac(home) / "Library" / "Application Support" / b["mac_data"])})
     return out
 
 

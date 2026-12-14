@@ -306,7 +306,8 @@ class Scripts(unittest.TestCase):
 
     def test_install_sh_parses_and_has_the_step_after_the_key(self):
         text = (self.MAC / "install.sh").read_text(encoding="utf-8")
-        self.assertEqual(subprocess.run(["bash", "-n", str(self.MAC / "install.sh")]).returncode, 0)
+        if os.name != "nt":   # Windows runs the WSL bash from System32 here, not Git's; the Linux and Mac runs check the scripts
+            self.assertEqual(subprocess.run(["bash", "-n", str(self.MAC / "install.sh")]).returncode, 0)
         self.assertIn("--free", text)
         self.assertLess(text.index("# ---- 5. Key"), text.index("# ---- 5b. Free AI models"))
         self.assertLess(text.index("# ---- 5b. Free AI models"), text.index("# ---- 6. Claude Code settings"))

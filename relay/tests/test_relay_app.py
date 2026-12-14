@@ -14,6 +14,20 @@ CHECKS = [("python", "OK", "found"), ("key", "NOT TESTED", "saved"), ("server", 
           ("tools", "NOT YET", "missing: uv"), ("profile", "OK", "saved")]
 
 
+def _owner_build() -> bool:
+    """False in the public copy, where offload_plan.OWNER_BUILD is published off: no folder is the owner's copy there."""
+    if str(RELAY) not in sys.path:
+        sys.path.insert(0, str(RELAY))
+    try:
+        import offload_plan
+        return bool(offload_plan.OWNER_BUILD)
+    except Exception:
+        return False
+
+
+OWNER_ONLY = "the owner's copy only (the public copy has OWNER_BUILD off, so every copy reads as a friend copy)"
+
+
 @unittest.skipUnless(os.name == "nt", "Windows only")
 class RelayAppTests(unittest.TestCase):
     def setUp(self):
@@ -234,6 +248,7 @@ class RelayAppTests(unittest.TestCase):
         p = self.dir / "relay_calls.txt"
         return p.read_text().splitlines() if p.exists() else []
 
+    @unittest.skipUnless(_owner_build(), OWNER_ONLY)
     def test_the_free_models_card_shows_off_and_what_it_can_do(self):
         self.free()
         got = self.shot()["texts"]
@@ -242,6 +257,7 @@ class RelayAppTests(unittest.TestCase):
         self.assertNotIn("Free models: off (optional)", got)          # the check row is not repeated under the card
         self.assertEqual(self.relay_calls(), ["free status", "offload status"])   # the owner's copy keeps the offload switch
 
+    @unittest.skipUnless(_owner_build(), OWNER_ONLY)
     def test_the_free_models_button_switches_it_on_and_shows_today(self):
         self.free()
         got = self.shot("FreeToggle")["texts"]
@@ -249,6 +265,7 @@ class RelayAppTests(unittest.TestCase):
         for t in ("On", "[Switch off]", "Today: 3 tasks, 1,200 tokens kept off Claude"):
             self.assertIn(t, got)
 
+    @unittest.skipUnless(_owner_build(), OWNER_ONLY)
     def test_the_free_models_button_switches_it_off(self):
         self.free(on=True)
         got = self.shot("FreeToggle")["texts"]

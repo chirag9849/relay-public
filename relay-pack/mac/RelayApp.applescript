@@ -71,16 +71,16 @@ repeat
 		-- free models (13 Dec 2026): 'relay free status|on|off' (data/free_models.json, the copy's own choice; never shows a key)
 		set relayCmd to quoted form of (relayDir & "/bin/relay")
 		try
-			set st to do shell script relayCmd & " free status 2>&1 || true"
+			set st_ to do shell script relayCmd & " free status 2>&1 || true"
 		on error msg
-			set st to "Relay could not read the free models state (" & msg & ")."
+			set st_ to "Relay could not read the free models state (" & msg & ")."
 		end try
-		set answer_ to button returned of (display dialog st & return & return & "Simple messages and small side tasks can be answered free by Groq or Gemini. Private or sensitive text never leaves this computer. Google's free Gemini tier may use the text sent to it to improve its products; Groq does not train on it." with title "Free models" buttons {"Close", "Turn off", "Turn on"} default button "Close")
+		set answer_ to button returned of (display dialog st_ & return & return & "Simple messages and small side tasks can be answered free by Groq or Gemini. Private or sensitive text never leaves this computer. Google's free Gemini tier may use the text sent to it to improve its products; Groq does not train on it." with title "Free models" buttons {"Close", "Turn off", "Turn on"} default button "Close")
 		if answer_ is not "Close" then
-			set act to "on"
-			if answer_ is "Turn off" then set act to "off"
+			set act_ to "on"
+			if answer_ is "Turn off" then set act_ to "off"
 			try
-				set res to do shell script relayCmd & " free " & act & " 2>&1 || true"
+				set res to do shell script relayCmd & " free " & act_ & " 2>&1 || true"
 			on error msg
 				set res to "Relay could not change it (" & msg & ")."
 			end try
@@ -89,44 +89,44 @@ repeat
 	else if choice is "Free model key" then
 		-- free models (Groq, Gemini, OpenRouter): the key is typed in Terminal (bin/Free Key <name>.command
 		-- runs 'relay key --provider <name>'): tested with one tiny free call, saved in the Keychain, used at once
-		set provs to choose from list {"Groq (free, no card)", "Google Gemini (free tier; Google may use the text sent to it to improve its products)", "OpenRouter (free models only)"} with title "Free model key" with prompt "Which free AI model service is the key for? Simple messages and small side tasks can then be answered free. Switch it on after: Free models on/off." OK button name "Next" cancel button name "Cancel"
-		if provs is not false then
-			set pname to "groq"
-			if (item 1 of provs) starts with "Google" then set pname to "gemini"
-			if (item 1 of provs) starts with "OpenRouter" then set pname to "openrouter"
+		set provs_ to choose from list {"Groq (free, no card)", "Google Gemini (free tier; Google may use the text sent to it to improve its products)", "OpenRouter (free models only)"} with title "Free model key" with prompt "Which free AI model service is the key for? Simple messages and small side tasks can then be answered free. Switch it on after: Free models on/off." OK button name "Next" cancel button name "Cancel"
+		if provs_ is not false then
+			set pname_ to "groq"
+			if (item 1 of provs_) starts with "Google" then set pname_ to "gemini"
+			if (item 1 of provs_) starts with "OpenRouter" then set pname_ to "openrouter"
 			try
-				do shell script "/usr/bin/open -a Terminal " & quoted form of (relayDir & "/bin/Free Key " & pname & ".command")
+				do shell script "/usr/bin/open -a Terminal " & quoted form of (relayDir & "/bin/Free Key " & pname_ & ".command")
 			on error msg
-				display dialog "Relay could not open Terminal (" & msg & "). Open Terminal and type:" & return & return & (quoted form of (relayDir & "/bin/relay")) & " key --provider " & pname with title "Free model key" buttons {"OK"} default button "OK" with icon caution
+				display dialog "Relay could not open Terminal (" & msg & "). Open Terminal and type:" & return & return & (quoted form of (relayDir & "/bin/relay")) & " key --provider " & pname_ with title "Free model key" buttons {"OK"} default button "OK" with icon caution
 			end try
 		end if
 	else if choice is "Browsers" then
 		-- every Chromium browser and profile on this Mac (browsers.py): pick one, Relay copies the extension folder's path and
 		-- opens that browser's extensions page on that profile (a browser cannot take an unpacked extension silently)
 		try
-			set listing to do shell script (quoted form of (relayDir & "/bin/relay-python")) & " " & quoted form of (relayDir & "/browsers.py") & " list --menu --relay " & quoted form of relayDir
-			if listing is "" then
+			set listing_ to do shell script (quoted form of (relayDir & "/bin/relay-python")) & " " & quoted form of (relayDir & "/browsers.py") & " list --menu --relay " & quoted form of relayDir
+			if listing_ is "" then
 				display dialog "No Chromium browser (Brave, Chrome, Edge, Vivaldi, Opera, Arc) was found in Applications." buttons {"OK"} default button "OK" with title "Browsers"
 			else
-				set labels to {}
-				set ids to {}
+				set labels_ to {}
+				set ids_ to {}
 				set oldDelims to AppleScript's text item delimiters
-				repeat with ln in paragraphs of listing
+				repeat with ln_ in paragraphs of listing_
 					set AppleScript's text item delimiters to tab
-					set parts to text items of (contents of ln)
+					set parts_ to text items of (contents of ln_)
 					set AppleScript's text item delimiters to oldDelims
-					if (count of parts) is 4 then
-						set end of labels to (item 3 of parts) & "  (" & (item 4 of parts) & ")"
-						set end of ids to {item 1 of parts, item 2 of parts}
+					if (count of parts_) is 4 then
+						set end of labels_ to (item 3 of parts_) & "  (" & (item 4 of parts_) & ")"
+						set end of ids_ to {item 1 of parts_, item 2 of parts_}
 					end if
 				end repeat
-				set picked_ to choose from list labels with title "Browsers" with prompt "Add Relay's chip to which browser profile? Seen means Relay already heard from it. Profile names stay on this Mac." OK button name "Add" cancel button name "Cancel"
+				set picked_ to choose from list labels_ with title "Browsers" with prompt "Add Relay's chip to which browser profile? Seen means Relay already heard from it. Profile names stay on this Mac." OK button name "Add" cancel button name "Cancel"
 				if picked_ is not false then
-					repeat with i from 1 to count of labels
-						if (item i of labels) is (item 1 of picked_) then
-							set pair to item i of ids
-							set steps to do shell script (quoted form of (relayDir & "/bin/relay-python")) & " " & quoted form of (relayDir & "/browsers.py") & " add " & quoted form of (item 1 of pair) & " " & quoted form of (item 2 of pair) & " --text --relay " & quoted form of relayDir & " 2>&1 || true"
-							display dialog steps with title "Add Relay to the browser" buttons {"OK"} default button "OK"
+					repeat with i from 1 to count of labels_
+						if (item i of labels_) is (item 1 of picked_) then
+							set pair_ to item i of ids_
+							set steps_ to do shell script (quoted form of (relayDir & "/bin/relay-python")) & " " & quoted form of (relayDir & "/browsers.py") & " add " & quoted form of (item 1 of pair_) & " " & quoted form of (item 2 of pair_) & " --text --relay " & quoted form of relayDir & " 2>&1 || true"
+							display dialog steps_ with title "Add Relay to the browser" buttons {"OK"} default button "OK"
 							exit repeat
 						end if
 					end repeat

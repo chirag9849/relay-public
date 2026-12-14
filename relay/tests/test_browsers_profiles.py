@@ -7,6 +7,7 @@ python -m unittest tests.test_browsers_profiles -v"""
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -460,7 +461,7 @@ class Scripts(unittest.TestCase):
 
     def test_mac_scripts_parse_and_offer_the_browsers(self):
         mac = self.PACK / "mac"
-        for f in ("install.sh", "check.sh"):
+        for f in ("install.sh", "check.sh") if os.name != "nt" else ():   # Windows runs the WSL bash from System32 here, not Git's; the Linux and Mac runs check the scripts
             self.assertEqual(subprocess.run(["bash", "-n", str(mac / f)]).returncode, 0, f)
         inst = (mac / "install.sh").read_text(encoding="utf-8")
         self.assertIn("browsers.py", inst)

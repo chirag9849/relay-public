@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -122,6 +123,7 @@ class T(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         return f.read_text(encoding="utf-8") if f.exists() else None
 
+    @unittest.skipIf(os.name == "nt", "the setup script runs in a Linux cloud session; Windows would run WSL's bash")
     def test_setup_script_settings_merge(self):
         self.assertIn(chr(10).join(cs.settings_merge_lines()), cs.setup_script())
         made = json.loads(self._merge(None))

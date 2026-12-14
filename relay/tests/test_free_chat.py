@@ -43,7 +43,8 @@ def turn(role, text, **kw):
 class ThreadLogicTest(unittest.TestCase):
     def node(self, expr):
         js = f"const L=require({json.dumps(str(EXT / 'logic.js'))});console.log(JSON.stringify({expr}))"
-        out = subprocess.run([NODE, "-e", js], capture_output=True, text=True, timeout=30)
+        # the script goes on stdin, not the command line: Windows refuses a command line over 32,767 characters
+        out = subprocess.run([NODE, "-"], input=js, capture_output=True, text=True, encoding="utf-8", timeout=30)
         self.assertEqual(out.returncode, 0, out.stderr)
         return json.loads(out.stdout)
 

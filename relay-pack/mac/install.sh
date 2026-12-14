@@ -542,10 +542,13 @@ if [ "$IS_MAC" = 1 ] && command -v osacompile >/dev/null 2>&1 && [ -f "$APPSRC" 
   esc="$(printf '%s' "$TARGET" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/[&|]/\\&/g')"
   sed "s|@@TARGET@@|$esc|" "$APPSRC" > "$TMPAS"
   rm -rf "$APP"
-  if osacompile -o "$APP" "$TMPAS" >/dev/null 2>&1; then
+  if OSAERR="$(osacompile -o "$APP" "$TMPAS" 2>&1 >/dev/null)"; then
     xattr -dr com.apple.quarantine "$APP" 2>/dev/null
     did "Relay app built on this Mac: $APP (open it from Finder or Launchpad)"
-  else skip "the Relay app could not be built (osacompile failed)"; fi
+  else
+    OSAERR="$(printf '%s\n' "$OSAERR" | head -n 1)"   # its first line names the place in the script
+    skip "the Relay app could not be built (osacompile: $OSAERR)"
+  fi
   rm -f "$TMPAS"
 else
   skip "Relay app (needs macOS osacompile)"
