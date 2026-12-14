@@ -1,0 +1,149 @@
+/*
+ * Relay Free Chat page: the chip's SUI look (black, fine dot grid, 5 px corners, blue steps). It fills the side panel
+ * or window it is in, at any width (390 px phones to 1920 px screens), with no sideways scroll.
+ */
+:root {
+  --sui-black: #040509;
+  --sui-navy: #081646;
+  --sui-blue: #1e6cff;
+  --sui-white: #eef2fa;
+  --sui-text: #f4f6fc;
+  --sui-dim: #a3acc0;
+  --sui-line: #283450;
+  --sui-warn: #ff7050;
+  --sui-panel: #06080e;
+  --sui-panel-2: #0a0e18;
+  --ramp-1: #060f2d;
+  --ramp-3: #133e9c;
+  --ramp-5: #86aef8;
+  --sui-mono: Consolas, "Cascadia Mono", "Courier New", monospace;
+  color-scheme: dark;
+}
+*, *::before, *::after { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow-x: hidden;
+  font: 400 14px/1.5 "Segoe UI", system-ui, sans-serif;
+  color: var(--sui-text);
+  background-color: var(--sui-panel);
+  background-image: radial-gradient(circle at center, rgba(238, 242, 250, 0.10) 0.7px, transparent 0.9px);
+  background-size: 5px 5px;
+}
+button, select, textarea { font: inherit; color: inherit; }
+button {
+  max-width: 100%;
+  font-size: 13px;
+  line-height: 1.25;
+  padding: 5px 11px;
+  border: 1px solid var(--sui-line);
+  border-radius: 5px;
+  background: var(--sui-panel-2);
+  cursor: pointer;
+}
+button:hover { background: var(--ramp-1); border-color: var(--ramp-3); }
+button:focus-visible, select:focus-visible { outline: 2px solid var(--sui-blue); outline-offset: 1px; }
+button[disabled] { opacity: 0.55; cursor: default; }
+button.fc-sure { border-color: var(--sui-warn); color: #ffd9cf; }
+
+.fc-head {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 10px 16px;
+  background: var(--sui-black);
+  border-bottom: 1px solid var(--sui-line);
+}
+.fc-brand { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.fc-logo { flex: 0 0 auto; display: block; }
+.fc-name { font: 12px/1 var(--sui-mono); text-transform: uppercase; letter-spacing: 0.06em; color: var(--sui-dim); }
+.fc-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; flex: 1 1 auto; justify-content: flex-end; }
+.fc-pick { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 220px; max-width: 640px; color: var(--sui-dim); font-size: 13px; }
+.fc-pick select {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  padding: 5px 8px;
+  border: 1px solid var(--sui-line);
+  border-radius: 5px;
+  background: var(--sui-panel-2);
+  color: var(--sui-text);
+}
+
+.fc-thread {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.fc-empty { color: var(--sui-dim); }
+.fc-turn { min-width: 0; }
+.fc-me {
+  padding: 8px 12px;
+  border-left: 3px solid var(--ramp-3);
+  border-radius: 0 5px 5px 0;
+  background: var(--sui-panel-2);
+}
+.fc-ai { padding: 2px 2px 0 15px; }
+.fc-who { font-size: 12px; color: var(--sui-dim); margin-bottom: 2px; }
+.fc-text { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.fc-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 6px; font-size: 12px; color: var(--sui-dim); }
+.fc-meta button { font-size: 12px; padding: 3px 9px; }
+.fc-refused { margin-top: 6px; color: #ffc9c9; font-size: 13px; }
+
+.fc-status {
+  flex: 0 0 auto;
+  padding: 8px 16px;
+  border-top: 1px solid var(--sui-line);
+  color: var(--sui-dim);
+  overflow-wrap: anywhere;
+}
+.fc-status[hidden] { display: none; }
+.fc-status.fc-bad { color: #ffc9c9; }
+
+.fc-ask {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  padding: 10px 16px;
+  border-top: 1px solid var(--sui-line);
+  background: var(--sui-black);
+}
+.fc-ask textarea {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 64px;
+  max-height: 40vh;
+  resize: vertical;
+  padding: 8px 10px;
+  border: 1px solid var(--sui-line);
+  border-radius: 5px;
+  background: var(--sui-panel);
+}
+.fc-ask textarea:focus { outline: 2px solid var(--sui-blue); outline-offset: 0; }
+.fc-ask button { flex: 0 0 auto; }
+
+.fc-foot {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  padding: 8px 16px 12px;
+  background: var(--sui-black);
+}
+.fc-note { color: var(--sui-dim); font-size: 12px; min-width: 0; overflow-wrap: anywhere; }
+
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; }
+}

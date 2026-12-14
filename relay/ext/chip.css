@@ -326,7 +326,7 @@
 }
 
 /* Free answer (rule 237): the button on the chip and the panel beside the composer with a free model's answer.
-   The chip's dark look. Not modal: the page stays usable; Close or Ask Claude instead closes it. */
+   The chip's dark look. Not modal: the page stays usable; Close or Continue in Claude closes it. */
 #relay-chip .relay-free-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 #relay-chip .relay-free-btn.relay-free-lit { background: #0d3a1f; border-color: #2f9e5a; color: #eafff1; font-weight: 600; }
 #relay-chip .relay-free-btn.relay-free-lit:hover { background: #11502a; border-color: #46c477; }
@@ -385,9 +385,36 @@
 #relay-free button:hover { background: var(--ramp-1); border-color: var(--ramp-3); }
 #relay-free button:focus-visible { outline: 2px solid var(--sui-blue); outline-offset: 1px; }
 #relay-free button[disabled] { opacity: 0.6; cursor: default; }
+/* Free chat (14 Dec 2026): the thread, his follow-up box and the reason line. Text only, wrapped, never cut. */
+#relay-free .relay-free-tools { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+#relay-free .relay-free-list { white-space: normal; display: flex; flex-direction: column; gap: 10px; }
+#relay-free .relay-free-turn { min-width: 0; }
+#relay-free .relay-free-me { padding: 6px 9px; border-left: 3px solid var(--ramp-3); background: var(--sui-panel-2); border-radius: 0 5px 5px 0; }
+#relay-free .relay-free-who { font-size: 11px; color: var(--sui-dim); margin-bottom: 2px; }
+#relay-free .relay-free-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+#relay-free .relay-free-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; }
+#relay-free .relay-free-refused { margin-top: 4px; color: #ffc9c9; font-size: 12px; }
+#relay-free .relay-free-status { flex: 0 0 auto; padding: 6px 12px; border-top: 1px solid var(--sui-line); overflow-wrap: anywhere; }
+#relay-free .relay-free-status[hidden] { display: none; }
+#relay-free .relay-free-ask { flex: 0 0 auto; display: flex; gap: 8px; align-items: flex-end; padding: 8px 12px; border-top: 1px solid var(--sui-line); }
+#relay-free .relay-free-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 38px;
+  max-height: 140px;
+  resize: vertical;
+  font: 400 13px/1.4 "Segoe UI", system-ui, sans-serif;
+  color: var(--sui-text);
+  background: var(--sui-black);
+  border: 1px solid var(--sui-line);
+  border-radius: 5px;
+  padding: 6px 8px;
+}
+#relay-free .relay-free-input:focus { outline: 2px solid var(--sui-blue); outline-offset: 0; }
 @media (max-width: 480px) {
   #relay-free .relay-free { max-height: 70vh; }
 }
 @media (prefers-reduced-motion: reduce) {
   #relay-free, #relay-free * { transition: none !important; animation: none !important; }
 }
+.relay-free-foot button[hidden] { display: none; }

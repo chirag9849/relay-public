@@ -40,7 +40,9 @@ class ManifestTests(unittest.TestCase):
         # claude.ai tabs that are already open. claude.ai was already reachable through the content script.
         self.assertEqual(m["host_permissions"], ["http://127.0.0.1:8765/*", "https://claude.ai/*"])
         self.assertEqual([c["matches"] for c in m["content_scripts"]], [["https://claude.ai/*"]])
-        self.assertEqual(m["permissions"], ["storage", "alarms", "scripting"])
+        # 14 Dec 2026: sidePanel for the Relay Free Chat page (free models only); it adds no site access.
+        self.assertEqual(m["permissions"], ["storage", "alarms", "scripting", "sidePanel"])
+        self.assertEqual(m["side_panel"], {"default_path": "freechat.html"})
 
     def test_pinned_key_gives_the_configured_id(self):
         bz = _load_build_zip()
@@ -48,7 +50,8 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(bz.ext_id_from_key(self.manifest["key"]), cfg["extension"]["ext_id"])
 
     def test_every_listed_file_exists(self):
-        files = [self.manifest["background"]["service_worker"]]
+        files = [self.manifest["background"]["service_worker"], self.manifest["side_panel"]["default_path"],
+                 "freechat.js", "freechat.css"]
         for cs in self.manifest["content_scripts"]:
             files += cs["js"] + cs["css"]
         for name in files:
@@ -75,7 +78,8 @@ class ManifestTests(unittest.TestCase):
         self.assertNotIn("sk-ant", src)
 
     def test_no_dashes_or_control_characters_in_shipped_text(self):
-        for name in ("manifest.json", "background.js", "content.js", "chip.css", "logic.js", "README.md", "build_zip.py"):
+        for name in ("manifest.json", "background.js", "content.js", "chip.css", "logic.js", "README.md", "build_zip.py",
+                     "freechat.html", "freechat.js", "freechat.css"):
             text = (EXT / name).read_text(encoding="utf-8")
             self.assertNotIn("—", text, name)
             self.assertNotIn("–", text, name)

@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Relay Free Chat</title>
+<link rel="stylesheet" href="freechat.css">
+</head>
+<body>
+<!-- Relay Free Chat (14 Dec 2026): a chat with free models only, in the browser's side panel (or a small window where
+     the browser has no side panel). Threads stay in this browser's storage: at most 20, for 30 days. Requests go through
+     the extension's worker to Relay on this PC, which runs the privacy gate and the free brain on every question.
+     TODO: the desktop app's Chat and Code tabs would need the Relay server to serve this page, which needs a change to
+     its Origin rule; not in this round. -->
+<header class="fc-head">
+  <div class="fc-brand">
+    <svg class="fc-logo" viewBox="12 12 40 40" width="16" height="16" aria-hidden="true" focusable="false">
+      <rect x="12.875" y="16.125" width="5.75" height="5.75" fill="#1b62ea"/><rect x="12.875" y="22.625" width="5.75" height="5.75" fill="#1b62ea"/><rect x="19.375" y="16.125" width="5.75" height="5.75" fill="#164fc0"/><rect x="19.375" y="22.625" width="5.75" height="5.75" fill="#164fc0"/>
+      <rect x="25.875" y="16.125" width="5.75" height="5.75" fill="#164fc0"/><rect x="25.875" y="22.625" width="5.75" height="5.75" fill="#164fc0"/><rect x="32.375" y="16.125" width="5.75" height="5.75" fill="#113b95"/><rect x="32.375" y="22.625" width="5.75" height="5.75" fill="#113b95"/>
+      <rect x="25.875" y="35.625" width="5.75" height="5.75" fill="#3a7efe"/><rect x="25.875" y="42.125" width="5.75" height="5.75" fill="#3a7efe"/><rect x="32.375" y="35.625" width="5.75" height="5.75" fill="#7fabfd"/><rect x="32.375" y="42.125" width="5.75" height="5.75" fill="#7fabfd"/>
+      <rect x="38.875" y="35.625" width="5.75" height="5.75" fill="#d9e5fa"/><rect x="38.875" y="42.125" width="5.75" height="5.75" fill="#d9e5fa"/><rect x="45.375" y="35.625" width="5.75" height="5.75" fill="#d9e5fa"/><rect x="45.375" y="42.125" width="5.75" height="5.75" fill="#d9e5fa"/>
+    </svg>
+    <span class="fc-name">Relay Free Chat</span>
+  </div>
+  <div class="fc-tools">
+    <label class="fc-pick"><span>Chat</span> <select id="fc-threads" aria-label="Your free chats"></select></label>
+    <button type="button" id="fc-new">New chat</button>
+    <button type="button" id="fc-clear">Clear all</button>
+  </div>
+</header>
+<main id="fc-thread" class="fc-thread" aria-live="polite"></main>
+<div id="fc-status" class="fc-status" hidden></div>
+<div class="fc-ask">
+  <textarea id="fc-box" rows="3" aria-label="Ask a free model" placeholder="Ask a free model. Ctrl+Enter asks, Enter is a new line."></textarea>
+  <button type="button" id="fc-ask">Ask</button>
+</div>
+<footer class="fc-foot">
+  <button type="button" id="fc-copy">Copy</button>
+  <button type="button" id="fc-claude">Send to Claude</button>
+  <span class="fc-note">Free models only, never Claude. Chats stay in this browser: up to 20, for 30 days.</span>
+</footer>
+<script src="logic.js"></script>
+<script src="freechat.js"></script>
+</body>
+</html>

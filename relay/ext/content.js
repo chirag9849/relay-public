@@ -5,8 +5,8 @@
  * confidence it switches the page's own model picker when he pauses (with Undo); otherwise one click on the chip.
  *
  * Hard rules: it never presses send, never listens to or blocks Enter in the message box (one key listener only, for
- * Alt+M and the keys typed in its own Relay Memory panel; no preventDefault anywhere else), and writes into the box
- * only the handover text, only after he clicks. No API key, no model call here: picks come
+ * Alt+M and the keys typed in its own Relay Memory panel and Free answer box; no preventDefault anywhere else), and
+ * writes into the box only the handover text or the Continue in Claude text, only after he clicks. No API key, no model call here: picks come
  * from the local Relay server through the service worker, or from engine.js (rules) when it is unreachable.
  */
 (function () {
@@ -192,8 +192,10 @@
 
   // Relay Memory search panel (J22). Its words and results live here only: never in storage, never in a draft, and
   // never sent anywhere but the one /memory/search request through the service worker.
-  // Free answer (rule 237): the panel with a free model's answer. Its text lives only in the panel.
-  var free = { panel: null, card: null, body: null, foot: null, seq: 0, id: null };
+  // Free answer (rule 237): the panel with a free model's answer and his follow-ups (free chat, 14 Dec 2026). Its text
+  // lives only in the panel, unless he moves the thread to the Relay Free Chat page (this browser's storage only).
+  var free = { panel: null, card: null, body: null, foot: null, status: null, box: null, askBtn: null, copyBtn: null,
+               side: null, seq: 0, busy: false, thread: null, base: [] };
 
   var mem = {
     installed: null,     // what /memory/status last said (null: not asked yet or no answer)
@@ -1628,8 +1630,15 @@
   function onResize() { place(); placeDock(); memAnchor(); freeAnchor(); }
 
   // ---- Free answer (rule 237). His click sends the draft to Relay on this PC, which runs the privacy gate and asks a
-  // free model. The answer shows in a panel beside the composer: Copy, Ask Claude instead, Not good. Nothing is ever
-  // typed into the message box, sent to Claude or pressed for him; Ask Claude instead only closes the panel.
+  // free model. The answer shows in a panel beside the composer.
+  // Free chat (14 Dec 2026, his choice of options 1, 2, 3 and 5): the panel is a small thread. Under the answers a box
+  // takes a follow-up (Ctrl+Enter or Ask; plain Enter is a new line in this box only), sent with the thread so far
+  // (L.threadPrior: rule 238's 6 turns and 16,000 characters) and judged again by the server's free brain before any
+  // free model sees it; a follow-up it keeps for Claude shows the reason, and nothing is asked. Copy copies the latest
+  // answer; each answer has its own Not good. Continue in Claude (on his click only) types his first question, the free
+  // draft (or a compact transcript) and any follow-up left for Claude into the message box and leaves the cursor at the
+  // end: it never presses Enter and never sends (rule 122). Open in side panel keeps the thread in this browser's
+  // storage only (never in a temporary chat) and opens the Relay Free Chat page. Model text is only ever textContent.
 
   function freeRow(plan) {
     var line = L.freeLine(plan.freeAnswer);
@@ -1645,9 +1654,16 @@
 
   function freeOpen() { return !!(free.panel && free.panel.isConnected); }
 
+  function freeChatId() {
+    var raw = new Uint8Array(10);
+    try { crypto.getRandomValues(raw); } catch (e) { for (var i = 0; i < raw.length; i++) raw[i] = Math.floor(Math.random() * 256); }
+    return Array.prototype.map.call(raw, function (b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+  }
+
   function openFree(req) {
     if (dead || !req) return;
     closeFree(false);
+    var temp = isTemporary();
     var wrap = el('div', null, 'relay-free-wrap');
     wrap.id = 'relay-free';
     wrap.setAttribute('data-relay-gen', GEN);
@@ -1656,61 +1672,180 @@
     card.setAttribute('aria-label', 'Free answer');
     var head = el('div', null, 'relay-free-head');
     head.appendChild(el('span', 'Free answer', 'relay-free-title'));
+    var tools = el('span', null, 'relay-free-tools');
+    var side = null;
+    if (!temp) {                                       // a temporary chat's thread is never kept anywhere
+      side = btn('Open in side panel', function () { freeToSide(); });
+      side.className = 'relay-free-side';
+      tools.appendChild(side);
+    }
     var x = btn('Close', function () { closeFree(true); });
     x.className = 'relay-free-x';
-    head.appendChild(x);
-    var body = el('div', 'Asking a free model...', 'relay-free-body relay-free-wait');
+    tools.appendChild(x);
+    head.appendChild(tools);
+    var body = el('div', null, 'relay-free-body relay-free-list');
+    body.setAttribute('aria-live', 'polite');
+    var status = el('div', '', 'relay-free-status');
+    var ask = el('div', null, 'relay-free-ask');
+    var box = document.createElement('textarea');
+    box.className = 'relay-free-input';
+    box.rows = 2;
+    box.setAttribute('aria-label', 'Ask a follow-up');
+    box.placeholder = 'Ask a follow-up. Ctrl+Enter asks.';
+    var askBtn = btn('Ask', function () { freeFollow(); });
+    askBtn.className = 'relay-free-ask-btn';
+    ask.appendChild(box); ask.appendChild(askBtn);
     var foot = el('div', null, 'relay-free-foot');
-    card.appendChild(head); card.appendChild(body); card.appendChild(foot);
+    var cp = btn('Copy', function () { freeCopy(cp); });
+    foot.appendChild(cp);
+    foot.appendChild(btn('Continue in Claude', function () { freeContinue(); }));
+    foot.appendChild(el('span', 'Free models only. Not sent to Claude.', 'relay-free-by'));
+    card.appendChild(head); card.appendChild(body); card.appendChild(status); card.appendChild(ask); card.appendChild(foot);
     wrap.appendChild(card);
-    free.panel = wrap; free.card = card; free.body = body; free.foot = foot; free.id = null;
+    free.panel = wrap; free.card = card; free.body = body; free.foot = foot; free.status = status;
+    free.box = box; free.askBtn = askBtn; free.copyBtn = cp; free.side = side; free.busy = false;
+    free.base = req.prior_turns && req.prior_turns.length && !temp ? req.prior_turns.slice() : [];
+    free.thread = { id: freeChatId(), temp: temp, created: Date.now(), turns: [] };
     document.body.appendChild(wrap);
-    freeAnchor();
+    var question = { role: 'user', text: ((req.text || '').trim() + ((req.pasted || '').trim() ? '\n\n' + req.pasted.trim() : '')), at: Date.now() };
+    free.thread.turns.push(question);
+    var first = { op: 'answer', text: req.text, pasted: req.pasted, first: req.first,
+                  chat_tokens: req.chat_tokens, attachments: req.attachments, surface: 'extension' };
+    if (free.base.length) first.prior_turns = free.base;
+    freeAsk(first, question, '');
+  }
+
+  // One question to the free models (the first from the chip, or a follow-up from the panel's box).
+  function freeAsk(body, question, note) {
+    free.busy = true;
+    free.status.textContent = 'Asking a free model...';
+    free.status.className = 'relay-free-status relay-free-wait';
+    renderFree();
     var seq = ++free.seq;
-    var ask = { op: 'answer', text: req.text, pasted: req.pasted, first: req.first,
-                chat_tokens: req.chat_tokens, attachments: req.attachments, surface: 'extension' };
-    if (req.prior_turns && req.prior_turns.length && !isTemporary()) ask.prior_turns = req.prior_turns;
-    send('free_answer', ask).then(function (r) {
+    send('free_answer', body).then(function (r) {
       if (dead || seq !== free.seq || !freeOpen()) return;   // closed or asked again meanwhile
-      showFree(L.freeReply(r));
+      free.busy = false;
+      var got = L.freeReply(r);
+      if (got.ok) {
+        free.thread.turns.push({ role: 'assistant', text: got.text, by: got.by, model: got.model, id: got.id, at: Date.now() });
+        free.status.textContent = note || '';
+        free.status.className = 'relay-free-status' + (note ? ' relay-free-wait' : '');
+      } else {
+        question.refused = got.text;                  // no free answer: Continue in Claude carries this question
+        free.status.textContent = got.text + ' Continue in Claude to ask Claude instead.';
+        free.status.className = 'relay-free-status relay-free-bad';
+      }
+      renderFree();
     });
   }
 
-  function showFree(got) {
-    var body = free.body, foot = free.foot;
-    body.className = 'relay-free-body' + (got.ok ? '' : ' relay-free-bad');
-    body.textContent = got.text;                       // text only: nothing from the model is read as markup
-    while (foot.firstChild) foot.removeChild(foot.firstChild);
-    free.id = got.ok ? got.id : null;
-    if (got.ok) {
-      var cp = btn('Copy', function () {
-        copyText(got.text).then(function (ok) {
-          cp.textContent = ok ? 'Copied' : 'Could not copy';
-          if (ok && free.id !== null) send('free_answer', { op: 'verdict', id: free.id, verdict: 'copied' });
-        });
-      });
-      foot.appendChild(cp);
-    }
-    foot.appendChild(btn('Ask Claude instead', function () { closeFree(true); }));
-    if (got.ok && free.id !== null) {
-      var bad = btn('Not good', function () {
-        send('free_answer', { op: 'verdict', id: free.id, verdict: 'not_good' });
-        bad.textContent = 'Noted'; bad.disabled = true;
-      });
-      foot.appendChild(bad);
-    }
-    if (got.ok) foot.appendChild(el('span', 'From ' + got.by + '. Not sent to Claude.', 'relay-free-by'));
+  // His follow-up from the panel's box: the thread so far goes with it, and the server judges it again.
+  function freeFollow() {
+    if (dead || !freeOpen() || free.busy) return;
+    var text = (free.box.value || '').trim();
+    if (!text) return;
+    var p = L.threadPrior(free.base.concat(free.thread.turns));
+    var question = { role: 'user', text: text, at: Date.now() };
+    free.thread.turns.push(question);
+    free.box.value = '';
+    var body = { op: 'answer', text: text, pasted: '', first: false, chat_tokens: 0, attachments: 0, surface: 'extension',
+                 thread: true };
+    if (p.turns.length) body.prior_turns = p.turns;
+    freeAsk(body, question, L.priorNote(p));
+  }
+
+  function freeLatest() {
+    var turns = free.thread ? free.thread.turns : [];
+    for (var i = turns.length - 1; i >= 0; i--) if (turns[i].role === 'assistant') return turns[i];
+    return null;
+  }
+
+  // The thread, as text only: nothing from the model is read as markup.
+  function renderFree() {
+    if (!freeOpen()) return;
+    var list = free.body;
+    while (list.firstChild) list.removeChild(list.firstChild);
+    free.thread.turns.forEach(function (t) {
+      var item = el('div', null, 'relay-free-turn ' + (t.role === 'user' ? 'relay-free-me' : 'relay-free-ai'));
+      if (t.role === 'user') {
+        item.appendChild(el('div', 'You', 'relay-free-who'));
+        item.appendChild(el('div', t.text, 'relay-free-text'));
+        if (t.refused) item.appendChild(el('div', 'No free answer: ' + t.refused, 'relay-free-refused'));
+      } else {
+        item.appendChild(el('div', t.text, 'relay-free-text'));
+        var meta = el('div', null, 'relay-free-meta');
+        meta.appendChild(el('span', 'From ' + t.by + (t.model ? ' (' + t.model + ')' : '') + '. Not sent to Claude.', 'relay-free-by'));
+        if (t.id !== null && t.id !== undefined) {
+          var bad = btn(t.verdict === 'not_good' ? 'Noted' : 'Not good', function () {
+            if (t.verdict === 'not_good') return;
+            t.verdict = 'not_good';
+            send('free_answer', { op: 'verdict', id: t.id, verdict: 'not_good' });
+            bad.textContent = 'Noted'; bad.disabled = true;
+          });
+          bad.disabled = t.verdict === 'not_good';
+          meta.appendChild(bad);
+        }
+        item.appendChild(meta);
+      }
+      list.appendChild(item);
+    });
+    list.scrollTop = list.scrollHeight;
+    free.status.hidden = !free.status.textContent;
+    free.askBtn.disabled = free.busy;
+    free.copyBtn.disabled = free.copyBtn.hidden = !freeLatest();   // no answer yet: nothing to copy
+    if (free.side) free.side.disabled = free.busy;
     freeAnchor();
+  }
+
+  function freeCopy(cp) {
+    var a = freeLatest();
+    if (!a) return;
+    copyText(a.text).then(function (ok) {
+      cp.textContent = ok ? 'Copied' : 'Could not copy';
+      if (ok && a.id !== null && a.id !== undefined) send('free_answer', { op: 'verdict', id: a.id, verdict: 'copied' });
+    });
+  }
+
+  // On his click only: the question, the free draft and any follow-up left for Claude go into the message box, with
+  // the cursor at the end. Nothing is pressed and nothing is sent; he reads it, adds what to change and sends it himself.
+  function freeContinue() {
+    if (dead || !free.thread) return;
+    var text = L.continueText(free.thread.turns);
+    closeFree(false);
+    if (text) setComposerText(text);
+    else backToBox();
+  }
+
+  // Move the thread to the Relay Free Chat page. The worker opens it first (it needs this click), then the thread is
+  // kept in this browser's storage only; the page shows the newest thread it finds there.
+  function freeToSide() {
+    if (dead || !free.thread || free.thread.temp || free.busy) return;
+    var thread = { id: free.thread.id, created: free.thread.created, turns: free.thread.turns.slice() };
+    send('free_chat_open', {});
+    store.get(L.CHAT_KEY).then(function (have) {
+      return store.set(L.CHAT_KEY, L.chatPut(have, thread, Date.now()));
+    }).then(function () { if (free.thread && free.thread.id === thread.id) closeFree(true); });
   }
 
   // Close the panel; with toBox the cursor goes back into the message box (rule 122), nothing else happens there.
   function closeFree(toBox) {
     free.seq++;
     if (free.panel) free.panel.remove();
-    free.panel = free.card = free.body = free.foot = null; free.id = null;
+    free.panel = free.card = free.body = free.foot = free.status = free.box = free.askBtn = free.copyBtn = free.side = null;
+    free.thread = null; free.busy = false;
     if (toBox) backToBox();
   }
 
+  // Send to Claude from the Relay Free Chat page: the worker passes its text to this tab (its own messages only).
+  function onWorkerMessage(msg, sender, reply) {
+    if (dead || !msg || msg.type !== 'relay_continue') return false;
+    var mine = false;
+    try { mine = !!sender && sender.id === chrome.runtime.id && !sender.tab; } catch (e) { mine = false; }
+    if (!mine || typeof msg.text !== 'string' || !msg.text.trim() || !composerEl()) { reply({ ok: false }); return false; }
+    closeFree(false);
+    reply({ ok: setComposerText(msg.text.slice(0, L.CONTINUE_MAX)) });
+    return false;
+  }
   // Beside the composer: to its right when there is room, else just above it.
   function freeAnchor() {
     var card = free.card;
@@ -1933,6 +2068,11 @@
   function onMemoryKey(e) {
     if (dead || !e) return;
     var t = e.target;
+    if (free.box && t === free.box) {          // the Free answer panel's own box: Ctrl+Enter asks, Enter is a new line
+      e.stopPropagation();
+      if (!e.isComposing && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); freeFollow(); }
+      return;
+    }
     if (memOpen() && e.key === 'Escape') {   // wherever the focus is: the panel is modal
       e.stopPropagation(); e.preventDefault(); closeMemory(true);
       return;
@@ -2545,6 +2685,12 @@
     on(window, 'focus', function () { memCheck(false); });
     on(document, 'click', noteStop, { capture: true, passive: true });
     on(window, 'resize', onResize, { passive: true });
+    try {                                      // Send to Claude from the Relay Free Chat page (free chat, 14 Dec 2026)
+      if (chrome.runtime.onMessage) {
+        chrome.runtime.onMessage.addListener(onWorkerMessage);
+        offs.push(function () { try { chrome.runtime.onMessage.removeListener(onWorkerMessage); } catch (e) { /* gone */ } });
+      }
+    } catch (e) { /* no messages from the worker: Send to Claude copies the text instead */ }
     try {
       if (chrome.storage.onChanged) chrome.storage.onChanged.addListener(function (ch, area) {   // another tab moved the chip
         if (dead) return;

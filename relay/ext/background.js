@@ -28,6 +28,74 @@ const BRAIN_LIMIT_MS = 8000;
 const TURNS_MAX = 6;
 const TURN_CHARS = 2000;
 const FILES_MAX = 10;
+// Free chat (14 Dec 2026): a follow-up in the Free answer panel or the Relay Free Chat side panel sends the thread so far.
+// Rule 238's limits: the newest 6 turns, 16,000 characters together (role words counted, as the free brain counts them).
+const THREAD_TURNS_MAX = 6;
+const THREAD_CHARS_MAX = 16000;
+const CONTINUE_MAX = 40000;          // what Send to Claude may type into the claude.ai message box (never sent)
+const FREE_CHAT_PAGE = 'freechat.html';
+
+// The thread's earlier turns: newest kept first, under the limits above, oldest first again.
+function cleanThread(list) {
+  if (!Array.isArray(list)) return [];
+  const ok = list.filter(t => t && (t.role === 'user' || t.role === 'assistant') && typeof t.text === 'string' && t.text.trim());
+  const kept = [];
+  let total = 0;
+  for (let i = ok.length - 1; i >= 0 && kept.length < THREAD_TURNS_MAX; i--) {
+    const text = ok[i].text.slice(0, THREAD_CHARS_MAX);
+    total += text.length + ok[i].role.length + 2;
+    if (total > THREAD_CHARS_MAX) break;
+    kept.unshift({ role: ok[i].role, text: text });
+  }
+  return kept;
+}
+
+// Open the Relay Free Chat page beside the tab (chrome.sidePanel), or, where the browser has no side panel API (Brave
+// support is not certain) or refuses, in a small window of its own. Called at once from his click, so the side panel
+// still counts it as his action.
+function openFreeChat(sender) {
+  const win = sender && sender.tab && Number.isInteger(sender.tab.windowId) ? sender.tab.windowId : null;
+  let opening = null;
+  try {
+    if (chrome.sidePanel && typeof chrome.sidePanel.open === 'function' && win !== null) {
+      opening = chrome.sidePanel.open({ windowId: win });
+    }
+  } catch (e) { opening = null; }
+  const popup = async () => {
+    try {
+      await chrome.windows.create({ url: chrome.runtime.getURL(FREE_CHAT_PAGE), type: 'popup', width: 480, height: 800 });
+      return { ok: true, data: { where: 'window' } };
+    } catch (e) {
+      return { ok: false, error: 'open' };
+    }
+  };
+  if (!opening) return popup();
+  return Promise.resolve(opening).then(() => ({ ok: true, data: { where: 'side_panel' } }), popup);
+}
+
+// Send to Claude from the side panel: the claude.ai tab he used last types the text into its message box (content.js,
+// on this message only; it never presses Enter or sends). No claude.ai tab with a message box: {ok: false}, and the
+// side panel copies the text instead.
+async function toClaude(body) {
+  const text = body && typeof body.text === 'string' ? body.text.slice(0, CONTINUE_MAX) : '';
+  if (!text.trim()) return { ok: false, error: 'text' };
+  let tabs = [];
+  try { tabs = await chrome.tabs.query({ url: 'https://claude.ai/*' }); } catch (e) { tabs = []; }
+  tabs.sort((a, b) => ((b.active ? 1 : 0) - (a.active ? 1 : 0)) || ((b.lastAccessed || 0) - (a.lastAccessed || 0)));
+  for (const tab of tabs) {
+    try {
+      const r = await chrome.tabs.sendMessage(tab.id, { type: 'relay_continue', text: text });
+      if (r && r.ok) {
+        try {
+          await chrome.tabs.update(tab.id, { active: true });
+          await chrome.windows.update(tab.windowId, { focused: true });
+        } catch (e) { /* typed already; the tab just stays where it is */ }
+        return { ok: true };
+      }
+    } catch (e) { /* no Relay chip in that tab (still loading, or an old copy) */ }
+  }
+  return { ok: false, error: tabs.length ? 'no_box' : 'no_tab' };
+}
 
 // The chat's last visible turns, as the content script read them: role and text only, cut.
 function cleanTurns(list) {
@@ -89,7 +157,13 @@ async function storeEvent(ev) {
   } catch (e) { /* nothing more to do */ }
 }
 
-async function handle(msg) {
+async function handle(msg, sender) {
+  if (msg.type === 'free_chat_open') {
+    return openFreeChat(sender);           // first, before anything waits: the side panel needs his click
+  }
+  if (msg.type === 'free_chat_to_claude') {
+    return toClaude(msg.body);
+  }
   if (msg.type === 'route') {
     return postJson('/route', msg.body, ROUTE_LIMIT_MS);
   }
@@ -140,8 +214,9 @@ async function handle(msg) {
       chat_tokens: Number.isInteger(b.chat_tokens) ? b.chat_tokens : 0,
       attachments: Number.isInteger(b.attachments) ? b.attachments : 0
     };
-    const turns = cleanTurns(b.prior_turns);
-    if (turns.length) out.prior_turns = turns;    // only when the brain said the chat so far is needed
+    // the chat page's turns only when the brain said they are needed; a free chat thread's own turns (thread: true)
+    const turns = b.thread === true ? cleanThread(b.prior_turns) : cleanTurns(b.prior_turns);
+    if (turns.length) out.prior_turns = turns;
     return postJson('/free_answer', out, FREE_LIMIT_MS, MEMORY_HEADERS);
   }
   if (msg.type === 'free_brain') {
@@ -183,7 +258,7 @@ async function handle(msg) {
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg.type !== 'string' || sender.id !== chrome.runtime.id) return false;
   checkUpdate(false);
-  handle(msg).then(sendResponse, () => sendResponse({ ok: false }));
+  handle(msg, sender).then(sendResponse, () => sendResponse({ ok: false }));
   return true;  // answer asynchronously
 });
 

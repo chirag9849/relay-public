@@ -4,6 +4,16 @@ Versions (v0.x.y) are this repository's releases; "Relay 4.x" and "Relay 5.0" ar
 that mention Update Relay, activation or Relay Kit are about copies installed from an invite; the public installers
 run without a PIN.
 
+## v0.4.3 - 2026-12-14 (Relay 5.3)
+- Free answer follow-ups: the Free answer panel now has its own box. Ask a follow-up with Ctrl+Enter or the Ask button
+  (plain Enter is a new line). The last few turns go with it, and each reply names its model and has its own "Not good".
+- Each follow-up is judged again first. If a free model should not answer it, the panel says why and asks no provider.
+- Continue in Claude replaces "Ask Claude instead". On your click it types your question and the free draft (or a short
+  transcript of a longer thread) into Claude's box, with the cursor at the end. It never presses Enter or sends.
+- Free Chat page: "Open in side panel" moves the thread to a side panel (or a small window where the browser has no side
+  panel), with a list of past threads, New chat, Clear all and Send to Claude. Threads stay in the browser only (20
+  threads, 30 days); a temporary chat is never kept.
+
 ## v0.4.2 - 2026-12-14 (Relay 5.3)
 - The final version. Learning is closed in invited copies: no learning check is paid for, an update switches the
   learning settings off, and messages are no longer shared. Only the daily use counts (numbers only) are still sent;

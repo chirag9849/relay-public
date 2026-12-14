@@ -95,6 +95,10 @@ SCENARIOS = {
     "grid_and_greyed": "",
     "free_answer": "",   # rule 237
     "free_answer_refused": "",
+    "free_follow_up": "",    # owner options 1, 2, 5 (14 Dec 2026)
+    "free_continue": "",
+    "free_follow_judged": "",
+    "free_side_panel": "",
     "free_brain": "",        # rule 237 addition: the free brain's word
     "free_brain_absent": "",
     "grid_effort_only_change": "&model=Sonnet&effort=Medium",

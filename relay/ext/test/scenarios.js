@@ -59,6 +59,8 @@
   window.chrome = {
     runtime: {
       id: 'test', lastError: undefined,
+      onMessage: { addListener: function (fn) { TEST.workerListeners = (TEST.workerListeners || []).concat([fn]); },
+                   removeListener: function () {} },
       sendMessage: function (msg, cb) {
         if (msg.type === 'route') {
           TEST.routeCalls.push(msg.body);
@@ -101,13 +103,17 @@
           setTimeout(function () { cb(mans ? JSON.parse(JSON.stringify(mans)) : { ok: false }); }, mdelay);
         } else if (msg.type === 'free_answer') {
           TEST.freeCalls = (TEST.freeCalls || []).concat([JSON.parse(JSON.stringify(msg.body))]);
-          var fans = msg.body && msg.body.op === 'verdict' ? { ok: true, data: { ok: true } } : TEST.freeReply;
+          var fans = msg.body && msg.body.op === 'verdict' ? { ok: true, data: { ok: true } }
+            : typeof TEST.freeReply === 'function' ? TEST.freeReply(msg.body) : TEST.freeReply;
           setTimeout(function () { cb(fans ? JSON.parse(JSON.stringify(fans)) : { ok: false }); }, 10);
         } else if (msg.type === 'free_brain') {
           // Rule 237 addition: a Relay without the brain answers 404 (the default here), so the old offer stands.
           TEST.brainCalls = (TEST.brainCalls || []).concat([JSON.parse(JSON.stringify(msg.body))]);
           var bans = typeof TEST.brainReply === 'function' ? TEST.brainReply(msg.body) : (TEST.brainReply || { ok: false, status: 404 });
           setTimeout(function () { cb(JSON.parse(JSON.stringify(bans))); }, 10);
+        } else if (msg.type === 'free_chat_open') {
+          TEST.openCalls = (TEST.openCalls || 0) + 1;
+          setTimeout(function () { cb({ ok: true, data: { where: 'side_panel' } }); }, 5);
         } else if (msg.type === 'policy') {
           var pol = TEST.policy || window.TEST_POLICY;
           setTimeout(function () { cb(pol ? { ok: true, data: pol } : { ok: false }); }, 5);
@@ -1019,18 +1025,20 @@ check('exactly centred', Math.abs((r.left + r.right) / 2 - (box.left + box.right
     check('the panel opens beside the composer', await until(panel), '');
     check('the request carries the draft and the op', await until(function () { return (TEST.freeCalls || []).length === 1; }) &&
       TEST.freeCalls[0].op === 'answer' && TEST.freeCalls[0].text === draft, JSON.stringify(TEST.freeCalls));
-    var body = function () { return panel() && panel().querySelector('.relay-free-body'); };
+    var body = function () { return panel() && panel().querySelector('.relay-free-ai .relay-free-text'); };
     check('the answer shows as plain text', await until(function () { return body() && body().textContent.indexOf('Please send me the report') === 0; }) &&
       !body().querySelector('b'), body() && body().innerHTML);
+    check('his question heads the thread', panel().querySelector('.relay-free-me .relay-free-text').textContent === draft);
     check('it names the free model and says it was not sent to Claude', panel().textContent.indexOf('From Groq. Not sent to Claude.') >= 0, panel().textContent);
     var fbtn = function (t) { return Array.prototype.slice.call(panel().querySelectorAll('button')).filter(function (x) { return x.textContent === t; })[0]; };
-    check('Copy, Ask Claude instead and Not good', !!fbtn('Copy') && !!fbtn('Ask Claude instead') && !!fbtn('Not good'));
+    check('Copy, Continue in Claude, Not good and a follow-up box', !!fbtn('Copy') && !!fbtn('Continue in Claude') && !!fbtn('Not good') &&
+      !!fbtn('Ask') && !!panel().querySelector('textarea.relay-free-input') && !fbtn('Ask Claude instead'));
     fbtn('Not good').click();
     check('Not good records a verdict for that answer', await until(function () { return TEST.freeCalls.some(function (c) { return c.op === 'verdict' && c.id === 7 && c.verdict === 'not_good'; }); }),
       JSON.stringify(TEST.freeCalls));
     check('no draft text in the verdict', JSON.stringify(TEST.freeCalls.filter(function (c) { return c.op === 'verdict'; })).indexOf('report') < 0);
-    fbtn('Ask Claude instead').click();
-    check('Ask Claude instead only closes the panel', !panel() && composer().textContent === draft, composer().textContent);
+    fbtn('Close').click();
+    check('Close only closes the panel', !panel() && composer().textContent === draft, composer().textContent);
     check('never sent, the message box untouched', stats().sends === 0 && composer().textContent === draft);
     // An ineligible draft: the button is dimmed, after the table, with the reason, and a click asks nothing.
     TEST.routePlan = gridPlan('sonnet', 'medium', { free_answer: { eligible: false, kind: null, code: 'code', reason: 'Code questions stay with Claude.' } });
@@ -1050,11 +1058,151 @@ check('exactly centred', Math.abs((r.left + r.right) / 2 - (box.left + box.right
     type('what does amortisation mean');
     check('the table shows', await until(tableShown), chipText());
     q1('.relay-free-btn').click();
-    var body = function () { var p = document.getElementById('relay-free'); return p && p.querySelector('.relay-free-body'); };
-    check('the refusal is said', await until(function () { return body() && body().textContent === 'Relay refused this (paused, or not allowed).'; }), body() && body().textContent);
+    var body = function () { var p = document.getElementById('relay-free'); return p && p.querySelector('.relay-free-status'); };
+    check('the refusal is said', await until(function () { return body() && body().textContent.indexOf('Relay refused this (paused, or not allowed).') === 0; }), body() && body().textContent);
     var p = document.getElementById('relay-free');
-    check('no Copy and no Not good on a refusal', !Array.prototype.slice.call(p.querySelectorAll('button')).some(function (x) { return x.textContent === 'Copy' || x.textContent === 'Not good'; }));
+    check('no Copy and no Not good on a refusal', !Array.prototype.slice.call(p.querySelectorAll('button')).some(function (x) { return !x.hidden && (x.textContent === 'Copy' || x.textContent === 'Not good'); }));
+    check('Continue in Claude is offered instead', Array.prototype.slice.call(p.querySelectorAll('button')).some(function (x) { return x.textContent === 'Continue in Claude'; }));
     check('never sent', stats().sends === 0);
+  };
+
+  // Owner's options 1, 2, 5 (14 Dec 2026): follow-ups inside the Free answer panel. Each follow-up carries the thread
+  // as prior turns and the server judges it again; Continue in Claude types the thread into the box and sends nothing.
+  function freePanel() { return document.getElementById('relay-free'); }
+  function freeBtn(t) { var p = freePanel(); return p ? Array.prototype.slice.call(p.querySelectorAll('button')).filter(function (x) { return x.textContent === t; })[0] || null : null; }
+  function freeBox() { var p = freePanel(); return p && p.querySelector('textarea.relay-free-input'); }
+  function freeStatus() { var p = freePanel(); var s = p && p.querySelector('.relay-free-status'); return s ? s.textContent : ''; }
+  function freeTurns() { var p = freePanel(); return p ? Array.prototype.slice.call(p.querySelectorAll('.relay-free-turn')) : []; }
+  // The box's text by paragraph (the editor makes one block per line), so an empty line reads as one.
+  function boxText() {
+    var c = composer(), out = [], line = '';
+    Array.prototype.slice.call(c.childNodes).forEach(function (n) {
+      if (n.nodeType === 1 && /^(P|DIV)$/.test(n.nodeName)) { if (line) { out.push(line); line = ''; } out.push(n.textContent); }
+      else if (n.nodeName === 'BR') { out.push(line); line = ''; }
+      else line += n.textContent;
+    });
+    if (line || !out.length) out.push(line);
+    return out.join('\n');
+  }
+  function askFollow(text, viaKeys) {
+    var b = freeBox(); b.focus(); b.value = text;
+    b.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    if (viaKeys) b.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }));
+    else freeBtn('Ask').click();
+  }
+  async function openFreePanel(draft, answer) {
+    TEST.routePlan = gridPlan('sonnet', 'medium', { free_answer: { eligible: true, kind: 'rewrite', code: '', reason: 'A free model can rewrite this.' } });
+    TEST.freeReply = function (body) {
+      if (!body.thread) return { ok: true, data: { ok: true, answer: answer, provider: 'Groq', model: 'llama-x', id: 11, kind: 'rewrite' } };
+      return typeof TEST.followReply === 'function' ? TEST.followReply(body) : TEST.followReply;
+    };
+    type(draft);
+    check('the table shows', await until(tableShown), chipText());
+    q1('.relay-free-btn').click();
+    check('the first answer shows', await until(function () { return freeTurns().length === 2 && !!freeBtn('Ask') && !freeBtn('Ask').disabled; }),
+      freePanel() && freePanel().textContent);
+  }
+
+  S.free_follow_up = async function () {
+    var draft = 'Rewrite this more politely: send me the report by tomorrow';
+    await openFreePanel(draft, 'Could you please send me the report by tomorrow?');
+    TEST.followReply = { ok: true, data: { ok: true, answer: 'Please send the report by tomorrow. <i>Thanks</i>', provider: 'Gemini', model: 'gemini-y', id: 12, kind: 'followup' } };
+    var keys = stats().keydowns, enter = stats().enterSeen, docEnter = stats().docEnter;
+    // Plain Enter in our box makes a new line only: nothing is asked, the page never sees it.
+    var b = freeBox(); b.focus();
+    b.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await sleep(80);
+    check('plain Enter in the panel box asks nothing', TEST.freeCalls.length === 1 && stats().docEnter === docEnter, JSON.stringify(TEST.freeCalls));
+    askFollow('make it shorter', true);
+    check('Ctrl+Enter asks the follow-up', await until(function () { return TEST.freeCalls.length === 2; }), JSON.stringify(TEST.freeCalls));
+    var f = TEST.freeCalls[1];
+    check('it is a thread follow-up, not a first message', f.op === 'answer' && f.text === 'make it shorter' && f.first === false && f.thread === true, JSON.stringify(f));
+    var pt = f.prior_turns || [];
+    check('the thread so far goes as prior turns, oldest first', pt.length === 2 && pt[0].role === 'user' && pt[0].text === draft &&
+      pt[1].role === 'assistant' && pt[1].text.indexOf('Could you please') === 0, JSON.stringify(pt));
+    check('the box is emptied', freeBox().value === '');
+    check('the thread shows both answers', await until(function () { return freeTurns().length === 4; }), freePanel().textContent);
+    var ts = freeTurns();
+    check('in order: question, answer, follow-up, answer', ts[0].textContent.indexOf(draft) >= 0 && ts[2].textContent.indexOf('make it shorter') >= 0 &&
+      ts[3].textContent.indexOf('Please send the report') >= 0, freePanel().textContent);
+    check('model text is text only', !freePanel().querySelector('.relay-free-turn i') && ts[3].textContent.indexOf('<i>Thanks</i>') >= 0, ts[3].innerHTML);
+    check('each answer names its model', ts[1].textContent.indexOf('llama-x') >= 0 && ts[3].textContent.indexOf('gemini-y') >= 0, freePanel().textContent);
+    check('Not good on each answer', freePanel().querySelectorAll('.relay-free-ai button').length === 2);
+    // A third question: the fake turns past the limit are cut to the newest six.
+    for (var i = 0; i < 3; i++) {
+      TEST.followReply = { ok: true, data: { ok: true, answer: 'Answer ' + i, provider: 'Gemini', id: 20 + i, kind: 'followup' } };
+      var n = TEST.freeCalls.length;
+      askFollow('again ' + i, false);
+      await until(function () { return TEST.freeCalls.length === n + 1 && !freeBtn('Ask').disabled && freeTurns().length === 6 + 2 * i; });
+    }
+    var last = TEST.freeCalls[TEST.freeCalls.length - 1];
+    check('at most 6 prior turns, the newest ones', (last.prior_turns || []).length === 6 && last.prior_turns[5].text === 'Answer 1', JSON.stringify(last.prior_turns));
+    check('the panel says only the last messages went', freeStatus().indexOf('only the last 6 messages') >= 0, freeStatus());
+    check('never sent, no key reached the page', stats().sends === 0 && stats().enterSeen === enter && stats().keydowns === keys, JSON.stringify(stats()));
+    check('the message box still holds his draft', composer().textContent === draft, composer().textContent);
+  };
+
+  S.free_continue = async function () {
+    var draft = 'Rewrite this more politely: send me the report by tomorrow';
+    await openFreePanel(draft, 'Could you please send me the report by tomorrow?');
+    TEST.followReply = { ok: true, data: { ok: true, answer: 'Please send the report by tomorrow.', provider: 'Gemini', id: 12, kind: 'followup' } };
+    askFollow('make it shorter', false);
+    check('the follow-up answer shows', await until(function () { return freeTurns().length === 4 && !freeBtn('Ask').disabled; }), freePanel().textContent);
+    var keys = stats().keydowns, enter = stats().enterSeen, docKeys = stats().docKeys;
+    freeBtn('Continue in Claude').click();
+    var want = draft + '\n\nHere is a draft I already have (from a free model), with my follow-ups:\n' +
+      'Free model: Could you please send me the report by tomorrow?\nMe: make it shorter\nFree model (latest):\nPlease send the report by tomorrow.\n\n';
+    check('the panel closes', await until(function () { return !freePanel(); }));
+    check('the box holds the question, the thread and the latest answer, then an empty line', await until(function () { return boxText() === want; }),
+      JSON.stringify(boxText()) + ' ' + JSON.stringify(composer().innerHTML.slice(0, 300)));
+    check('the cursor is in the box', document.activeElement === composer());
+    await sleep(200);
+    check('nothing was sent and no key was pressed', stats().sends === 0 && stats().keydowns === keys && stats().enterSeen === enter &&
+      stats().docKeys === docKeys, JSON.stringify(stats()));
+    check('no verdict or other call for it', TEST.freeCalls.filter(function (c) { return c.op !== 'answer'; }).length === 0, JSON.stringify(TEST.freeCalls));
+  };
+
+  S.free_follow_judged = async function () {
+    var draft = 'Rewrite this more politely: send me the report by tomorrow';
+    await openFreePanel(draft, 'Could you please send me the report by tomorrow?');
+    // The server judges the follow-up for Claude and asks no free model: it says why.
+    TEST.followReply = { ok: true, data: { ok: false, code: 'brain_claude', reason: 'This needs careful reasoning, so Claude should answer it.' } };
+    askFollow('now compare three vendor contracts and pick the safest one', false);
+    check('the follow-up goes to the server judge with the thread', await until(function () { return TEST.freeCalls.length === 2; }) &&
+      TEST.freeCalls[1].thread === true && (TEST.freeCalls[1].prior_turns || []).length === 2, JSON.stringify(TEST.freeCalls));
+    check('the reason shows in one line', await until(function () { return freeStatus().indexOf('This needs careful reasoning, so Claude should answer it.') === 0; }), freeStatus());
+    check('with Continue in Claude offered', freeStatus().indexOf('Continue in Claude') >= 0 && !!freeBtn('Continue in Claude'));
+    check('no new free answer in the thread', freeTurns().length === 3 && freePanel().querySelectorAll('.relay-free-ai').length === 1, freePanel().textContent);
+    check('the follow-up is marked as not answered', freeTurns()[2].textContent.indexOf('No free answer') >= 0, freeTurns()[2].textContent);
+    freeBtn('Continue in Claude').click();
+    check('the typed block carries the follow-up for Claude', await until(function () { return /pick the safest one\s*$/.test(boxText()); }) &&
+      boxText().indexOf(draft) === 0 && boxText().indexOf('Here is a draft I already have (from a free model):\nCould you please') >= 0, JSON.stringify(boxText()));
+    check('never sent', stats().sends === 0 && stats().enterSeen === 0, JSON.stringify(stats()));
+  };
+
+  S.free_side_panel = async function () {
+    var draft = 'Rewrite this more politely: send me the report by tomorrow';
+    await openFreePanel(draft, 'Could you please send me the report by tomorrow?');
+    check('Open in side panel is offered', !!freeBtn('Open in side panel'));
+    freeBtn('Open in side panel').click();
+    check('the worker is asked to open the side panel', await until(function () { return TEST.openCalls === 1; }), TEST.openCalls);
+    check('the thread is stored in this browser', await until(function () { return !!TEST.storage.relayFreeChats; }), JSON.stringify(TEST.storage));
+    var s = TEST.storage.relayFreeChats || {}, th = (s.threads || [])[0] || {};
+    check('one thread, current, with both turns', (s.threads || []).length === 1 && s.current === th.id && (th.turns || []).length === 2 &&
+      th.turns[0].text === draft && th.turns[1].by === 'Groq' && th.turns[1].model === 'llama-x', JSON.stringify(s));
+    check('the panel closes and the cursor goes back', await until(function () { return !freePanel(); }) && document.activeElement === composer());
+    check('nothing was sent to the box or to Claude', stats().sends === 0 && composer().textContent === draft, composer().textContent);
+    // Send to Claude from the side panel page: the worker's message types into the box; a page's own message cannot.
+    var fn = (TEST.workerListeners || [])[0], got = null;
+    check('the content script listens to its worker', typeof fn === 'function');
+    fn({ type: 'relay_continue', text: 'From a web page' }, { id: 'test', tab: { id: 3 } }, function (r) { got = r; });
+    check('a message from a tab is refused', got && got.ok === false && composer().textContent === draft, JSON.stringify(got));
+    fn({ type: 'relay_continue', text: 'From a stranger' }, { id: 'other' }, function (r) { got = r; });
+    check('a message from another extension is refused', got && got.ok === false && composer().textContent === draft, JSON.stringify(got));
+    fn({ type: 'relay_continue', text: 'Question\n\nHere is a draft I already have (from a free model):\nAnswer\n\n' }, { id: 'test' }, function (r) { got = r; });
+    check('the worker text is typed', got && got.ok === true && /^Question\n+Here is a draft/.test(boxText()), JSON.stringify(boxText()));
+    await sleep(150);
+    check('and never sent', stats().sends === 0 && stats().enterSeen === 0, JSON.stringify(stats()));
   };
 
   // Rule 237 addition (13 Dec 2026): the free brain's word. A follow-up the old rule turns down is offered when the
@@ -1083,7 +1231,7 @@ check('exactly centred', Math.abs((r.left + r.right) / 2 - (box.left + box.right
       (TEST.freeCalls[0].prior_turns || []).length === 2, JSON.stringify(TEST.freeCalls));
     var panel = function () { return document.getElementById('relay-free'); };
     check('the answer shows', await until(function () { return panel() && panel().textContent.indexOf('Hi Mr Rao') >= 0; }), panel() && panel().textContent);
-    Array.prototype.slice.call(panel().querySelectorAll('button')).filter(function (x) { return x.textContent === 'Ask Claude instead'; })[0].click();
+    Array.prototype.slice.call(panel().querySelectorAll('button')).filter(function (x) { return x.textContent === 'Close'; })[0].click();
     // "part": dimmed, after the table, saying how many pieces could go free.
     TEST.brainReply = { ok: true, data: { verdict: 'part', kind: null, reason: '', pieces: [{ kind: 'summary' }, { kind: 'format' }],
       context_needed: false, private: false, offer: false } };

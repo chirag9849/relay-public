@@ -266,7 +266,150 @@
     }
     return { ok: true, text: d.answer, id: Number.isInteger(d.id) ? d.id : null,
              by: (typeof d.provider === 'string' ? d.provider.slice(0, 40) : 'a free model'),
+             model: typeof d.model === 'string' ? d.model.slice(0, 80) : '',
              ms: typeof d.ms === 'number' ? d.ms : null };
+  }
+
+  // ---- Free chat (14 Dec 2026): follow-ups in the Free answer panel and the Relay Free Chat side panel.
+  // A thread is {id, title, created, updated, turns: [{role, text, by, model, id, verdict, refused, at}]}. Threads live
+  // only in this browser's chrome.storage.local (key CHAT_KEY): at most CHAT_MAX_THREADS, none older than
+  // CHAT_MAX_DAYS, and a temporary chat's thread is never saved. Nothing here talks to a server or the page.
+  var CHAT_KEY = 'relayFreeChats';
+  var CHAT_MAX_THREADS = 20;
+  var CHAT_MAX_DAYS = 30;
+  var CHAT_TURNS_MAX = 60;
+  var CHAT_TEXT_MAX = 20000;
+  var CHAT_CHARS_MAX = 3000000;     // all threads together, well under the 10 MB storage.local quota
+  var PRIOR_TURNS_MAX = 6;          // rule 238: earlier turns sent with a follow-up, newest kept
+  var PRIOR_CHARS_MAX = 16000;
+  var CONTINUE_MAX = 40000;         // what Continue in Claude may type into the box
+  var EARLIER_CUT = 500;            // earlier answers and follow-ups in the compact transcript
+  var DAY_MS = 24 * 3600 * 1000;
+
+  function cut(s, n) { return s.length > n ? s.slice(0, n - 3).replace(/\s+$/, '') + '...' : s; }
+
+  function chatTurn(t) {
+    if (!t || typeof t !== 'object' || (t.role !== 'user' && t.role !== 'assistant') || typeof t.text !== 'string') return null;
+    var text = t.text.replace(/\r\n?/g, '\n').trim().slice(0, CHAT_TEXT_MAX);
+    if (!text) return null;
+    var out = { role: t.role, text: text, at: typeof t.at === 'number' && isFinite(t.at) ? t.at : 0 };
+    if (t.role === 'assistant') {
+      out.by = typeof t.by === 'string' ? t.by.slice(0, 40) : '';
+      out.model = typeof t.model === 'string' ? t.model.slice(0, 80) : '';
+      out.id = Number.isInteger(t.id) ? t.id : null;
+      if (t.verdict === 'not_good' || t.verdict === 'copied') out.verdict = t.verdict;
+    } else if (typeof t.refused === 'string' && t.refused) {
+      out.refused = t.refused.slice(0, 300);      // no free answer: the reason, and Continue in Claude carries it
+    }
+    return out;
+  }
+
+  function chatTurns(list) {
+    var out = [];
+    (Array.isArray(list) ? list : []).forEach(function (t) { var c = chatTurn(t); if (c) out.push(c); });
+    return out.slice(-CHAT_TURNS_MAX);
+  }
+
+  // The turns that go with a follow-up: answered turns only (a refused question has no answer), newest first, at most
+  // PRIOR_TURNS_MAX and PRIOR_CHARS_MAX (the server's free brain counts "role: " too, so that is counted here).
+  // {turns: [{role, text}] oldest first, dropped: how many earlier turns were left out}.
+  function threadPrior(list) {
+    var usable = [];
+    (Array.isArray(list) ? list : []).forEach(function (t) {
+      var c = chatTurn(t);
+      if (c && !c.refused) usable.push({ role: c.role, text: c.text });
+    });
+    var kept = [], total = 0;
+    for (var i = usable.length - 1; i >= 0 && kept.length < PRIOR_TURNS_MAX; i--) {
+      total += usable[i].text.length + usable[i].role.length + 2;
+      if (total > PRIOR_CHARS_MAX) break;
+      kept.unshift(usable[i]);
+    }
+    return { turns: kept, dropped: usable.length - kept.length };
+  }
+
+  // The panel's one plain line when the thread was too long to send whole.
+  function priorNote(p) {
+    if (!p || !p.dropped) return '';
+    if (!p.turns.length) return 'The earlier messages are too long to send, so this question went on its own.';
+    return 'This chat is long, so only the last ' + p.turns.length + (p.turns.length === 1 ? ' message' : ' messages') +
+      ' went with this question.';
+  }
+
+  function chatTitle(turns) {
+    var first = chatTurns(turns).filter(function (t) { return t.role === 'user'; })[0];
+    if (!first) return 'New chat';
+    return cut(first.text.split('\n').filter(function (l) { return l.trim(); })[0].replace(/\s+/g, ' ').trim(), 60);
+  }
+
+  // What Continue in Claude types into the message box (never sent, never Enter): his first question, then the free
+  // answer as a draft he already has (with follow-ups, a compact transcript ending with the latest answer in full),
+  // then an empty line for what he wants changed. A follow-up that got no free answer (judged for Claude, private, or
+  // no answer) closes the text instead, so Claude gets that question.
+  function continueText(turns) {
+    var list = chatTurns(turns);
+    var firstIdx = -1;
+    for (var i = 0; i < list.length; i++) { if (list[i].role === 'user') { firstIdx = i; break; } }
+    if (firstIdx < 0) return '';
+    var first = cut(list[firstIdx].text, 16000);
+    var rest = list.slice(firstIdx + 1);
+    var last = rest.length ? rest[rest.length - 1] : null;
+    var pending = last && last.role === 'user' ? last.text : '';
+    if (pending) rest = rest.slice(0, -1);
+    var latest = -1;
+    for (var j = rest.length - 1; j >= 0; j--) { if (rest[j].role === 'assistant') { latest = j; break; } }
+    if (latest < 0) return first + (pending ? '\n\n' + pending : '\n\n');
+    rest = rest.slice(0, latest + 1).filter(function (t) { return !t.refused; });
+    var body;
+    if (rest.length === 1) {
+      body = 'Here is a draft I already have (from a free model):\n' + rest[0].text;
+    } else {
+      body = 'Here is a draft I already have (from a free model), with my follow-ups:\n' + rest.map(function (t, k) {
+        if (k === rest.length - 1) return 'Free model (latest):\n' + t.text;
+        return (t.role === 'user' ? 'Me: ' : 'Free model: ') + cut(t.text.replace(/\s*\n\s*/g, ' '), EARLIER_CUT);
+      }).join('\n');
+    }
+    var text = first + '\n\n' + body + '\n\n' + (pending ? cut(pending, 8000) : '');
+    return text.length > CONTINUE_MAX ? text.slice(0, CONTINUE_MAX) : text;
+  }
+
+  function chatThread(t) {
+    if (!t || typeof t !== 'object' || typeof t.id !== 'string' || !/^[a-z0-9]{6,40}$/.test(t.id)) return null;
+    var turns = chatTurns(t.turns);
+    if (!turns.length) return null;
+    var updated = typeof t.updated === 'number' && isFinite(t.updated) ? t.updated : 0;
+    var created = typeof t.created === 'number' && isFinite(t.created) ? t.created : updated;
+    return { id: t.id, title: chatTitle(turns), created: created, updated: updated, turns: turns };
+  }
+
+  // The stored threads, cleaned: newest first, CHAT_MAX_THREADS at most, none older than CHAT_MAX_DAYS, the total size
+  // capped. {threads, current} where current names a kept thread or is null.
+  function chatClean(store, now) {
+    var s = store && typeof store === 'object' ? store : {};
+    var limit = (typeof now === 'number' ? now : 0) - CHAT_MAX_DAYS * DAY_MS;
+    var seen = {};
+    var threads = (Array.isArray(s.threads) ? s.threads : []).map(chatThread).filter(function (t) {
+      if (!t || seen[t.id] || t.updated < limit) return false;
+      seen[t.id] = true;
+      return true;
+    });
+    threads.sort(function (a, b) { return b.updated - a.updated; });
+    threads = threads.slice(0, CHAT_MAX_THREADS);
+    while (threads.length > 1 && JSON.stringify(threads).length > CHAT_CHARS_MAX) threads.pop();
+    var current = typeof s.current === 'string' && seen[s.current] && threads.some(function (t) { return t.id === s.current; })
+      ? s.current : null;
+    return { threads: threads, current: current };
+  }
+
+  // Put one thread in the store (new or changed) and make it the current one. A temporary chat's thread is never kept.
+  function chatPut(store, thread, now) {
+    var clean = chatClean(store, now);
+    if (!thread || thread.temp) return clean;
+    var t = chatThread({ id: thread.id, created: thread.created || now, updated: now, turns: thread.turns });
+    if (!t) return clean;
+    var threads = clean.threads.filter(function (x) { return x.id !== t.id; });
+    threads.unshift(t);
+    return chatClean({ threads: threads, current: t.id }, now);
   }
 
   function normalizeSwitch(s) {
@@ -696,7 +839,11 @@
     memoryRows: memoryRows, markParts: markParts, memoryOpen: memoryOpen, memPageUrl: memPageUrl,
     normalizeFree: normalizeFree, freeLine: freeLine, freeReply: freeReply, FREE_KINDS: FREE_KINDS,
     normalizeBrain: normalizeBrain, brainWords: brainWords, mergeBrain: mergeBrain, priorTurns: priorTurns,
-    TURNS_MAX: TURNS_MAX, TURN_CHARS: TURN_CHARS
+    TURNS_MAX: TURNS_MAX, TURN_CHARS: TURN_CHARS,
+    CHAT_KEY: CHAT_KEY, CHAT_MAX_THREADS: CHAT_MAX_THREADS, CHAT_MAX_DAYS: CHAT_MAX_DAYS, PRIOR_TURNS_MAX: PRIOR_TURNS_MAX,
+    PRIOR_CHARS_MAX: PRIOR_CHARS_MAX, CONTINUE_MAX: CONTINUE_MAX, CHAT_TEXT_MAX: CHAT_TEXT_MAX,
+    chatTurn: chatTurn, chatTurns: chatTurns, threadPrior: threadPrior, priorNote: priorNote, chatTitle: chatTitle,
+    continueText: continueText, chatClean: chatClean, chatPut: chatPut
   };
   root.RelayLogic = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

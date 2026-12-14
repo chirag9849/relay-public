@@ -22,7 +22,7 @@ def run(ev, cfg=None):
     return h.lean(ev, cfg, out, rec)
 
 
-SEARCH = "Find where the wake check timeout is set in jarvis/listener.py and list the lines. Do not edit anything."
+SEARCH = "Find where the wake check timeout is set in voice/listener.py and list the lines. Do not edit anything."
 
 
 class LeanTests(unittest.TestCase):

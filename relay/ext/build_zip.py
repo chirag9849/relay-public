@@ -20,7 +20,9 @@ CONFIG = EXT.parent / "config.json"
 DIST = EXT / "dist"
 ZIP = DIST / "relay-brave.zip"
 ICONS = ("icon16.png", "icon32.png", "icon48.png", "icon128.png")   # the Relay mark the owner picked (option C, 4 Dec 2026)
-FILES = ("manifest.json", "background.js", "content.js", "chip.css", "engine.js", "logic.js", "policy.json") + ICONS
+# The Relay Free Chat page (14 Dec 2026): the manifest's side_panel, also opened as a small window where there is none
+FREE_CHAT = ("freechat.html", "freechat.js", "freechat.css")
+FILES = ("manifest.json", "background.js", "content.js", "chip.css", "engine.js", "logic.js", "policy.json") + FREE_CHAT + ICONS
 FIXED_TIME = (2026, 11, 27, 0, 0, 0)
 
 
@@ -41,6 +43,9 @@ def check() -> str:
         listed.update(cs.get("js", []))
         listed.update(cs.get("css", []))
     listed.update((manifest.get("icons") or {}).values())
+    page = (manifest.get("side_panel") or {}).get("default_path")
+    if page:
+        listed.add(page)
     for name in listed:
         if name not in FILES:
             raise SystemExit(f"manifest uses {name}, which the zip would not contain")
