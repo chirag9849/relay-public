@@ -4,6 +4,12 @@ Versions (v0.x.y) are this repository's releases; "Relay 4.x" and "Relay 5.0" ar
 that mention Update Relay, activation or Relay Kit are about copies installed from an invite; the public installers
 run without a PIN.
 
+## v0.4.4 - 2026-12-21 (Relay 5.3)
+- Mac: the Relay app is built again during install. Some names in its script clashed with words AppleScript keeps for
+  itself, so the build failed. If it ever fails again, the installer now shows the reason.
+- Windows, from source: the game watcher no longer takes Wallpaper Engine's programs for a game, so the wallpaper does
+  not close the local AI. The list is `exclude` in `relay/games.json`.
+
 ## v0.4.3 - 2026-12-14 (Relay 5.3)
 - Free answer follow-ups: the Free answer panel now has its own box. Ask a follow-up with Ctrl+Enter or the Ask button
   (plain Enter is a new line). The last few turns go with it, and each reply names its model and has its own "Not good".

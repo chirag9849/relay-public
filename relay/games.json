@@ -1,5 +1,15 @@
 {
   "extra_roots": [],
   "names": [],
-  "exclude": []
+  "exclude": [
+    "*wallpaper*",
+    "apputil32.exe",
+    "diagnostics32.exe",
+    "diagnostics64.exe",
+    "resourcecompiler*.exe",
+    "steamredownloadfixer*.exe",
+    "winrtutil*.exe",
+    "sheep.exe",
+    "microsoftedgewebview2setup.exe"
+  ]
 }
