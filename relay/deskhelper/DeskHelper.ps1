@@ -1013,9 +1013,9 @@ function Get-HeatLevels($cells, $models, $efforts) {
     return $out
 }
 
-# The background for each distance from the pick: the bright Sui blue at d = 0, then four fading steps.
+# The background for each distance from the pick: a bright blue at d = 0 (dark enough for its words), then four fading steps.
 function Get-HeatColor([double]$t) {
-    $rgb = @(@(30, 108, 255), @(24, 84, 200), @(19, 63, 150), @(15, 43, 100), @(11, 25, 55))[[int][Math]::Round(4 * (1 - $t))]
+    $rgb = @(@(26, 99, 238), @(24, 84, 200), @(19, 63, 150), @(15, 43, 100), @(11, 25, 55))[[int][Math]::Round(4 * (1 - $t))]
     return [System.Drawing.Color]::FromArgb($rgb[0], $rgb[1], $rgb[2])
 }
 

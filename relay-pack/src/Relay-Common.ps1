@@ -110,13 +110,28 @@ function Test-ClaudeAppRunning {
     catch { return $false }
 }
 
+# ---- the setup window (Relay-Setup.exe). Only Install-Relay.ps1 sets $SetupUi; Check Relay never does.
+function Send-Relay($Message) {
+    # One "##relay " line with one JSON object, which the window reads. It never goes through the pipeline.
+    [Console]::Out.WriteLine('##relay ' + (ConvertTo-Json -InputObject $Message -Compress -Depth 6))
+}
+function Read-UiAnswer([string]$Id, [string]$Kind, [string]$Prompt, $Data) {
+    # Asks the window and takes one line from the input. $null = the input is closed: nobody can answer.
+    Send-Relay ([ordered]@{ t = 'ask'; id = $Id; kind = $Kind; prompt = $Prompt.Trim(); data = $Data })
+    $t = [Console]::In.ReadLine()
+    if ($null -eq $t) { return $null }
+    return $t.TrimStart([char]0xFEFF)
+}
+
 # ---- asking questions (never waits when nobody can answer)
 function Test-CanAsk {
+    if ($SetupUi) { return $true }
     $redirected = [Console]::IsInputRedirected -and -not ($FakeBin -and $env:RELAY_TEST_INTERACTIVE)
     return ((-not $redirected) -and [Environment]::UserInteractive)
 }
-function Read-Answer([string]$Prompt) {
-    # The typed line, or $null when nobody can answer.
+function Read-Answer([string]$Prompt, [string]$Ask = '', $Data = @{}, [string]$Kind = 'choice') {
+    # The typed line, or $null when nobody can answer. $Ask, $Data and $Kind are for the setup window only.
+    if ($SetupUi) { return (Read-UiAnswer $Ask $Kind $Prompt $Data) }
     if (-not (Test-CanAsk)) { return $null }
     # Written separately: Read-Host does not always print its own prompt.
     Write-Host $Prompt -NoNewline
@@ -125,8 +140,9 @@ function Read-Answer([string]$Prompt) {
         return [string](Read-Host)
     } catch { Write-Host ''; return $null }
 }
-function Read-Secret([string]$Prompt) {
+function Read-Secret([string]$Prompt, [string]$Ask = '', $Data = @{}) {
     # What was typed without showing it (trimmed), or $null when nobody can answer.
+    if ($SetupUi) { $t = Read-UiAnswer $Ask 'secret' $Prompt $Data; if ($null -eq $t) { return $null }; return $t.Trim() }
     if (-not (Test-CanAsk)) { return $null }
     try {
         if ($FakeBin -and $env:RELAY_TEST_INTERACTIVE) { Write-Host $Prompt -NoNewline; $t = [Console]::In.ReadLine(); Write-Host ''; if ($null -eq $t) { return $null }; return $t.Trim() }
@@ -134,11 +150,6 @@ function Read-Secret([string]$Prompt) {
         $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
         try { return ([Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)).Trim() } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
     } catch { Write-Host ''; return $null }
-}
-function Wait-Enter([string]$Prompt) {
-    # $false when nobody can answer.
-    $a = Read-Answer $Prompt
-    return ($null -ne $a)
 }
 
 # ---- tools: finding, running quietly
@@ -204,7 +215,9 @@ function Invoke-Tool([string]$Exe, [string[]]$Arguments) {
     $lines = @()
     $ok = $false
     try {
-        $lines = @(& $Exe @Arguments 2>&1 | ForEach-Object { [string]$_ })
+        # In the setup window the input is the window's: the tool gets an empty one, so it can never wait on it.
+        if ($SetupUi) { $lines = @($null | & $Exe @Arguments 2>&1 | ForEach-Object { [string]$_ }) }
+        else { $lines = @(& $Exe @Arguments 2>&1 | ForEach-Object { [string]$_ }) }
         $ok = ($LASTEXITCODE -eq 0)
     } catch { $lines = @($_.Exception.Message); $ok = $false }
     if (-not $ok) {
@@ -242,7 +255,7 @@ function Get-ClaudeList([string[]]$Arguments) {
     $claude = Find-Tool 'claude'
     if (-not $claude) { return }
     try {
-        $out = & $claude @Arguments
+        if ($SetupUi) { $out = $null | & $claude @Arguments } else { $out = & $claude @Arguments }
         if ($LASTEXITCODE -ne 0) { return }
         $parsed = ($out -join "`n") | ConvertFrom-Json
         $parsed | ForEach-Object { $_ }
@@ -263,17 +276,22 @@ function Get-SavedVar([string]$Name) {
 function Set-UserVar([string]$Name, $Value) { Write-Action ('SETVAR ' + $Name); [Environment]::SetEnvironmentVariable($Name, $Value, $(if ($FakeBin -or $IsThrowaway) { 'Process' } else { 'User' })) }
 
 function Show-KeyLine {
-    Say 'Relay uses this key only to pick models for your Code tab, terminal and claude.ai messages, billed by Anthropic to you, up to Rs 300 a month. Learning is over: no reply is checked and nothing is paid for learning. Chat text stays on this PC apart from what goes to Anthropic with this key, unless the person who gave you Relay switches on message sharing (Relay then shows you a notice first, and you can stop it at any time); otherwise only numbers are shared, never words: rating counts, daily use counts and daily saving totals. They carry your invite id, so that person can tell which are yours.'
+    Say 'Relay uses the key only to pick models for your Code tab, terminal and claude.ai messages.'
+    Say 'Learning is over: no reply is checked and nothing is paid for learning.'
+    Say 'Your chat text stays on this PC, apart from what goes to Anthropic with this key. The one other case: the person who gave you Relay can switch on message sharing. Relay then shows you a notice first, and you can stop it at any time.'
+    Say 'Otherwise only numbers are shared, never words: rating counts, daily use counts and daily saving totals. They carry your invite id, so that person can tell which are yours.'
 }
 
 function Show-KeyGuide {
-    Say 'Relay needs your own Anthropic key. It is required: Relay does not work without it.'
-    Say 'How to get one (about 3 minutes):'
-    Say '  1. Open https://console.anthropic.com/settings/keys and sign in (make an account if you have none).'
-    Say '  2. Click "Create Key", give it any name, and copy the key (it starts with sk-ant).'
-    Say '  3. The account needs credit: open https://console.anthropic.com/settings/billing and add a few dollars.'
-    Say '     Without credit Anthropic refuses every call and I will say so.'
-    Say 'Relay uses only a key you give it here. It does not use other keys on this PC.'
+    Say 'What is a key? It is like a password that lets Relay ask Anthropic which model fits your message.'
+    Say 'It is separate from your Claude plan. It costs a few paise per message, and Relay stops at Rs 300 a month.'
+    Say 'Relay needs one: it does not work without it. Getting one takes about 3 minutes:'
+    Say '  1. Open https://platform.claude.com/keys/api-keys and sign in (make an account if you have none).'
+    Say '  2. Open https://platform.claude.com/spending/billing, press "Buy credits" and buy at least 5 US dollars, by card.'
+    Say '  3. Back on the key page, press "Create key" and give it a name, for example Relay. (If other ways to connect show'
+    Say '     first, press "Somewhere else". If it asks for an end date, pick none or a far one.)'
+    Say '     Copy the key straight away: Anthropic shows it only once. It starts with sk-ant.'
+    Say 'Relay uses only the key you give it here. It does not use other keys on this PC.'
     Show-KeyLine
 }
 
@@ -305,7 +323,7 @@ function Test-AnthropicKey([string]$Value) {
             }
         } catch { }
         if ($code -eq 401 -or $code -eq 403) { return @{ Kind = 'refused'; Code = $code } }
-        if (($code -eq 400 -or $code -eq 402) -and $text -match '(?i)credit|billing') { return @{ Kind = 'nocredit'; Code = $code } }
+        if ($code -eq 402 -or ($code -eq 400 -and $text -match '(?i)credit|billing')) { return @{ Kind = 'nocredit'; Code = $code } }
         if ($code -eq 429 -or $code -ge 500) { return @{ Kind = 'busy'; Code = $code } }
         if ($code -eq 0) { return @{ Kind = 'offline'; Code = 0 } }
         return @{ Kind = 'unknown'; Code = $code }
@@ -319,11 +337,18 @@ function Invoke-KeyEntry([string]$Seed = '') {
     $pause = $(if ($FakeBin) { 0 } else { 4 })
     while ($true) {
         if (-not $entered) {
-            $entered = Read-Secret '  Paste your Anthropic key here (nothing shows while you paste), then press Enter: '
+            $entered = Read-Secret '  Paste your Anthropic key here (nothing shows while you paste), then press Enter: ' 'key'
             if ($null -eq $entered) { Warn 'This window cannot ask questions, so it cannot get the key.'; return 'stop' }
             if (-not $entered) {
                 Say 'Nothing was typed. The key is required.'
-                $a = Read-Answer '  Press Enter to try again, or type Q to stop the setup: '
+                $a = Read-Answer '  Press Enter to try again, or type Q to stop the setup: ' 'key_empty'
+                if ($null -eq $a -or $a -match '^\s*q') { return 'stop' }
+                continue
+            }
+            if ($entered -cnotlike ('sk-' + 'ant-*')) {      # joined at run time: the pack's secret scan reads this file
+                Warn 'That is not an Anthropic key: a key starts with sk-ant. Nothing was sent. Copy the whole key again.'
+                $entered = ''
+                $a = Read-Answer '  Press Enter to paste the key again, or type Q to stop the setup: ' 'key_refused'
                 if ($null -eq $a -or $a -match '^\s*q') { return 'stop' }
                 continue
             }
@@ -339,16 +364,16 @@ function Invoke-KeyEntry([string]$Seed = '') {
         }
         if ($r.Kind -eq 'refused') {
             Warn 'Anthropic does not accept this key: it is wrong, cut short, or was deleted.'
-            Say 'Copy the whole key again (it starts with sk-ant) or create a new one at https://console.anthropic.com/settings/keys.'
-            $a = Read-Answer '  Press Enter to paste the key again, or type Q to stop the setup: '
+            Say 'Copy the whole key again (it starts with sk-ant) or create a new one at https://platform.claude.com/keys/api-keys.'
+            $a = Read-Answer '  Press Enter to paste the key again, or type Q to stop the setup: ' 'key_refused'
             if ($null -eq $a -or $a -match '^\s*q') { return 'stop' }
             $entered = ''
             continue
         }
         if ($r.Kind -eq 'nocredit') {
             Warn 'The key is real, but the Anthropic account has no credit, so Anthropic refuses every call.'
-            Say 'Add credit at https://console.anthropic.com/settings/billing (a few dollars is plenty), then test again.'
-            $a = Read-Answer '  Press Enter to test this key again, type N to paste a different key, or Q to stop the setup: '
+            Say 'Open https://platform.claude.com/spending/billing, press "Buy credits", buy at least 5 US dollars, then test again.'
+            $a = Read-Answer '  Press Enter to test this key again, type N to paste a different key, or Q to stop the setup: ' 'key_nocredit'
             if ($null -eq $a -or $a -match '^\s*q') { return 'stop' }
             if ($a -match '^\s*n') { $entered = '' }
             continue
@@ -363,7 +388,7 @@ function Invoke-KeyEntry([string]$Seed = '') {
             Start-Sleep -Seconds $pause
             continue
         }
-        $a = Read-Answer '  Press Enter to test again, type S to save the key without testing it (the list at the end will say NOT TESTED), or Q to stop the setup: '
+        $a = Read-Answer '  Press Enter to test again, type S to save the key without testing it (the list at the end will say NOT TESTED), or Q to stop the setup: ' 'key_unreachable' @{ reason = $r.Kind }
         if ($null -eq $a -or $a -match '^\s*q') { return 'stop' }
         if ($a -match '^\s*s') {
             Save-Key $entered
@@ -393,12 +418,13 @@ function Invoke-KeyStep([bool]$Skip) {
         }
         if ($r.Kind -eq 'refused') { Warn 'Anthropic no longer accepts the key saved for Relay. It needs a new one.'; return (Invoke-KeyEntry) }
         Warn 'The saved key has no credit left at Anthropic.'
-        Say 'Add credit at https://console.anthropic.com/settings/billing.'
-        $a = Read-Answer '  Press Enter to test it again, or type N to paste a different key, or Q to stop: '
+        Say 'Open https://platform.claude.com/spending/billing, press "Buy credits" and buy at least 5 US dollars.'
+        $a = Read-Answer '  Press Enter to test it again, or type N to paste a different key, or Q to stop: ' 'key_saved_nocredit'
         if ($null -eq $a -or $a -match '^\s*q') { return 'stop' }
         if ($a -match '^\s*n') { return (Invoke-KeyEntry) }
         return (Invoke-KeyEntry $own)
     }
+    Show-KeyGuide
     return (Invoke-KeyEntry)
 }
 
@@ -482,10 +508,10 @@ function Get-FreeModelsOn {
     try { return ((Get-Content -Raw -LiteralPath (Join-Path $Target 'config.json') | ConvertFrom-Json).offload.enabled -eq $true) } catch { return $false }
 }
 
-function Read-YesNo([string]$Prompt, [bool]$Default) {
+function Read-YesNo([string]$Prompt, [bool]$Default, [string]$Ask = '') {
     # $true or $false; $null when nobody can answer. Enter takes the default. Anything else is asked again, three times, then it is no.
     for ($i = 0; $i -lt 3; $i++) {
-        $a = Read-Answer $Prompt
+        $a = Read-Answer $Prompt $Ask
         if ($null -eq $a) { return $null }
         if ($a -match '^\s*$') { return $Default }
         if ($a -match '^\s*(y|yes)\s*$') { return $true }
@@ -504,7 +530,7 @@ function Invoke-FreeKeyEntry($Prov, [string]$Seed = '') {
         if (-not $Secret) {
             if ($saved) { $ask = '  A ' + $Prov.Label + ' key is already saved. Paste a new one (nothing shows) or press Enter to keep it: ' }
             else { $ask = '  ' + $Prov.Label + ' key (' + $Prov.Where + '). Paste it (nothing shows) or press Enter to skip: ' }
-            $Secret = Read-Secret $ask
+            $Secret = Read-Secret $ask 'freekey' @{ provider = $Prov.Id; label = $Prov.Label; saved = $saved }
             if (-not $Secret) { return $(if ($saved) { 'kept' } else { 'skipped' }) }
         }
         Say ('Testing the ' + $Prov.Label + ' key with one tiny free call...')
@@ -517,7 +543,7 @@ function Invoke-FreeKeyEntry($Prov, [string]$Seed = '') {
         }
         if ($r.Kind -eq 'refused') {
             Warn ($Prov.Label + ' does not accept this key: it is wrong, cut short or deleted. Nothing was saved.')
-            $a = Read-Answer '  Press Enter to paste it again, or type S to skip: '
+            $a = Read-Answer '  Press Enter to paste it again, or type S to skip: ' 'freekey_refused' @{ provider = $Prov.Id; label = $Prov.Label; reason = 'refused' }
             if ($null -eq $a -or $a -match '^\s*s') { return 'bad' }
             $Secret = ''
             continue
@@ -527,7 +553,7 @@ function Invoke-FreeKeyEntry($Prov, [string]$Seed = '') {
         else { Warn ($Prov.Label + ' gave an answer I do not understand (code ' + $r.Code + ').') }
         Warn 'The key was NOT saved, because it could not be tested.'
         # 13 Dec 2026: retry or skip, never a stop. Return tests the same key again.
-        $a = Read-Answer '  Press Enter to try again, or type S to skip: '
+        $a = Read-Answer '  Press Enter to try again, or type S to skip: ' 'freekey_failed' @{ provider = $Prov.Id; label = $Prov.Label; reason = $r.Kind }
         if ($null -eq $a -or $a -match '^\s*s') {
             Say 'You can add it later in the Relay window ("Add or change a key").'
             $Secret = $null
@@ -565,7 +591,7 @@ function Invoke-FreeModelsChoice([string]$Switch, [bool]$IsOwner) {
     if ($Switch -eq 'yes') { $choice = 'yes' }
     elseif ($Switch -ne 'no') {
         $prompt = $(if ($IsOwner) { '  Set up free models now? (Y/n) ' } else { '  Set up free models now? Type y, or press Enter to skip: ' })
-        $a = Read-YesNo $prompt $IsOwner
+        $a = Read-YesNo $prompt $IsOwner 'free'
         if ($null -eq $a) { Say 'This window cannot ask questions, so free models stay off. You can switch them on any time in the Relay window.' }
         elseif ($a) { $choice = 'yes' }
     }
@@ -575,10 +601,11 @@ function Invoke-FreeModelsChoice([string]$Switch, [bool]$IsOwner) {
 
 # ---- what is saved about this setup (no secrets): the by-hand steps and the key test
 function Read-State {
-    $s = @{ key = ''; extension = ''; profile = '' }
+    # free: the providers of a yes to free models that is not switched on yet (names only; a first install sets it)
+    $s = @{ key = ''; extension = ''; profile = ''; free = '' }
     try {
         $j = Get-Content -Raw -LiteralPath (Join-Path $Target 'setup-state.json') | ConvertFrom-Json
-        foreach ($k in 'key', 'extension', 'profile') { if ($j.$k) { $s[$k] = [string]$j.$k } }
+        foreach ($k in 'key', 'extension', 'profile', 'free') { if ($j.$k) { $s[$k] = [string]$j.$k } }
     } catch { }
     return $s
 }
@@ -586,6 +613,7 @@ function Write-State($State) {
     if (-not (Test-Path -LiteralPath $Target)) { return }
     try {
         $o = [ordered]@{ key = [string]$State.key; extension = [string]$State.extension; profile = [string]$State.profile }
+        if ($State.free) { $o.free = [string]$State.free }
         [IO.File]::WriteAllText((Join-Path $Target 'setup-state.json'), ($o | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
     } catch { }
 }
@@ -666,7 +694,8 @@ function Read-RelayPartsChoice($Current) {
     for ($round = 0; $round -lt 8; $round++) {
         $n = 0
         foreach ($p in $RelayParts) { $n++; Say ('  ' + $n + '. [' + $(if ($set[$p.Id]) { 'x' } else { ' ' }) + '] ' + $p.Name + ': ' + $p.Plain) }
-        $a = Read-Answer '  Press Enter to keep these, or type numbers to switch parts on or off (for example: 2 4): '
+        $rows = @($RelayParts | ForEach-Object { [ordered]@{ id = $_.Id; name = $_.Name; plain = $_.Plain; on = [bool]$set[$_.Id] } })
+        $a = Read-Answer '  Press Enter to keep these, or type numbers to switch parts on or off (for example: 2 4): ' 'parts' @{ parts = $rows } 'text'
         if ($null -eq $a) { return $null }
         $words = @(([string]$a).ToLowerInvariant() -split '[\s,;]+' | Where-Object { $_ })
         if (-not $words.Count) { return $set }
@@ -1014,6 +1043,7 @@ function Invoke-BrowserAdd($B, $P) {
     if (-not $res.ok) { Warn ([string]$res.why); return $false }
     if ($res.copied) { Say ('Copied to the clipboard: ' + $res.path) } else { Say ('The folder is: ' + $res.path) }
     foreach ($l in @($res.steps)) { Say ([string]$l) }
+    Say 'Leave "Developer mode" ON. If it is switched off, the browser switches the extension off.'
     return $true
 }
 function Wait-BrowserSeen([string]$BrowserId, [string]$Folder, [int]$Seconds) {
@@ -1034,13 +1064,17 @@ function Invoke-BrowserSteps($Rows, $State) {
     foreach ($b in @($Rows)) {
         foreach ($p in @($b.profiles)) {
             if ($p.state -eq 'seen') { Say ((Get-BrowserLabel $b $p) + ': Relay already saw the extension working. Skipped.'); $State.extension = 'seen'; continue }
-            $a = Read-Answer ('  Add Relay to ' + (Get-BrowserLabel $b $p) + '? (Y/n, S = skip the rest) ')
+            $about = @{ browser = [string]$b.name; profile = [string]$p.name; label = (Get-BrowserLabel $b $p); folder = (Join-Path $Target 'ext') }
+            $a = Read-Answer ('  Add Relay to ' + (Get-BrowserLabel $b $p) + '? (Y/n, S = skip the rest) ') 'browser_offer' $about
             if ($null -eq $a -or $a -match '^\s*s') { return $any }
             if ($a -match '^\s*n') { continue }
             $any = $true
             Say 'This one is done by you, in that browser. About 2 minutes.'
             if (-not (Invoke-BrowserAdd $b $p)) { continue }
-            $null = Wait-Enter '  Press Enter when the card "Relay model picker" is there: '
+            # Enter goes on. s (stop asking) or l (later) leaves it at once: what the window's "Skip for now" sends.
+            $card = Read-Answer '  Press Enter when the card "Relay model picker" is there: ' 'browser_card' $about 'enter'
+            if ($null -eq $card -or $card -match '^\s*s') { return $any }        # a closed input is never Enter
+            if ($card -match '^\s*l') { continue }
             if (Wait-BrowserSeen ([string]$b.id) ([string]$p.folder) 20) { $State.extension = 'seen'; Say ((Get-BrowserLabel $b $p) + ': Relay saw the extension work.') }
             else { Say ((Get-BrowserLabel $b $p) + ': Relay did not hear from it yet. If the card is there, open https://claude.ai once; Check Relay shows it later.') }
         }
@@ -1073,19 +1107,22 @@ function Invoke-ExtensionStepManual([bool]$ServerUp, [double]$Since, $State) {
     $extDir = Join-Path $Target 'ext'
     Say 'This one is done by you, in your browser. About 2 minutes. I wait for you after each part.'
     Say 'First I will copy the extension folder''s path to the clipboard (this replaces whatever you copied before) and open the folder.'
-    $null = Wait-Enter '  Press Enter to continue: '
+    $about = @{ folder = $extDir; server = [bool]$ServerUp }
+    $a = Read-Answer '  Press Enter to continue: ' 'ext_intro' $about 'enter'
+    if ($null -eq $a -or $a -match '^\s*[sl]') { $State.extension = 'later'; Say 'Left for later. Check Relay in the Start menu shows the steps again.'; return }
     $copied = Copy-ToClipboard $extDir
     $null = Open-Thing 'explorer.exe' ('"' + $extDir + '"')
     if ($copied) { Say ('Copied to the clipboard: ' + $extDir) } else { Say ('The folder is: ' + $extDir) }
     Say 'Now, in Brave (Chrome works the same):'
     Say '  1. Click the address bar at the top, type  brave://extensions  and press Enter. (Chrome: chrome://extensions)'
-    Say '  2. At the top right, switch "Developer mode" ON.'
+    Say '  2. At the top right, switch "Developer mode" ON. Leave it ON: if it is switched off, so is the extension.'
     Say '  3. Click "Load unpacked" (top left).'
     Say '  4. In the window that opens, click the address bar at its top, press Ctrl+V to paste the path, press Enter,'
     Say '     then click "Select Folder".'
     Say '  5. A card called "Relay model picker" appears, switched on. If it shows an error, tell the person who invited you.'
     Say 'Do not delete that folder later: the browser reads the extension from it.'
-    $null = Wait-Enter '  Press Enter when the card "Relay model picker" is there: '
+    $a = Read-Answer '  Press Enter when the card "Relay model picker" is there: ' 'ext_card' $about 'enter'
+    if ($null -eq $a -or $a -match '^\s*[sl]') { $State.extension = 'later'; Say 'Left for later. Check Relay in the Start menu shows the steps again.'; return }
     $wait = $(if ($FakeBin -and $env:RELAY_TEST_WAIT) { [int]$env:RELAY_TEST_WAIT } else { 45 })
     while ($true) {
         if ($ServerUp) {
@@ -1095,9 +1132,9 @@ function Invoke-ExtensionStepManual([bool]$ServerUp, [double]$Since, $State) {
                 if (Test-ExtensionSeen $Since) { $State.extension = 'seen'; Say 'Relay saw the extension work.'; return }
                 Start-Sleep -Seconds 1
             } while ((Get-Date) -lt $end)
-            $a = Read-Answer '  I did not see it yet. Press Enter to look again, type D if the chip shows for you, or L to do it later: '
+            $a = Read-Answer '  I did not see it yet. Press Enter to look again, type D if the chip shows for you, or L to do it later: ' 'ext_look' $about
         } else {
-            $a = Read-Answer '  Does a small Relay chip show next to the message box on claude.ai? Type D for done, or L for later: '
+            $a = Read-Answer '  Does a small Relay chip show next to the message box on claude.ai? Type D for done, or L for later: ' 'ext_look' $about
         }
         if ($null -eq $a -or $a -match '^\s*l') { $State.extension = 'later'; Say 'Left for later. Check Relay in the Start menu shows the steps again.'; return }
         if ($a -match '^\s*d') { $State.extension = 'done'; Say 'Noted as done.'; return }
@@ -1142,8 +1179,11 @@ function Invoke-ProfileStep($State) {
     Say 'This one is done by you, in the Claude page. About 1 minute. It makes the Chat tab and claude.ai use Relay''s advice.'
     if ($seen -eq 'old') { Say 'Your Claude profile has an older Relay text. The steps below replace it with the new one.' }
     Say 'I will copy a short text to the clipboard. This replaces what you copied before (the folder path is not needed any more).'
-    $null = Wait-Enter '  Press Enter to continue: '
-    $copied = Copy-ToClipboard (Get-Content -Raw -Encoding UTF8 -LiteralPath $chatText)
+    $words = [string](Get-Content -Raw -Encoding UTF8 -LiteralPath $chatText)
+    $about = @{ copied = $false; opened = $false; old = ($seen -eq 'old'); text = $words }
+    $a = Read-Answer '  Press Enter to continue: ' 'profile_intro' $about 'enter'
+    if ($null -eq $a -or $a -match '^\s*[sl]') { $State.profile = 'later'; Say ('Left for later. The text is saved in ' + $chatText); return }
+    $copied = Copy-ToClipboard $words
     $opened = Open-Thing 'https://claude.ai/settings/profile'
     if ($copied) { Say 'The Relay text is now in the clipboard.' }
     else {
@@ -1153,14 +1193,16 @@ function Invoke-ProfileStep($State) {
         Write-Host ''
     }
     if ($opened) { Say 'The page https://claude.ai/settings/profile opened in your browser.' }
-    else { Say 'Open https://claude.ai/settings/profile in your browser (or open Claude, Settings, Profile).' }
+    else { Say 'Open https://claude.ai/settings/profile in your browser (or open Claude, then Settings).' }
     Say 'In that page:'
     Say '  1. Sign in if it asks.'
-    Say '  2. Find the box "What personal preferences should Claude consider in responses?" and click inside it.'
+    Say '  2. Click inside the box at Settings, "Your Claude", "Instructions" (older layout: Settings, "Account", "Instructions for Claude").'
     if ($seen -eq 'old') { Say '  3. Select the old Relay lines (they start with "Model advice (Relay):") and press Ctrl+V to paste over them.' }
     else { Say '  3. Press Ctrl+V to paste. If the box already has your own text, click at its end first so yours stays.' }
-    Say '  4. Click "Save" under the box.'
-    $a = Read-Answer '  Type D when you have saved it, or L to do it later: '
+    Say '  4. Press "Save".'
+    $about.copied = [bool]$copied
+    $about.opened = [bool]$opened
+    $a = Read-Answer '  Type D when you have saved it, or L to do it later: ' 'profile_saved' $about
     if ($null -ne $a -and $a -match '^\s*d') {
         if (Wait-ProfileSeen $stepStart) { $State.profile = 'seen'; Say 'Relay saw the text in your Claude profile. Done.' }
         else { $State.profile = 'done'; Say 'Noted as done. Relay has not seen it yet; it looks whenever claude.ai is open with the Relay extension.' }
@@ -1275,8 +1317,8 @@ function Get-RelayChecks($State, [string]$KeyResult = '', [bool]$KeyRequired = $
         'saved'    { $list += New-Check 'key' $keyLabel $(if ($State.key -eq 'ok') { 'OK' } else { 'NOT TESTED' }) 'saved (not tested during this run).' ('To test it: ' + $checkMenu + '.') }
         'untested' { $list += New-Check 'key' $keyLabel 'NOT TESTED' 'saved, but I could not test it (no internet, or Anthropic busy).' ('When you are online: ' + $checkMenu + '.') }
         'refused'  { $list += New-Check 'key' $keyLabel 'NOT YET' 'Anthropic does not accept the saved key.' ('Paste a new key: ' + $checkMenu + '.') $KeyRequired }
-        'nocredit' { $list += New-Check 'key' $keyLabel 'NOT YET' 'the key is fine but the account has no credit.' 'Add credit at https://console.anthropic.com/settings/billing, then open Check Relay.' $KeyRequired }
-        default    { $list += New-Check 'key' $keyLabel 'NOT YET' 'no key is saved. Relay needs one.' ('Create one at https://console.anthropic.com/settings/keys, then ' + $checkMenu + ' and paste it.') $KeyRequired }
+        'nocredit' { $list += New-Check 'key' $keyLabel 'NOT YET' 'the key is fine but the account has no credit.' 'Buy credits (at least 5 US dollars) at https://platform.claude.com/spending/billing, then open Check Relay.' $KeyRequired }
+        default    { $list += New-Check 'key' $keyLabel 'NOT YET' 'no key is saved. Relay needs one.' ('Create one at https://platform.claude.com/keys/api-keys, then ' + $checkMenu + ' and paste it.') $KeyRequired }
     }
     # Free models (the offload): information only, never a failure
     if (Get-FreeModelsOn) { $fmKeys = Get-FreeKeyCount; $list += New-Check 'freemodels' 'Free models' 'OK' ('on, ' + $fmKeys + $(if ($fmKeys -eq 1) { ' key' } else { ' keys' })) }

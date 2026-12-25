@@ -130,6 +130,7 @@ button.fc-sure { border-color: var(--sui-warn); color: #ffd9cf; }
   border-radius: 5px;
   background: var(--sui-panel);
 }
+.fc-ask textarea::placeholder { color: var(--sui-dim); opacity: 1; }
 .fc-ask textarea:focus { outline: 2px solid var(--sui-blue); outline-offset: 0; }
 .fc-ask button { flex: 0 0 auto; }
 

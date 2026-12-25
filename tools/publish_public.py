@@ -188,10 +188,11 @@ def encode_back(text, info):
 
 def blob_texts(data):
     """Readable text in a binary: UTF-8, and UTF-16 at both byte offsets (Windows / .NET strings; the second
-    offset also reads UTF-16 big-endian)."""
+    offset also reads UTF-16 big-endian). Both UTF-16 readings come a second time with everything but plain ASCII as
+    line breaks: a .NET string has its length in front, which reads as a letter glued to the first one and hides it."""
     pad = b"\0" if len(data) % 2 else b""   # odd lengths: the last character must not be cut (big-endian too)
-    return [data.decode("utf-8", "replace"), (data + pad).decode("utf-16-le", "replace"),
-            (data[1:] + (b"" if pad else b"\0")).decode("utf-16-le", "replace")]
+    wide = [(data + pad).decode("utf-16-le", "replace"), (data[1:] + (b"" if pad else b"\0")).decode("utf-16-le", "replace")]
+    return [data.decode("utf-8", "replace"), *wide, *(re.sub(r"[^\t\n\x20-\x7e]+", "\n", t) for t in wide)]
 
 
 def read_lines_file(path):
@@ -904,6 +905,54 @@ def _tar_parts(name, data, depth, budget, parts):
                 parts += _archive_parts(what, _read_bounded(t.extractfile(m), budget, what), depth + 1, budget)
 
 
+# Relay-Setup.exe (25 Dec 2026): a Windows program, then the pack zip, then a 48-byte trailer (the zip's length as 8 bytes
+# little-endian, its SHA-256, and these 8 bytes).
+_SETUP_MAGIC = b"RELAYPK1"
+
+
+def _program_size(exe):
+    """How long a Windows program is by its own section table, or None when its headers cannot be read."""
+    try:
+        pe = struct.unpack_from("<I", exe, 0x3C)[0]
+        if exe[pe:pe + 4] != b"PE\0\0":
+            return None
+        count = struct.unpack_from("<H", exe, pe + 6)[0]
+        table = pe + 24 + struct.unpack_from("<H", exe, pe + 20)[0]
+        return max((sum(struct.unpack_from("<II", exe, table + 40 * n + 16)) for n in range(count)), default=None)
+    except struct.error:
+        return None
+
+
+def _setup_parts(name, data, depth, budget):
+    """The parts of a Relay-Setup.exe: the program scanned raw (an archive signature in it blocks), the zip opened like
+    any zip. The trailer must describe exactly what lies between the program and itself; anything else blocks."""
+    size = int.from_bytes(data[-48:-40], "little")
+    end = len(data) - 48
+    wrong = exe = packed = None
+    if not 22 <= size <= end:
+        wrong = "the length in its trailer is wrong"
+    else:
+        exe, packed = data[:end - size], data[end - size:end]
+        if hashlib.sha256(packed).digest() != data[-40:-8]:
+            wrong = "the SHA-256 in its trailer does not match the zip"
+        elif _program_size(exe) != len(exe):
+            wrong = "the program does not end where the zip starts"
+        # the zip has nothing before its first entry or after its end record (no comment): offset + directory + 22
+        elif not (packed[:4] == b"PK\x03\x04" and packed[-22:-18] == b"PK\x05\x06" and packed[-2:] == b"\0\0"
+                  and sum(struct.unpack("<II", packed[-10:-2])) == len(packed) - 22):
+            wrong = "the zip does not fill the space between the program and the trailer"
+    if wrong:
+        return [(name, data), ("%s ends like Relay-Setup.exe but is not one (%s); its raw bytes were scanned, check it "
+                               "by hand" % (name, wrong), None)]
+    parts = [("%s (program and trailer)" % name, exe + b"\n" + data[-48:])]
+    for m in _HIDDEN_RE.finditer(exe):
+        if m.group() != b"BZh" or _stream_at(exe, m.start(), "bz2"):
+            parts.append(("%s: a second archive is hidden in its program part (%r at byte %d); it was not opened, check "
+                          "it by hand" % (name, m.group(), m.start()), None))
+            break
+    return parts + _archive_parts("%s/pack.zip" % name, packed, depth + 1, budget)
+
+
 def _archive_parts(name, data, depth=0, budget=None):
     """(name, bytes) to scan for a release file and, for zip / apk / jar, tar, gz, bz2 and xz files, for
     everything inside; (text, None) parts are problems that release_blob_findings reports (they block).
@@ -914,6 +963,8 @@ def _archive_parts(name, data, depth=0, budget=None):
     kind the tool cannot open (7z, rar, cab, msi, zstd, iso), nesting deeper than MAX_NEST or a size limit keeps
     the raw scan and adds a problem part."""
     budget = [RELEASE_MAX_TOTAL] if budget is None else budget
+    if data[:2] == b"MZ" and data[-8:] == _SETUP_MAGIC and depth < MAX_NEST:
+        return _setup_parts(name, data, depth, budget)
     kind = _archive_kind(data)
     if kind is None:
         if name.lower().endswith(ARCHIVE_ENDS):

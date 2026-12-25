@@ -181,7 +181,7 @@ def copy_to_clipboard(text: str, platform: str = PLATFORM, run=subprocess.run) -
 
 STEPS = (
     "In the browser window that just opened (its Extensions page):",
-    "  1. At the top right, switch \"Developer mode\" ON.",
+    "  1. At the top right, switch \"Developer mode\" ON, and leave it on.",
     "  2. Click \"Load unpacked\".",
     "  3. In the window that opens, click its address bar, press Ctrl+V (Mac: Cmd+V) to paste the path, press Enter,",
     "     then click \"Select Folder\" (Mac: \"Open\").",

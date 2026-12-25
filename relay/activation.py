@@ -80,11 +80,13 @@ EDITION_NAME = "edition.json"              # the public edition's mark
 
 
 class ActivationError(Exception):
-    """The message is plain words for the person. retry: typing the PIN again may help."""
+    """The message is plain words for the person. retry: typing the PIN again may help. offline: the service was never
+    reached, so the PIN was not judged and can be sent again."""
 
-    def __init__(self, message: str, retry: bool = False):
+    def __init__(self, message: str, retry: bool = False, offline: bool = False):
         super().__init__(message)
         self.retry = retry
+        self.offline = offline
 
 
 # ---------------------------------------------------------------- this PC
@@ -627,7 +629,7 @@ def _ask_to_activate(policy: dict, pin: str, pc: str):
                                        "who invited you.", retry=err.code == 403) from None
     except (OSError, http.client.HTTPException):
         raise ActivationError("Could not reach the activation service. Check your internet connection and try "
-                              "again.") from None
+                              "again.", offline=True) from None
     try:
         return json.loads(raw)
     except ValueError:
@@ -737,10 +739,19 @@ def main(argv=None) -> int:
     elif state == "lapsed":
         _say("Relay could not confirm your access. Check your internet connection and this PC's date and time.")
     _say("Use your PIN (a new install: the same PIN you downloaded Relay with).")
+    # The setup window (Relay-Setup.exe, through Install-Relay.ps1) asks with its own page: one "##relay " line per
+    # question, the answer on standard input. The PIN is never written out.
+    window, why = os.environ.get("RELAY_SETUP_UI") == "1", ""
+    if window:
+        sys.stdin.reconfigure(encoding="utf-8")
+        sys.stdout.reconfigure(encoding="utf-8")
     for left in range(TRIES - 1, -1, -1):
         _say("Type your PIN (like ABCD-2345, or 6 digits for an older PIN), then press Enter:")
+        if window:
+            print("##relay " + json.dumps({"t": "ask", "id": "pin", "kind": "text", "prompt": "Type your PIN",
+                                           "data": {"error": why, "tries_left": left + 1}}), flush=True)
         try:
-            pin = input("  > ").strip()
+            pin = input("" if window else "  > ").strip()
         except (EOFError, KeyboardInterrupt):
             print()
             _say("No PIN was typed.")
@@ -748,8 +759,9 @@ def main(argv=None) -> int:
         try:
             activate(pin, folder, data)
         except ActivationError as err:
-            _say(str(err))
-            if not err.retry or not left:
+            why = str(err)
+            _say(why)
+            if not (err.retry or err.offline) or not left:
                 return 1
             continue
         _say("Relay is now activated on this PC.")

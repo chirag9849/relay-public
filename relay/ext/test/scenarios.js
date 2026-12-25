@@ -854,7 +854,7 @@ check('exactly centred', Math.abs((r.left + r.right) / 2 - (box.left + box.right
     return bad.slice(0, 5);
   }
   // The distance heat map: the colour of each cell by how many columns and rows it is from the pick.
-  var SHADES = ['rgb(30, 108, 255)', 'rgb(24, 84, 200)', 'rgb(19, 63, 150)', 'rgb(15, 43, 100)', 'rgb(11, 25, 55)'];
+  var SHADES = ['rgb(26, 99, 238)', 'rgb(24, 84, 200)', 'rgb(19, 63, 150)', 'rgb(15, 43, 100)', 'rgb(11, 25, 55)'];
   function wrongShades(recModel, recEffort) {
     var bad = [];
     MODS.forEach(function (m, col) {

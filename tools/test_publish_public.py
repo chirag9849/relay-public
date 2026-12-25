@@ -1,11 +1,15 @@
 """Tests for tools/publish_public.py (shared tool v2). Throwaway temp repos; the public repo is a local bare repo;
 gh is faked. No network. Every personal-looking value here is made up (SOMEUSER, SECRETPERSON, Zed Fakeperson)
 and paths are built at run time, so this file passes the tool's own scans when it is published."""
+import re
 import base64
+import gzip
+import hashlib
 import io
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -1164,6 +1168,88 @@ class LinkTests(unittest.TestCase):
         with self.assertRaises(pp.Fail):
             pp.apply_overlay(self.repo, self.dest)
         self.assertFalse(os.path.exists(os.path.join(self.dest, "link.txt")))
+
+
+class SetupExeTests(unittest.TestCase):
+    """Relay-Setup.exe as a release file: a Windows program, the pack zip and the 48-byte RELAYPK1 trailer."""
+    CHECKS = pp.Checks.of(words=["SECRETPERSON"])
+
+    @staticmethod
+    def program(text=b""):
+        """The smallest bytes read as a Windows program: headers and one section holding `text`."""
+        body = text.ljust(0x200, b"\0")
+        head = bytearray(0x200)
+        head[:2], head[0x40:0x44] = b"MZ", b"PE\0\0"
+        struct.pack_into("<I", head, 0x3C, 0x40)
+        struct.pack_into("<H", head, 0x46, 1)                              # one section, no optional header
+        struct.pack_into("<II", head, 0x58 + 16, len(body), len(head))     # its size and place in the file
+        return bytes(head) + body
+
+    @staticmethod
+    def pack(text="hello\n" * 50):
+        bio = io.BytesIO()
+        with zipfile.ZipFile(bio, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("RelayPack/README.txt", text)
+        return bio.getvalue()
+
+    @staticmethod
+    def trailer(packed, size=None):
+        return (len(packed) if size is None else size).to_bytes(8, "little") + hashlib.sha256(packed).digest() + b"RELAYPK1"
+
+    def scan(self, data):
+        return pp.release_blob_findings("Relay-Setup.exe", data, self.CHECKS)
+
+    def refused(self, data, words):
+        found = self.scan(data)
+        self.assertTrue(any(words in f for f in found), (words, found))
+
+    def test_a_good_file_passes(self):
+        z = self.pack()
+        self.assertEqual(self.scan(self.program(b"Set up Relay") + z + self.trailer(z)), [])
+
+    def test_a_word_in_the_program_part(self):
+        z = self.pack()
+        for text in (b"by SECRETPERSON", "by SECRETPERSON".encode("utf-16-le"), b"x" + "SECRETPERSON".encode("utf-16-le")):
+            self.refused(self.program(text) + z + self.trailer(z), "(program and trailer)")
+
+    def test_the_length_in_front_of_a_stored_text_does_not_hide_it(self):
+        phone = "98" + "11122233"
+        for lead in (b"", b"x"):
+            views = pp.blob_texts(b"MZ" + lead + b"\0\x4f" + phone.encode("utf-16-le") + b"\0\0")
+            self.assertTrue(any(re.search(r"(?<!\w)" + phone + r"(?!\w)", v) for v in views), lead)
+
+    def test_a_word_in_a_file_inside_the_zip(self):
+        z = self.pack("by SECRETPERSON\n")
+        self.refused(self.program() + z + self.trailer(z), "pack.zip/RelayPack/README.txt")
+
+    def test_extra_bytes_between_the_parts(self):
+        z, exe = self.pack(), self.program()
+        self.refused(exe + b"extra" + z + self.trailer(z), "does not end where the zip starts")
+        self.refused(exe + z + b"extra" + self.trailer(z), "SHA-256")
+        self.refused(exe + z + b"extra" + self.trailer(z + b"extra"), "does not fill the space")
+        self.refused(exe + b"extra" + z + self.trailer(b"extra" + z), "does not fill the space")
+
+    def test_wrong_hash_and_wrong_length(self):
+        z, exe = self.pack(), self.program()
+        good = self.trailer(z)
+        self.refused(exe + z + good[:8] + bytes(32) + good[40:], "SHA-256")
+        for size in (len(z) - 1, len(z) + 1):
+            self.refused(exe + z + self.trailer(z, size), "SHA-256")
+        for size in (0, len(exe) + len(z) + 1, 1 << 60):
+            self.refused(exe + z + self.trailer(z, size), "length in its trailer")
+
+    def test_a_second_hidden_archive(self):
+        z = self.pack()
+        hidden = self.pack("by nobody\n")
+        self.refused(self.program(hidden) + z + self.trailer(z), "hidden in its program part")
+        self.refused(self.program(gzip.compress(b"by nobody")) + z + self.trailer(z), "hidden in its program part")
+        both = hidden + z                                               # a zip in front of the pack's zip
+        self.refused(self.program() + both + self.trailer(both), "release file")
+
+    def test_a_cut_or_unreadable_zip_part(self):
+        z, exe = self.pack(), self.program()
+        broken = z[:4] + bytes(len(z) - 26) + z[-22:]
+        self.assertTrue(self.scan(exe + broken + self.trailer(broken)))
 
 
 if __name__ == "__main__":

@@ -4,6 +4,14 @@ Relay sends each request to the cheapest model that can do it well, and adds hel
 A copy from an invite asks once for your PIN (like ABCD-2345; the same PIN you downloaded it with, on Windows or Mac). The
 public edition needs no PIN and sends nothing to anyone (shared learning is off).
 
+## Which model is which
+
+- **Haiku**: small and quick, for simple questions.
+- **Sonnet**: the everyday one.
+- **Opus**: the strongest, uses up your plan fastest.
+
+You do not have to know which one to use: Relay tells you, on every message.
+
 ## What you need
 
 - macOS 13 (Ventura) or newer
@@ -11,9 +19,21 @@ public edition needs no PIN and sends nothing to anyone (shared learning is off)
   - the official signed installer from https://www.python.org/downloads/macos/ , or
   - Homebrew: `brew install python@3.13`
 - Claude Code (https://claude.com/claude-code)
-- Your own Anthropic API key (https://console.anthropic.com/settings/keys)
+- Your own Anthropic key (see "Your key" below; the installer shows the same steps)
 
 No admin password and no `sudo` is needed at any point.
+
+## Your key
+
+A key is like a password that lets Relay ask Anthropic which model fits. It is separate from your Claude plan. It costs
+a few paise per message, and Relay stops at Rs 300 a month.
+
+1. Open https://platform.claude.com/keys/api-keys and sign in (make an account if you have none).
+2. Open https://platform.claude.com/spending/billing and press **Buy credits** (at least 5 US dollars, by card). A new
+   account gets no free credit. Credit lasts one year and is not paid back.
+3. Go back to the first page and press **Create key**. If it first shows other ways to connect, press **Somewhere
+   else**. Give the key a name, for example Relay, and pick no end date (a key that expires stops Relay on that day).
+   Copy the key straight away: it is shown only once. It starts with `sk-ant`. Paste it into the installer.
 
 ## Install
 
@@ -23,14 +43,19 @@ The surest way, on every macOS version (nothing to allow, no right-click tricks)
 2. Open **Terminal** (Applications > Utilities). Type `bash ` (with a space), drag **install.sh** from the folder into
    the Terminal window, and press Return.
 3. If macOS asks "Terminal would like to access files in your Downloads folder", click **Allow**.
-4. Paste your API key when asked (typing is hidden). Press Return to skip and add it later.
+4. Paste your key when asked (nothing shows while you paste; that is normal). Press Return to skip and add it later.
    A copy from an invite then asks for your PIN.
    Then choose the parts you want (all are ticked; press Return to keep them, or type a number to untick one):
    - Claude Code: Relay's pick on each message in the Code tab and the terminal (hooks, tools, status line).
    - Helpers for Claude Code: four helper agents, two skills and Relay's working rules in your CLAUDE.md.
    - Browser chip: the Relay chip on claude.ai in Brave or Chrome (you add it to the browser by hand).
    Relay itself (the server, the Relay app and your key) is always installed.
-5. Restart Claude Code. Open **Relay** from `~/Applications` (status, Pause or Start, Open chat, Check Relay).
+5. The installer ends with one block between lines of `=`:
+   - `DONE. RELAY IS INSTALLED.` You are finished and can close the window. If Claude is open, quit it and open it
+     again, write a message and look for Relay's pick. Anything left is under "When you have time".
+   - `NOT FINISHED. RELAY IS NOT INSTALLED YET.` It says why and what to do. Running the installer again is safe:
+     what is already done is kept.
+6. Open **Relay** from the Applications folder inside your home folder (status, Pause or Start, Open chat, Check Relay).
 
 Double-clicking **Install Relay.command** also works, but macOS blocks it the first time, because it came from the
 internet and is not signed by Apple. See "If macOS blocks it" below.
@@ -74,7 +99,8 @@ opens without any of this. Nothing in Relay is signed or notarized.
   LaunchAgent `~/Library/LaunchAgents/com.relay.server.plist`, which starts Relay's chat server at sign-in on
   `127.0.0.1:8765` only. If you turn it off in System Settings > General > Login Items & Extensions, Check Relay
   shows the LaunchAgent as FAIL.
-- **Network**: Relay calls the Anthropic API (and the free providers you add keys for). No messages or counts go to
+- **Network**: Relay calls the Anthropic API (and the free providers you add keys for). The installer tests your key
+  with one tiny call (a fraction of a paisa). No messages or counts go to
   Relay's authors. A copy from an invite checks about once an hour that the invite still stands: it sends the invite number,
   a scrambled code for this Mac and a random number.
   Free models are off until you add a Groq or Gemini key (`relay key --provider groq`) and run `relay free on` (or say yes at install). Use free-tier keys only: Relay
@@ -114,7 +140,7 @@ Relay app on screen and Claude Code itself. Use a test key or your own; nothing 
 
 1. Download the Mac zip in Safari or Brave, double-click it to unzip, double-click **Install Relay.command**. Write
    down what macOS showed, then get past it as "If macOS blocks it" says (or use the Terminal steps).
-2. Paste the API key when asked. Watch for any Keychain or "Background Items" notice.
+2. Paste the key when asked. Watch for any Keychain or "Background Items" notice.
 3. Open **Relay** from `~/Applications`, choose Check Relay. Restart Claude Code and send one message.
 4. In Terminal run the one check (it asks three yes / no questions, then prints one block):
 

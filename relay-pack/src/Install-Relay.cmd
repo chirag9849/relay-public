@@ -1,4 +1,6 @@
 @echo off
+rem Black background, bright white text: no words can vanish into the colour behind them.
+color 0F
 echo.
 echo   Relay setup. Keep this window open until it says "Relay is installed."
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0Install-Relay.ps1" %*

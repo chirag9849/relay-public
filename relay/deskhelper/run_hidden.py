@@ -236,8 +236,9 @@ def run(command: list, log: Path, cwd: Path = HERE, limit_s: float = TIMEOUT_MIN
 
 
 if __name__ == "__main__":
-    log = Path(tempfile.gettempdir()) / "relay_desk_tests.log"
+    log = Path(tempfile.gettempdir()) / f"relay_desk_tests_{os.getpid()}.log"      # its own file: runs side by side wrote over each other (25 Dec 2026)
     names, limit = split_args(sys.argv[1:])
     sys.stdout.reconfigure(errors="replace")
     code = run([sys.executable, "-u", "-m", "unittest", *(names or ["test_deskhelper"])], log, limit_s=limit)
+    log.unlink(missing_ok=True)
     sys.exit(code)

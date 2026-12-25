@@ -65,7 +65,11 @@ class RelayAppTests(unittest.TestCase):
                            env={**os.environ, **env} if env else None)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertGreater(png.stat().st_size, 5000)
-        return json.loads(Path(str(png) + ".json").read_text(encoding="utf-8"))
+        got = json.loads(Path(str(png) + ".json").read_text(encoding="utf-8"))
+        # every picture any test takes: no text under 4.5:1, as drawn, hovered, switched off or selected
+        self.assertTrue(got["contrast"], "nothing was measured")
+        self.assertEqual([c for c in got["contrast"] if c["ratio"] < 4.5], [], "hidden or hard to read text")
+        return got
 
     def calls(self):
         return (self.dir / "calls.txt").read_text().splitlines()
@@ -313,6 +317,59 @@ class RelayAppTests(unittest.TestCase):
         self.assertIn("That provider does not accept this key. Nothing was saved.", got)
         got = self.shot("FreeKeyOpen,FreeKeySave")["texts"]
         self.assertIn("Paste a key first.", got)
+
+    # ---- contrast: shot() checks it on every picture; these reach the texts no test above shows
+    def measured(self, got):
+        return {(c["what"], c["state"]) for c in got["contrast"]}
+
+    def test_the_key_box_the_parts_and_the_buttons_are_measured_in_every_state(self):
+        self.friend()
+        self.free()
+        self.checks(CHECKS, self.PARTS)                      # after free(): it writes its own stand-in checker
+        self.parts_tool()
+        seen = self.measured(self.shot("FreeKeyOpen", {"FAKE_PACKED": "1"}))
+        for what in ("Groq", "Gemini", "OpenRouter", "Test and save", "Remove", "Pause"):
+            for state in ("shown", "hover", "disabled"):
+                self.assertIn((what, state), seen)
+        for state in ("shown", "selected"):
+            self.assertIn(("<PasswordBox FreeKey>", state), seen)
+        self.assertIn(("Relay does nothing until you press Start", "tooltip"), seen)
+
+    def test_the_browser_rows_and_their_steps_can_be_read(self):
+        (self.dir / "browsers.py").write_text(
+            "import json, sys\n"
+            "if 'list' in sys.argv:\n"
+            "    print(json.dumps([{'id': 'brave', 'name': 'Brave', 'other': 1, 'profiles': [\n"
+            "        {'folder': 'Default', 'name': 'Default', 'state': 'seen'}, {'folder': 'P1', 'name': 'Work', 'state': 'no'}]}]))\n"
+            "else:\n"
+            "    print(json.dumps({'ok': True, 'copied': True, 'steps': ['open', '1. Turn on Developer mode.']}))\n", encoding="ascii")
+        got = self.shot("Browser:brave|Default")
+        for what in ("Brave - Work", "Seen", "Not yet", "Add again", "<TextBox BrowserSteps>"):
+            self.assertIn((what, "shown"), self.measured(got))
+
+    def test_an_update_while_it_runs_can_be_read(self):
+        self.friend(newer="4.22")
+        # this stand-in prints its lines, then stays until the picture and its .json are written
+        (self.dir / "updater.py").write_text(
+            "import os, sys, time\n"
+            "if '--status' in sys.argv:\n"
+            "    print('{\"state\": \"ok\", \"version\": \"4.21\", \"newer\": \"4.22\", \"asked\": true}')\n"
+            "else:\n"
+            "    print('\\n'.join('Step %%d' %% i for i in range(40)))\n"
+            "    end = time.time() + 30\n"
+            "    while time.time() < end and not os.path.exists(%r):\n"
+            "        time.sleep(0.2)\n" % str(self.dir / "shot.png.json"), encoding="ascii")
+        got = self.shot("Update&")
+        self.assertIn("Relay is updating", got["texts"])
+        self.assertIn("Step 39", got["lines"])
+        self.assertIn(("<TextBox Lines>", "shown"), self.measured(got))
+
+    def test_the_reload_warning_after_an_update_can_be_read(self):
+        self.friend(newer="4.22")
+        f = self.dir / "updater.py"
+        f.write_text(f.read_text(encoding="utf-8").replace("version 4.22.')", "version 4.22.\\nEXTENSION: needs_reload')"), encoding="utf-8")
+        got = self.shot("Update")
+        self.assertTrue(any(c["what"].startswith("ACTION NEEDED") for c in got["contrast"]))
 
     def test_the_starter_holds_no_folder_and_no_owner_path(self):
         t = (RELAY / "Start-RelayApp.vbs").read_text(encoding="ascii")

@@ -3,6 +3,7 @@ questions are fakes. Run from relay/: python -m unittest tests.test_key_change -
 from __future__ import annotations
 
 import io
+import json
 import sys
 import unittest
 import urllib.error
@@ -59,6 +60,31 @@ class ChangeTests(unittest.TestCase):
         self.assertEqual(r.go(), 1)
         self.assertEqual(r.stored, [])
 
+    def test_a_key_with_no_credit_is_saved_only_on_yes_and_the_next_step_is_said(self):
+        r = Run([NEW], ["nocredit"], ["y"])                      # Anthropic shows a key once: it must not get lost
+        self.assertEqual((r.go(), r.stored), (0, [NEW]))
+        self.assertIn("as soon as your Anthropic account has credit", r.lines[-1])
+        self.assertNotIn("NOT TESTED", r.lines[-1])
+        r = Run([NEW, ""], ["nocredit"], [""])
+        self.assertEqual(r.go(), 1)
+        self.assertEqual((r.tests, r.stored), ([NEW], []))
+        said = " ".join(r.lines)
+        self.assertIn("no credit", said)
+        self.assertIn("https://platform.claude.com/spending/billing and press Buy credits (at least 5 US dollars)", said)
+        r = Run([NEW, NEW], ["nocredit", "ok"], ["n"])                  # credit bought, the same key pasted again
+        self.assertEqual(r.go(), 0)
+        self.assertEqual(r.stored, [NEW])
+
+    def test_a_refused_key_names_the_key_page(self):
+        r = Run([NEW, ""], ["refused"])
+        r.go()
+        self.assertIn("https://platform.claude.com/keys/api-keys", " ".join(r.lines))
+
+    def test_an_answer_that_is_not_understood_saves_only_on_yes(self):
+        r = Run([NEW], ["unknown"], [""])
+        self.assertEqual(r.go(), 1)
+        self.assertEqual(r.stored, [])
+
     def test_nothing_pasted_changes_nothing(self):
         r = Run([""])
         self.assertEqual(r.go(), 1)
@@ -103,9 +129,9 @@ class TestAndStoreTests(unittest.TestCase):
             def __exit__(self, *a):
                 return False
 
-        def raises(code):
+        def raises(code, body=b""):
             def opener(req, timeout):
-                raise urllib.error.HTTPError(req.full_url, code, "x", {}, io.BytesIO(b""))
+                raise urllib.error.HTTPError(req.full_url, code, "x", {}, io.BytesIO(body))
             return opener
         sent = []
 
@@ -114,10 +140,20 @@ class TestAndStoreTests(unittest.TestCase):
             return Reply()
         self.assertEqual(key_change.test_key(NEW, opener=ok), "ok")
         self.assertEqual(sent[0].get_header("X-api-key"), NEW)
-        self.assertEqual(sent[0].get_method(), "GET")                # the free model list: no tokens
+        self.assertEqual(sent[0].get_method(), "POST")               # one token out: the free list cannot see "no credit"
+        self.assertEqual(sent[0].full_url, "https://api.anthropic.com/v1/messages")
+        self.assertEqual(json.loads(sent[0].data), {"model": "claude-haiku-5-5", "max_tokens": 1,
+                                                    "messages": [{"role": "user", "content": "hi"}]})
         self.assertEqual(key_change.test_key(NEW, opener=raises(401)), "refused")
         self.assertEqual(key_change.test_key(NEW, opener=raises(403)), "refused")
         self.assertEqual(key_change.test_key(NEW, opener=raises(529)), "busy")
+        self.assertEqual(key_change.test_key(NEW, opener=raises(429)), "busy")
+        self.assertEqual(key_change.test_key(NEW, opener=raises(402)), "nocredit")       # whatever its text says
+        low = b'{"error":{"message":"Your credit balance is too low"}}'
+        self.assertEqual(key_change.test_key(NEW, opener=raises(400, low)), "nocredit")
+        self.assertEqual(key_change.test_key(NEW, opener=raises(400, b"Billing problem")), "nocredit")
+        self.assertEqual(key_change.test_key(NEW, opener=raises(400, b"bad request")), "unknown")
+        self.assertEqual(key_change.test_key(NEW, opener=raises(404)), "unknown")
 
         def down(req, timeout):
             raise OSError("no route")

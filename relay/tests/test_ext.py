@@ -212,7 +212,7 @@ class LogicTests(unittest.TestCase):
         self.assertEqual(far["fable|max"], 0)                               # capped at four steps
         self.assertEqual(set(self.run_node("Object.values(L.heatLevels([{model:'haiku',effort:'low'},{model:'opus',effort:'max'}]))")), {0})
         self.assertEqual([self.run_node(f"L.heatColor({t})") for t in (1, 0.75, 0.5, 0.25, 0)],
-                         ["#1e6cff", "rgb(24, 84, 200)", "rgb(19, 63, 150)", "rgb(15, 43, 100)", "rgb(11, 25, 55)"])
+                         ["#1a63ee", "rgb(24, 84, 200)", "rgb(19, 63, 150)", "rgb(15, 43, 100)", "rgb(11, 25, 55)"])
         self.assertEqual(self.run_node("L.heatLevels([])"), {})
 
     def test_index_phrases(self):

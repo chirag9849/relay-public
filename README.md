@@ -23,19 +23,38 @@ numbers will differ.
 > machines; not yet on a person's Mac, so treat it as new. Linux: there is no installer, but the steps under
 > "Run from source" work (checked on Linux); nothing starts at login.
 
-This is Relay 5.0, release v0.3.0. What changed in each release: `CHANGELOG.md`.
+This is Relay 5.3, release v0.4.6. What changed in each release: `CHANGELOG.md`.
+
+## New here? Two things to know
+
+### Which model is which
+
+- **Haiku:** small and quick, for simple questions.
+- **Sonnet:** the everyday one.
+- **Opus:** the strongest. It uses up your plan fastest.
+
+You do not have to know which one to use. Relay tells you, on every message.
+
+### What is a key?
+
+A key is like a password that lets Relay ask Anthropic which model fits your message. It is separate from your Claude
+plan. It costs a few paise (very small coins) per message, and Relay stops at Rs 300 a month. The Windows setup window
+shows you step by step how to get one.
 
 ## What it needs
 
 - **Claude Code**, installed and signed in.
 - **Python 3.12 or newer.** Relay uses only Python's standard library, so there is nothing to `pip install`.
-  - Windows: the zip's installer accepts Python 3.11 or newer and offers to install Python with winget if it is missing.
+  - Windows: the installer (the setup file or the zip) accepts Python 3.11 or newer and offers to install Python with
+    winget if it is missing.
   - macOS: Apple's own `/usr/bin/python3` is too old. Install Python from https://www.python.org/downloads/macos/ or run
     `brew install python@3.13`.
-- **Your own Anthropic API key** (https://console.anthropic.com/settings/keys). Relay uses it for one small Haiku
+- **Your own Anthropic API key**, with credit on the account. Make the key at
+  https://platform.claude.com/keys/api-keys ("Create key"). Add credit at https://platform.claude.com/spending/billing
+  ("Buy credits", at least 5 US dollars); a new account has no free credit. Relay uses the key for one small Haiku
   question per message to pick the model. A monthly cap stops it at about Rs 300 (about US$3.40); you can change the cap in
   `relay/config.json` under `api_budget`. Without a key Relay still works, using its built-in rules only. The Windows
-  zip's installer asks for a key and tests it (its README.txt calls the key required); from source you can leave it out.
+  installer asks for a key and tests it (the zip's README.txt calls the key required); from source you can leave it out.
 - Optional: Ollama (https://ollama.com) for free local answers, and free API keys from Groq, OpenRouter or Google AI
   Studio for the free cloud tier.
 
@@ -59,7 +78,8 @@ cd relay
 bash relay-pack/mac/install.sh
 ```
 
-The installer asks for your API key (typing is hidden) and stores it in your login Keychain, not in a file. It then:
+The installer asks for your API key (see "What is a key?" above). Typing is hidden, and the key is stored in your login
+Keychain, not in a file. The installer then:
 copies Relay to `~/Library/Application Support/Relay`, adds Relay's hooks and tools to Claude Code, starts a small
 background server at login (a LaunchAgent), and builds a **Relay** app in `~/Applications` (status, pause, checks).
 It never asks for your administrator password. If `/usr/local/bin` is writable it also links the `relay` command there
@@ -83,10 +103,25 @@ Check it: `bash "$HOME/Library/Application Support/Relay/check.sh"`. Remove it:
 
 ## Install on Windows
 
-The easy route is `RelayPack-public.zip` on this repo's Releases page (each release carries it beside the Mac zip):
-unzip it and run `Install-Relay.cmd`. It checks Python and your key, sets everything up and puts a Relay icon on the
-Desktop. No PIN or invite is needed: the public pack runs in open mode. The installer scripts themselves are in
-`relay-pack/src/` if you want to read them first.
+**The easy way is one file, `Relay-Setup.exe`.**
+
+1. Download `Relay-Setup.exe` from this repo's Releases page.
+2. Double-click it.
+3. Follow the window, one page at a time.
+
+The window explains the three Claude models. It shows you step by step how to get an Anthropic key, and it tests the
+key. It installs what is missing (Python and the other tools), and it asks you first. It ends on a large green tick with
+the words "Relay is installed". No PIN or invite is needed in the public edition.
+
+**Windows may show "Windows protected your PC".** This is because the file is not signed with a paid certificate. Click
+**More info**, then **Run anyway**.
+
+If Smart App Control is On, Windows blocks the setup and there is no "Run anyway"; install without the setup program, as
+in "Run from source" below.
+
+**The second way is the zip.** Download `RelayPack-public.zip` from the same page, unzip it and run `Install-Relay.cmd`.
+It checks Python and your key, sets everything up and puts a Relay icon on the Desktop. No PIN or invite is needed: the
+public pack runs in open mode. The installer scripts themselves are in `relay-pack/src/` if you want to read them first.
 
 ## Run from source (Windows, or Linux)
 

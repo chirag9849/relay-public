@@ -254,7 +254,7 @@ KNOWN_NET = {
     "cloud_kit/route.py": {"haiku_pick"},
     "hooks/turn_done_hook.py": {"post"},
     "judge.py": {"default_post.post.opener"},
-    "key_change.py": {"test_key"},          # the free model list (no text, no tokens) tests a new key before saving it
+    "key_change.py": {"test_key"},          # one fixed "hi", 1 token out, tests a new key before saving it (as the installers)
     "free_keys.py": {"test_key"},           # rule 235: one free key check per new Groq / Gemini / OpenRouter key (no text, no tokens)
     "learning_switch.py": {"refresh"},
     "message_share.py": {"_post"},

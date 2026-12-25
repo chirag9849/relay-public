@@ -976,7 +976,7 @@ def label(c, current=False, offered=True):
 
 
 # Owner, 28 Nov 2026 (the same values as the extension): the background by distance from the recommended cell.
-SHADES = ["#1e6cff", "#1854c8", "#133f96", "#0f2b64", "#0b1937"]
+SHADES = ["#1a63ee", "#1854c8", "#133f96", "#0f2b64", "#0b1937"]
 GREYED = "#0a0e18"       # a cell the app does not offer
 
 

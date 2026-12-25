@@ -598,7 +598,7 @@
   // Returns { "model|effort": t } with t = 1 - distance / 4; with no recommended cell everything is 0.
   // The desk helper (DeskHelper.ps1, Get-HeatLevels) uses the same formula and colours.
   var HEAT_STEPS = 4;
-  var HEAT_COLORS = ['#1e6cff', 'rgb(24, 84, 200)', 'rgb(19, 63, 150)', 'rgb(15, 43, 100)', 'rgb(11, 25, 55)'];   // by distance
+  var HEAT_COLORS = ['#1a63ee', 'rgb(24, 84, 200)', 'rgb(19, 63, 150)', 'rgb(15, 43, 100)', 'rgb(11, 25, 55)'];   // by distance
   function heatLevels(cells) {
     var out = {}, list = (cells || []).filter(function (c) { return c && c.model && c.effort; });
     var cols = ALL_MODELS.filter(function (m) { return list.some(function (c) { return c.model === m; }); });

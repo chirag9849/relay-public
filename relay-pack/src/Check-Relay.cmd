@@ -1,6 +1,7 @@
 @echo off
 rem Shows what works in Relay and offers to finish what is left. No admin rights.
 setlocal
+color 0F
 echo.
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0Check-Relay.ps1" %*
 set "RC=%errorlevel%"

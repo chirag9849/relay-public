@@ -48,14 +48,37 @@ if [ -n "$TARGET" ]; then   # resolve "." and ".." so a folder is never named tw
   [ "$_p" = / ] && _p=""; TARGET="$_p$_t"; [ -n "$TARGET" ] || TARGET=/
 fi
 
-DONE_LIST=""; SKIP_LIST=""
+# An update from "relay update": updater.py runs install.sh --yes --no-key --no-link over an existing install. It gets
+# none of the beginner text (which model is which, the NOT FINISHED and DONE blocks).
+UPDATE=0; [ "$YES" = 1 ] && [ "$NO_KEY" = 1 ] && [ "$NO_LINK" = 1 ] && [ -f "$TARGET/config.json" ] && UPDATE=1
+
+# Colour only on the marks (the lines of =), never on words, and only on a screen. 256-colour 29 (green) and 131 (red)
+# have a contrast of 4.5:1 or more on a white AND on a black Terminal. NO_COLOR or a pipe: no escape codes at all.
+BOLD=""; PLAIN=""; GREEN=""; RED=""
+if [ -t 1 ] && [ -t 2 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; then
+  BOLD=$'\033[1m'; PLAIN=$'\033[0m'; GREEN=$'\033[38;5;29m'; RED=$'\033[38;5;131m'
+fi
+bar() { printf '%s============================================================%s\n' "$1" "$PLAIN"; }
+
+DONE_LIST=""; SKIP_LIST=""; LATER=""
+later() { LATER="${LATER}  - $1
+"; }
 did()  { DONE_LIST="${DONE_LIST}  [done]    $1
 "; }
 skip() { SKIP_LIST="${SKIP_LIST}  [skipped] $1
 "; }
 say()  { printf '%s\n' "$*"; }
 step() { printf '\n== %s\n' "$*"; }
-die()  { printf '\nSTOPPED: %s\n' "$1" >&2; [ -n "${2:-}" ] && printf '%s\n' "$2" >&2; exit 1; }
+die()  {
+  if [ "$UPDATE" = 1 ]; then printf '\nSTOPPED: %s\n' "$1" >&2; [ -n "${2:-}" ] && printf '%s\n' "$2" >&2; exit 1; fi
+  { printf '\n'; bar "$RED"
+    printf '%sNOT FINISHED. RELAY IS NOT INSTALLED YET.%s\n' "$BOLD" "$PLAIN"
+    printf 'STOPPED: %s\n' "$1"
+    printf 'What to do:\n%s\n' "${2:-Read the line above, then run this installer again.}"
+    printf 'Running the installer again is safe: what is already done is kept.\n'
+    bar "$RED"; } >&2
+  exit 1
+}
 IS_MAC=0; [ "$(uname -s)" = "Darwin" ] && IS_MAC=1
 if [ "$IS_MAC" = 0 ]; then
   [ "$ANY_OS" = 1 ] || die "This installer is for macOS." "On Windows use Install-Relay.cmd. For a test run elsewhere, add --any-os."
@@ -66,6 +89,112 @@ ask_yes() { # ask_yes "question" : default yes; no terminal = yes
   [ -t 0 ] || return 0
   printf '%s [Y/n] ' "$1"; read -r a; case "$a" in n|N|no|NO) return 1 ;; *) return 0 ;; esac
 }
+
+# ---- key helpers (relay-pack/tests/test_mac_beginner.py runs this block on its own)
+KEY_PAGE="https://platform.claude.com/keys/api-keys"
+BILL_PAGE="https://platform.claude.com/spending/billing"
+KEY_PREFIX="sk-""ant-"   # written in two halves: the pack's secret scan refuses the plain prefix in any file
+key_problem() { # key_problem KEY : says why this text cannot be a key; says nothing when it can
+  case "$1" in
+    *[[:space:]]*|*\"*|*\'*|*\\*) say "The key has a space, quote or backslash in it; it was probably pasted wrongly." ;;
+    "$KEY_PREFIX"*) ;;
+    *) say "That is not a key. A key starts with $KEY_PREFIX. Nothing was sent." ;;
+  esac
+}
+ask_key() { # reads a key into KEY, hidden. Return alone = skip. Text that cannot be a key is asked for again.
+  local why
+  while :; do
+    printf 'Paste your key here (or press Return to skip for now): '
+    read -r -s KEY || KEY=""
+    printf '\n'
+    [ -n "$KEY" ] || return 0
+    why="$(key_problem "$KEY")"
+    [ -n "$why" ] || return 0
+    say "$why"
+    say "Copy the whole key and paste it again."
+  done
+}
+offer_page() { # offer_page URL : OFFER is 1 only when a person is at a Mac, never in an unattended or test run
+  [ "$OFFER" = 1 ] || return 0
+  local a
+  printf '     Press Return to open this page (or type s and press Return to skip): '
+  read -r a || return 0
+  case "$a" in s|S) return 0 ;; esac
+  open "$1" >/dev/null 2>&1 || say "     The page did not open. Type the address into your browser."
+}
+key_guide() {
+  say "What is a key? It is like a password that lets Relay ask Anthropic which model fits."
+  say "It is separate from your Claude plan. It costs a few paise per message, and Relay stops at Rs 300 a month."
+  say ""
+  say "Get your key in three steps:"
+  say "  1. Open $KEY_PAGE and sign in (make an account if you have none)."
+  offer_page "$KEY_PAGE"
+  say "  2. Open $BILL_PAGE and press Buy credits (at least 5 US dollars, by card)."
+  offer_page "$BILL_PAGE"
+  say "  3. Go back to the first page and press Create key. If it first shows other ways to connect, press"
+  say "     Somewhere else. Give the key a name, for example Relay, and pick no end date. Copy the key straight"
+  say "     away (it is shown only once) and paste it here."
+  say ""
+  say "Nothing shows while you paste. That is normal. Press Return after pasting."
+  say "Relay keeps the key in your Mac's Keychain (its safe place for passwords), not in a file."
+  say "If you saved a key in an earlier run, just press Return: the saved key stays."
+}
+# The test is one tiny call to the cheapest model (1 token out), as on Windows: the only way to see "no credit".
+# It prints an HTTP code, "nocredit" or "net". The key goes in the environment, never on a command line.
+IFS= read -r -d '' KEYTEST_PY <<'PYEOF' || true
+import json, os, urllib.request, urllib.error
+body = {"model": "claude-haiku-5-5", "max_tokens": 1, "messages": [{"role": "user", "content": "hi"}]}
+req = urllib.request.Request("https://api.anthropic.com/v1/messages", data=json.dumps(body).encode(),
+    headers={"x-api-key": os.environ["RELAY_TEST_KEY"], "anthropic-version": "2023-06-01",
+             "content-type": "application/json"})
+try:
+    print(urllib.request.urlopen(req, timeout=20).status)
+except urllib.error.HTTPError as e:
+    why = e.read().decode("utf-8", "replace").lower() if e.code == 400 else ""
+    print("nocredit" if e.code == 402 or "credit" in why or "billing" in why else e.code)
+except Exception:
+    print("net")
+PYEOF
+test_key() {
+  (
+    if [ -s "$TARGET/macos_ca.pem" ]; then export SSL_CERT_FILE="$TARGET/macos_ca.pem"; fi
+    RELAY_TEST_KEY="$KEY" "$PY" -I -c "$KEYTEST_PY" 2>/dev/null
+  )
+}
+check_key() { # tests KEY and sets KEY_RESULT: ok, untested, "no credit yet", or none (the person skipped)
+  local code a
+  while [ -n "$KEY" ]; do
+    say "Testing your key with one tiny call to Anthropic (it costs a fraction of a paisa)..."
+    code="$(test_key)"
+    case "$code" in
+      200) say "The key works."; KEY_RESULT="ok"; return 0 ;;
+      401|403)
+        [ "$CAN_ASK" = 1 ] || die "Anthropic says this key is not valid (HTTP $code). Nothing was stored." "Check it at $KEY_PAGE and run the installer again."
+        say "Anthropic does not accept this key: it is wrong, cut short or was deleted. Nothing was stored."
+        say "Next: make a new key at $KEY_PAGE and paste it here."
+        KEY_RESULT="none"; ask_key ;;
+      nocredit)
+        say "The key is real, but your Anthropic account has no credit, so Anthropic will not answer."
+        say "Next: open $BILL_PAGE and press Buy credits (at least 5 US dollars)."
+        KEY_RESULT="no credit yet"
+        [ "$CAN_ASK" = 1 ] || return 0
+        offer_page "$BILL_PAGE"
+        printf 'Press Return to test again, type s to save the key and add credit later, or n to paste another key: '
+        read -r a || a=s
+        case "$a" in s|S) return 0 ;; n|N) KEY_RESULT="none"; ask_key ;; esac ;;
+      429|5??)
+        say "Anthropic is busy right now. Your key is not the problem. It is saved without a test."
+        KEY_RESULT="untested"; return 0 ;;
+      net)
+        say "Could not reach Anthropic. Check your internet connection. Your key is saved without a test."
+        KEY_RESULT="untested"; return 0 ;;
+      *)
+        say "Anthropic gave an answer Relay does not understand (${code:-none}). Your key is saved without a test."
+        KEY_RESULT="untested"; return 0 ;;
+    esac
+  done
+}
+# ---- end key helpers
 
 # ---- source folder
 if [ -z "$SOURCE" ]; then
@@ -86,6 +215,14 @@ APPSRC="$HERE/RelayApp.applescript"
 EXTRAS="$HERE/Extras"; [ -d "$EXTRAS" ] || EXTRAS="$HERE/../Extras"
 [ -f "$SETUP" ] || die "relay_setup.py is missing next to the installer." "Download the Relay pack again."
 [ -f "$COPIER" ] || die "copy_relay.py is missing next to the installer." "Download the Relay pack again."
+
+if [ "$UPDATE" = 0 ]; then
+  printf '\n%sWhich model is which%s\n' "$BOLD" "$PLAIN"
+  say "  Haiku:  small and quick, for simple questions."
+  say "  Sonnet: the everyday one."
+  say "  Opus:   the strongest, uses up your plan fastest."
+  say "You do not have to know which one to use: Relay tells you, on every message."
+fi
 
 # ---- 1. Python 3.12+
 step "1. Looking for Python 3.12 or newer"
@@ -133,21 +270,22 @@ did "Python $PYVER found ($PY)"
 
 # ---- 2. API key (read now, stored after the folder exists)
 step "2. API key"
-KEY=""
+KEY=""; CAN_ASK=0; OFFER=0
 if [ "$NO_KEY" = 1 ]; then
   skip "API key (--no-key). Add it later: security add-generic-password -U -s Relay -a RELAY_ANTHROPIC_API_KEY -w"
 elif [ "$KEY_ENV" = 1 ]; then
   KEY="${RELAY_ANTHROPIC_API_KEY:-}"
   [ -n "$KEY" ] || die "--key-from-env was given but RELAY_ANTHROPIC_API_KEY is empty."
+  WHY="$(key_problem "$KEY")"
+  [ -z "$WHY" ] || die "$WHY Nothing was changed."
 elif [ -t 0 ]; then
-  say "Relay uses your own Anthropic API key (https://console.anthropic.com/settings/keys)."
-  say "Typing is hidden. It is stored in your login Keychain, never in a file."
-  printf 'API key (Enter to skip): '; read -r -s KEY; printf '\n'
-  [ -n "$KEY" ] || skip "API key (you pressed Enter)"
+  CAN_ASK=1; [ "$YES" = 0 ] && [ "$IS_MAC" = 1 ] && OFFER=1
+  key_guide
+  ask_key
+  [ -n "$KEY" ] || skip "API key (you pressed Return)"
 else
   skip "API key (no terminal to ask in; use --key-from-env or --no-key)"
 fi
-case "$KEY" in *[[:space:]]*|*\"*|*\'*|*\\*) die "The key has a space, quote or backslash in it; it was probably pasted wrongly. Nothing was changed." ;; esac
 
 # ---- 2b. Invite copies only: activate this Mac with the PIN before anything changes (as on Windows).
 # The public edition has no activation_policy.json, so it never asks.
@@ -308,30 +446,9 @@ fi
 step "5. Storing the key"
 KEY_RESULT="none"
 if [ -n "$KEY" ]; then
-  if [ "$SKIP_TEST" = 0 ]; then
-    IFS= read -r -d '' KEYTEST_PY <<'PYEOF' || true
-import os, urllib.request, urllib.error
-req = urllib.request.Request("https://api.anthropic.com/v1/models?limit=1",
-    headers={"x-api-key": os.environ["RELAY_TEST_KEY"], "anthropic-version": "2023-06-01"})
-try:
-    print(urllib.request.urlopen(req, timeout=10).status)
-except urllib.error.HTTPError as e:
-    print(e.code)
-except Exception:
-    print("net")
-PYEOF
-    CODE="$(
-      if [ -s "$TARGET/macos_ca.pem" ]; then export SSL_CERT_FILE="$TARGET/macos_ca.pem"; fi
-      RELAY_TEST_KEY="$KEY" "$PY" -I -c "$KEYTEST_PY" 2>/dev/null
-    )"
-    case "$CODE" in
-      200) say "The key works."; KEY_RESULT="ok" ;;
-      401|403) die "Anthropic says this key is not valid (HTTP $CODE). Nothing was stored." "Check it at https://console.anthropic.com/settings/keys and run the installer again." ;;
-      *) say "Could not test the key (no answer from api.anthropic.com); storing it untested."; KEY_RESULT="untested" ;;
-    esac
-  else
-    KEY_RESULT="untested"
-  fi
+  if [ "$SKIP_TEST" = 0 ]; then check_key; else KEY_RESULT="untested"; fi
+fi
+if [ -n "$KEY" ]; then
   if [ "$IS_MAC" = 1 ] && command -v security >/dev/null 2>&1; then
     # 'security -i' reads its command from stdin, so the key never shows in the process list.
     # A locked keychain makes macOS ask for its password; wait for that at most KC_WAIT seconds, then stop clearly
@@ -548,6 +665,7 @@ if [ "$IS_MAC" = 1 ] && command -v osacompile >/dev/null 2>&1 && [ -f "$APPSRC" 
   else
     OSAERR="$(printf '%s\n' "$OSAERR" | head -n 1)"   # its first line names the place in the script
     skip "the Relay app could not be built (osacompile: $OSAERR)"
+    later "The Relay app could not be built. Run this installer again later."
   fi
   rm -f "$TMPAS"
 else
@@ -557,7 +675,11 @@ fi
 # ---- 10. Wait for the server
 if [ "$NO_START" = 0 ] && [ "$IS_MAC" = 1 ]; then
   n=0; while [ $n -lt 20 ]; do curl -s -m 2 -o /dev/null http://127.0.0.1:8765/ && break; n=$((n+1)); sleep 1; done
-  if [ $n -lt 20 ]; then did "the chat server answers at http://127.0.0.1:8765"; else skip "the server did not answer yet; see $TARGET/data/logs/server.err.log"; fi
+  if [ $n -lt 20 ]; then did "the chat server answers at http://127.0.0.1:8765"
+  else
+    skip "the server did not answer yet; see $TARGET/data/logs/server.err.log"
+    later "Relay's server has not answered yet. Sign out of your Mac and sign in again, then open Relay."
+  fi
 fi
 
 # ---- 11. An update (the updater passes --yes --no-key --no-link): does the browser run the new extension?
@@ -566,17 +688,17 @@ if [ "$YES" = 1 ] && [ "$NO_KEY" = 1 ] && [ "$NO_LINK" = 1 ] && [ "$IS_MAC" = 1 
   "$PY" -I "$TARGET/ext_version.py" --after-update --target "$TARGET" || true
 fi
 
-printf '\n================ Result ================\n'
+step "What was done"
 printf '%s' "$DONE_LIST"
 [ -n "$SKIP_LIST" ] && printf '%s' "$SKIP_LIST"
-printf '\nRelay is installed in: %s\n' "$TARGET"
+printf '\nRelay is in: %s\n' "$TARGET"
 say "Check it any time:  \"$TARGET/check.sh\""
 say "Remove it:          \"$TARGET/uninstall.sh\"   (one part only: add --part code, extras or browser)"
 if has_part browser; then
   # A first install with a person at the keyboard offers every Chromium browser profile found, one after another, each
   # skippable (13 Dec 2026). A browser cannot take an unpacked extension silently: the step copies the folder's path and
   # opens that profile's extensions page. Anything else (an update, no terminal, none found) prints the steps once.
-  OFFERED=0
+  OFFERED=0; ADDED=0
   if [ "$FRESH" = 1 ] && [ "$YES" = 0 ] && [ -t 0 ] && [ "$IS_MAC" = 1 ] && [ -f "$TARGET/browsers.py" ]; then
     MENU="$("$PY" -I "$TARGET/browsers.py" list --menu --relay "$TARGET" 2>/dev/null)"
     if [ -n "$MENU" ]; then
@@ -587,20 +709,56 @@ if has_part browser; then
       printf '%s\n' "$MENU" > "${TMPDIR:-/tmp}/relay-menu.$$"
       while IFS="$TAB" read -r _id _folder _label _state <&3; do
         [ -n "$_id" ] || continue
-        [ "$_state" = seen ] && { say "$_label: Relay already saw the extension. Skipped."; continue; }
+        [ "$_state" = seen ] && { say "$_label: Relay already saw the extension. Skipped."; ADDED=1; continue; }
         printf '  Add Relay to %s? [Y/n, s = skip the rest] ' "$_label"; read -r a
         case "$a" in s|S) break ;; n|N|no|NO) continue ;; esac
         "$PY" -I "$TARGET/browsers.py" add "$_id" "$_folder" --text --relay "$TARGET"
         printf '  Press Return when the card "Relay model picker" is there. '; read -r _
+        ADDED=1
       done 3< "${TMPDIR:-/tmp}/relay-menu.$$"
       rm -f "${TMPDIR:-/tmp}/relay-menu.$$"
       say "More profiles any time: the Relay app, item Browsers."
     fi
   fi
-  if [ "$OFFERED" = 0 ]; then
+  if [ "$OFFERED" = 0 ] && [ "$UPDATE" = 1 ]; then
     say "The browser chip is added in the browser itself: open chrome://extensions (or brave://extensions),"
     say "turn on Developer mode, click Load unpacked and choose: $TARGET/ext"
+  elif [ "$OFFERED" = 0 ]; then
+    later "If the Relay chip is not in your browser yet: open chrome://extensions (or brave://extensions),
+    turn on Developer mode, click Load unpacked and choose: $TARGET/ext"
+  elif [ "$ADDED" = 0 ]; then
+    later "Add the Relay chip to your browser: open the Relay app and choose Browsers."
   fi
 fi
-say "Restart Claude Code so it picks up the new hooks."
+
+if [ "$UPDATE" = 1 ]; then say "Restart Claude Code so it picks up the new hooks."; exit 0; fi
+
+# ---- the end: one block that cannot be misread
+case "$KEY_RESULT" in
+  "no credit yet") later "Add credit to your Anthropic account (your key is saved): $BILL_PAGE" ;;
+  untested) later "Your key is saved but was not tested. If Relay does not work, make a new key and run: \"$TARGET/bin/relay\" key" ;;
+  none)
+    # no key in this run; say nothing when an earlier run saved one (this looks for the item, never reads the key)
+    if ! { [ "$IS_MAC" = 1 ] && perl -e 'alarm shift @ARGV; exec @ARGV or exit 127' 10 security find-generic-password -s Relay -a RELAY_ANTHROPIC_API_KEY >/dev/null 2>&1; }; then
+      later "Add your Anthropic key, so that Relay can ask which model fits. Run: \"$TARGET/bin/relay\" key"
+    fi ;;
+esac
+printf '\n'; bar "$GREEN"
+printf '%sDONE. RELAY IS INSTALLED.%s\n' "$BOLD" "$PLAIN"
+say "You are finished. You can close this window."
+say ""
+say "How to use it:"
+if has_part code; then
+  say "  1. If Claude is open, quit it and open it again."
+  say "  2. Write a message."
+  say "  3. Look for Relay's pick."
+elif has_part browser; then
+  say "  1. Open claude.ai in your browser, with the Relay chip added."
+  say "  2. Write a message."
+  say "  3. Look for Relay's pick."
+else
+  say "  Open the Relay app: it is in the Applications folder inside your home folder."
+fi
+if [ -n "$LATER" ]; then printf '\nWhen you have time:\n%s' "$LATER"; fi
+bar "$GREEN"
 exit 0

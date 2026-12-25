@@ -3,27 +3,35 @@ RELAY KIT
 
 Quick start (about 10 to 15 minutes, once)
 ------------------------------------------
-Have ready: the PIN from the person who invited you (like ABCD-2345), and your own Anthropic API key with some credit
-(create one at https://console.anthropic.com/settings/keys; the key is required).
-1. Unzip RelaySetup.zip, open the folder and double-click Install-Relay.cmd. Keep the window open until its last
-   line says "Relay is installed". Ignore any "restart your shell" line: the window hides them.
-2. Type the PIN. Relay downloads and the installer starts. It first says what will happen. Every step is numbered
-   ("Step 3 of 13"), with one plain line before it and a result line after it. It asks for the same PIN once more:
-   that activates Relay on this PC.
-3. Paste your Anthropic API key (nothing shows while you paste). Relay tests it with one tiny call that costs a
-   fraction of a paisa, and says in plain words if the key is wrong, has no credit, or Anthropic cannot be reached.
-   You can paste again. Setup does not go on without a working key. Only if you are offline or Anthropic is busy can
-   you save the key untested; the list at the end then says NOT TESTED. See "What it costs" and "Your messages and data".
+Have ready: the PIN from the person who invited you (like ABCD-2345). You also need your own Anthropic API key with
+some credit (the key is required). The setup shows you how to get one.
+1. The easy way: double-click Relay-Setup.exe (the download page gives you this one file; it may also be in this
+   folder). A window opens and asks one thing at a time. If Windows says "Windows protected your PC", click
+   "More info", then "Run anyway". If there is no "Run anyway", Smart App Control is on for this PC and the setup
+   cannot run there: ask the person who invited you.
+   The second way: double-click Install-Relay.cmd (first unzip RelaySetup.zip if that is what you were sent). Keep
+   the window open until it says "DONE. RELAY IS INSTALLED." Ignore any "restart your shell" line: the window hides
+   them.
+2. Type the PIN when it asks. It may be the same PIN once more, the one you downloaded with: that activates Relay
+   on this PC. In the second way every step is numbered ("Step 3 of 13"), with one plain line before it and a result
+   line after it.
+3. Paste your Anthropic API key (nothing shows while you paste). No key yet? Open
+   https://platform.claude.com/keys/api-keys and sign in, then buy at least 5 US dollars of credit at
+   https://platform.claude.com/spending/billing, then press "Create key" and copy it straight away (it is shown only
+   once). Relay tests it with one tiny call that costs a fraction of a paisa, and says in plain words if the key is
+   wrong, has no credit, or Anthropic cannot be reached. You can paste again. Setup does not go on without a working
+   key. Only if you are offline or Anthropic is busy can you save the key untested; the list at the end then says NOT
+   TESTED. See "What it costs" and "Your messages and data".
    Later it lists the extra tools and plugins you do not have yet (see "What else gets installed") and asks once.
-   Press Enter to say yes. If Windows asks you to allow an install, click Yes.
+   Say yes. If Windows asks you to allow an install, click Yes.
 4. By-hand step 1, the browser extension: the installer opens the extension folder, copies its path and tells you
-   the clicks. In Brave or Chrome go to brave://extensions (chrome://extensions), turn on Developer mode, click
-   "Load unpacked", paste the path (Ctrl+V) and pick the folder. Relay notices by itself when the extension talks
-   to it; if not, the installer asks you to answer done or later.
+   the clicks. In Brave or Chrome go to brave://extensions (chrome://extensions), turn on Developer mode (and leave
+   it on, or the extension is switched off), click "Load unpacked", paste the path (Ctrl+V) and pick the folder.
+   Relay notices by itself when the extension talks to it; if not, the installer asks you to answer done or later.
 5. By-hand step 2, the Profile text: the installer says what is in your clipboard before it replaces it, copies the
-   text and opens the claude.ai settings page. Click the box "What personal preferences should Claude consider in
-   responses?", press Ctrl+V and save. This covers the desktop Chat tab, claude.ai and the phone. If the page did
-   not open, open Claude, Settings, Profile. The text is also in Chat-Tab-Instructions.txt in the Relay folder.
+   text and opens the claude.ai settings page. Click inside the box at Settings, "Your Claude", "Instructions" (older
+   layout: Settings, "Account", "Instructions for Claude"), press Ctrl+V and press Save. This covers the desktop Chat
+   tab, claude.ai and the phone. The text is also in Chat-Tab-Instructions.txt in the Relay folder.
 6. If the Claude desktop app was open, the installer tells you when to quit and reopen it. It never closes it for you.
 7. The last screen is a list: every item is OK, NOT YET or NOT TESTED, with what to do beside it, then one line:
    "Relay is installed. You can close this window." or "Relay is NOT fully installed: ..." (then fix the NOT YET
@@ -108,7 +116,8 @@ What you need
 - Windows 10 or 11.
 - Python 3.11 or newer. If it is missing, the setup and the Relay Kit installer install it with winget. If that
   does not work, they stop and show the command to run.
-- Your own Anthropic API key with some credit (https://console.anthropic.com/settings/keys). It is required: the
+- Your own Anthropic API key with some credit (https://platform.claude.com/keys/api-keys; credit is bought at
+  https://platform.claude.com/spending/billing, at least 5 US dollars). It is required: the
   installer asks for it, tests it and saves it only as a Windows user environment variable called
   RELAY_ANTHROPIC_API_KEY. It is never written to a file. Relay uses only a key you give it, under that name. It
   never uses ANTHROPIC_API_KEY or any other key on your PC, even if you have one (Claude Code reads
@@ -123,8 +132,9 @@ What you need
 
 How to install
 --------------
-1. Installing is by invitation: you run the small RelaySetup folder you were sent and type your PIN.
-2. The setup downloads Relay, checks the download, runs this installer and then removes the download.
+1. Installing is by invitation: you open Relay-Setup.exe from the download page (or the small RelaySetup folder you
+   were sent) and type your PIN.
+2. The setup unpacks or downloads Relay, checks it, runs this installer and then removes that temporary copy.
 3. Answer the questions. Each step is numbered and printed in plain words, and the window ends with a list of what is
    OK and what is not. To run the installer again later, run the setup again with a new PIN; the same PIN also works
    on the same PC for 24 hours. Finished steps are skipped. "Check Relay" in the Start menu shows the list any time.

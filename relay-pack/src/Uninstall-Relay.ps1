@@ -278,7 +278,7 @@ if (-not $script:ExtrasDone) {
 }
 Say 'Plugins: claude plugin uninstall claude-mem@thedotmack   (and superpowers@claude-plugins-official, andrej-karpathy-skills@karpathy-skills)'
 Say 'The browser chip (extension): brave://extensions (or chrome://extensions), then Remove on the "Relay model picker" card.'
-Say 'The Chat tab text: delete the Relay paragraph in Claude, Settings, Profile.'
+Say 'The Chat tab text: delete the Relay paragraph in Claude, Settings, Your Claude, Instructions.'
 Write-Host ''
 Write-Host 'Done.' -ForegroundColor Green
 exit 0

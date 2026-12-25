@@ -82,7 +82,7 @@ The table and "now" (rules 71, 75, 83; server v4.1 and v4.2; owner 28 Nov 2026)
 - The pick cell has a 3 px gold edge, a small `BEST` tag, bold type and 12 pt against 10 pt in the other cells. It is the
   only gold edge.
 - Heat map (the same shading as the extension): d = columns apart plus rows apart from the recommended cell, capped at 4;
-  level 1 - d/4. Backgrounds for d 0 to 4: `#1e6cff`, `rgb(24,84,200)`, `rgb(19,63,150)`, `rgb(15,43,100)`, `rgb(11,25,55)`.
+  level 1 - d/4. Backgrounds for d 0 to 4: `#1a63ee`, `rgb(24,84,200)`, `rgb(19,63,150)`, `rgb(15,43,100)`, `rgb(11,25,55)`.
   No recommended cell: every cell is d 4. Text is white on the pick, off-white on the other shades.
 - Cells the app's picker does not offer are greyed and say `, not in this app`, never hidden. What the picker offers comes from
   config (`picker_models`, `picker_efforts`) until his first click on a table cell; after that switch the helper opens the

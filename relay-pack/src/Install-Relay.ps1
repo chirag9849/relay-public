@@ -17,6 +17,9 @@
   asks once before it installs them. The browser extension and the Claude Profile text are done by you, one at a time.
   "Check Relay" (Start menu) shows the same list any time and finishes what is left.
 
+  Relay-Setup.exe runs this same script hidden with RELAY_SETUP_UI=1. It then also writes "##relay " lines (the steps,
+  each question, the end result) and takes each answer from one line of its input.
+
   The parameters below exist so the installer can be tested in a throwaway folder. The defaults are the real places.
 #>
 [CmdletBinding()]
@@ -41,6 +44,13 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# The setup window (see above). The variable is removed at once: the server, the tools and a later update never get it.
+$SetupUi = ($env:RELAY_SETUP_UI -eq '1')
+if ($SetupUi) {
+    Remove-Item Env:RELAY_SETUP_UI
+    try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false) } catch { }
+    try { [Console]::InputEncoding = New-Object Text.UTF8Encoding($false) } catch { }
+}
 if (-not $Target)     { $Target = Join-Path $env:LOCALAPPDATA 'Relay' }
 if (-not $ProfileDir) { $ProfileDir = $env:USERPROFILE }
 if (-not $StartupDir) { $StartupDir = [Environment]::GetFolderPath('Startup') }
@@ -61,6 +71,16 @@ $MayInstall = (-not $IsThrowaway) -or [bool]$FakeBin
 $StartedAt = [double][DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - 5
 
 . (Join-Path $Here 'Relay-Common.ps1')
+
+function Send-Final([int]$Code, [string]$Line, [string]$Why, $Checks = @()) {
+    # The last "##relay " line of the setup window: always sent, also after an error.
+    if (-not $SetupUi) { return }
+    $rows = @($Checks | ForEach-Object { [ordered]@{ id = [string]$_.Id; label = [string]$_.Label; status = [string]$_.Status
+        note = [string]$_.Note; fix = [string]$_.Fix; blocking = [bool](Test-CheckBlocks $_) } })
+    $open = [bool]($script:FilesCopied -and (Test-ClaudeAppRunning))
+    Send-Relay ([ordered]@{ t = 'final'; code = $Code; installed = ($Code -eq 0); line = $Line; why = $Why
+        claude_open = $open; target = $Target; checks = $rows })
+}
 
 # ---- the numbered steps: the total is counted from this list
 $StepIds = @('python', 'activate', 'key', 'copy', 'shortcuts', 'settings', 'agents', 'claudemd', 'skills', 'tools', 'start')
@@ -87,7 +107,12 @@ $offerPlugins = (-not $NoPlugins) -or $fromUpdater
 $partsGiven = $null
 if ($Parts) {
     try { $partsGiven = ConvertFrom-RelayPartText $Parts }
-    catch { Write-Host ('  ' + $_.Exception.Message + ' Nothing was changed.') -ForegroundColor Red; exit 2 }
+    catch {
+        $bad = $_.Exception.Message + ' Nothing was changed.'
+        Write-Host ('  ' + $bad) -ForegroundColor Red
+        Send-Final 2 $bad $bad
+        exit 2
+    }
 }
 $partsBefore = $(if ($isUpdate) { Get-RelayParts } else { $null })
 $askParts = (-not $isUpdate) -and (-not $SkipKey) -and (-not $partsGiven)
@@ -110,15 +135,69 @@ function Set-PartSteps {
 }
 Set-PartSteps
 
-function Step([string]$Id, [string]$Title, [string]$Plain) {
+$StepTitles = @{
+    python = 'Looking for Python 3.11 or newer'
+    activate = $(if (Test-PublicEdition (Join-Path $Here 'Relay')) { 'Activation' } else { 'Activating Relay on this PC (your PIN)' })
+    key = 'Your Anthropic API key'
+    freemodels = $FreeTitle
+    parts = 'Which parts of Relay you want'
+    copy = ('Copying Relay to ' + $Target)
+    shortcuts = 'Making the shortcuts'
+    settings = 'Adding Relay to your Claude Code settings (your own entries are kept)'
+    agents = 'Installing the helper agents (only where you do not already have one of that name)'
+    claudemd = 'Adding Relay''s working rules to your CLAUDE.md'
+    skills = 'Installing two skills (each only if you do not have one of that name)'
+    tools = 'Extra tools and plugins Relay works with'
+    start = 'Starting Relay'
+    extension = 'The Brave or Chrome extension (the chip on claude.ai)'
+    profile = 'Text for the Claude desktop app Chat tab and claude.ai'
+}
+function Send-Plan {
+    # The step list for the setup window: at the start, and again when the parts choice changes it.
+    if (-not $SetupUi) { return }
+    $src = Join-Path $Here 'Relay'
+    $edition = $(if (Test-PublicEdition $src) { 'public' } else { Get-CopyKind $src })
+    $steps = @($StepIds | ForEach-Object { [ordered]@{ id = $_; title = $StepTitles[$_] } })
+    Send-Relay ([ordered]@{ t = 'plan'; edition = $edition; update = [bool]$isUpdate; steps = $steps })
+}
+function Step([string]$Id, [string]$Plain) {
+    $script:StepNow = $Id
+    if ($SetupUi) { Send-Relay ([ordered]@{ t = 'step'; id = $Id }) }
     Write-Host ''
-    Write-Host ("Step {0} of {1}: {2}" -f ($StepIds.IndexOf($Id) + 1), $StepTotal, $Title) -ForegroundColor Cyan
+    Write-Host ("Step {0} of {1}: {2}" -f ($StepIds.IndexOf($Id) + 1), $StepTotal, $StepTitles[$Id]) -ForegroundColor Cyan
     if ($Plain) { Say $Plain }
 }
-function Result([string]$Text) { Write-Host ('  Result: ' + $Text) -ForegroundColor Green }
+function Send-Result([string]$Text) {
+    if ($SetupUi) { Send-Relay ([ordered]@{ t = 'result'; id = $script:StepNow; text = $Text }) }
+}
+function Result([string]$Text, [switch]$Warn) {
+    if ($Warn) { Warn ('Result: ' + $Text) } else { Write-Host ('  Result: ' + $Text) -ForegroundColor Green }
+    Send-Result $Text
+}
 
-function Show-Final([bool]$Early, [string]$Why) {
-    # The list, the notes and the one last line. Returns the exit code.
+function Show-EndBlock([int]$Code, [string]$Why, [string]$Fix, $Checks) {
+    # The console's end block, so nobody can miss whether it worked (the setup window has its own last page).
+    $rule = '=' * 60
+    if ($Code -eq 0) {
+        $color = 'Green'
+        $words = @('DONE. RELAY IS INSTALLED.', 'You are finished. You can close this window.')
+    } else {
+        $color = 'Red'
+        $words = @($(if ($isUpdate -and -not $script:FilesCopied) { 'NOT FINISHED. RELAY WAS NOT UPDATED.' } else { 'NOT FINISHED. RELAY IS NOT INSTALLED YET.' }))
+        $bad = @($Checks | Where-Object { Test-CheckBlocks $_ })
+        if ($Why) { $words += ('Why: ' + $Why) }
+        else { foreach ($c in $bad) { $words += ('Why: ' + $c.Label + ': ' + $c.Note) } }
+        if ($Fix) { $words += ('What to do: ' + $Fix) }
+        else { foreach ($c in @($bad | Where-Object { $_.Fix })) { $words += ('What to do: ' + $c.Fix) } }
+        $words += 'Run the setup again when that is done. What is done is kept.'
+    }
+    Write-Host $rule -ForegroundColor $color
+    foreach ($w in $words) { Write-Host $w -ForegroundColor $color }
+    Write-Host $rule -ForegroundColor $color
+}
+
+function Show-Final([bool]$Early, [string]$Why, [string]$Fix = '') {
+    # The list, the notes, the end block and the one last line. Returns the exit code.
     Write-State $State
     $checks = Get-RelayChecks $State $script:KeyResult (-not $SkipKey) (-not $NoStart) (-not $NoTools) $script:ActivationOk $script:Py $offerPlugins
     # an update: the two by-hand steps were done (or left) on the first install, before this list existed
@@ -151,8 +230,12 @@ function Show-Final([bool]$Early, [string]$Why) {
         Write-Host ''
     }
     $color = $(if ($verdict.Code -eq 0) { 'Green' } else { 'Red' })
+    $reason = $(if ($Early) { $Why } else { '' })
+    if (-not ($SetupUi -or $fromUpdater)) { Show-EndBlock $verdict.Code $reason $Fix $checks }
     if ($fromUpdater -and $verdict.Code -eq 0) { Write-Host 'The new Relay files are in place. The updater finishes the update next.' -ForegroundColor $color }
     else { Write-Host $verdict.Line -ForegroundColor $color }
+    if ($script:ErrorWords) { $reason = $script:ErrorWords }
+    Send-Final $verdict.Code $verdict.Line $reason $checks
     return $verdict.Code
 }
 
@@ -170,13 +253,13 @@ function Stop-Install([string]$Why, [string]$Fix = '') {
     Write-Host ('  ' + $Why) -ForegroundColor Red
     if ($Fix) { Say $Fix }
     Restart-StoppedRelay
-    $code = Show-Final $true ($Why)
+    $code = Show-Final $true $Why $Fix
     exit $code
 }
 
-function Read-InstallAnswer {
+function Read-InstallAnswer([string[]]$Missing = @()) {
     # $null when nobody can answer: an unattended run never waits and never installs these on its own.
-    return (Read-Answer '  Install these so Relay works the same as on the sender''s PC? (Y/n) ')
+    return (Read-Answer '  Install these so Relay works the same as on the sender''s PC? (Y/n) ' 'tools' @{ missing = $Missing })
 }
 
 function Get-WingetArgs([string]$Id) { return @('install', '-e', '--id', $Id, '--accept-package-agreements', '--accept-source-agreements') }
@@ -315,6 +398,14 @@ if ($fromUpdater) {
 } else {
     Write-Host 'It saves Claude usage by suggesting the right model (Haiku, Sonnet or Opus) for each message.'
     Write-Host ('Installing into: ' + $Target)
+    if (-not $SetupUi) {
+        Write-Host ''
+        Write-Host 'Which model is which' -ForegroundColor Cyan
+        Say 'Haiku: small and quick, for simple questions.'
+        Say 'Sonnet: the everyday one.'
+        Say 'Opus: the strongest, uses up your plan fastest.'
+        Say 'You do not have to know which to use: Relay tells you on every message.'
+    }
     if (-not $env:RELAY_SETUP_INTRO) {
         Write-Host ''
         Write-Host 'What will happen' -ForegroundColor Cyan
@@ -322,8 +413,9 @@ if ($fromUpdater) {
         Say 'Before each step I say what it does, and after it I say what happened.'
         Say 'Have ready:'
         if (-not (Test-PublicEdition (Join-Path $Here 'Relay'))) { Say '  - Your PIN (the one you used for the download, like ABCD-2345; an older one has 6 digits). You type it once more here.' }
-        Say '  - Your own Anthropic API key. It is required. Get it at https://console.anthropic.com/settings/keys'
-        Say '    on an account that has credit (Plans and billing). I test it with one tiny call.'
+        Say '  - Your own Anthropic API key. It is required. The key step says what it is and how to get one:'
+        Say '    https://platform.claude.com/keys/api-keys, and credit on the account (at least 5 US dollars) at'
+        Say '    https://platform.claude.com/spending/billing. I test the key with one tiny call.'
         if (-not $NoExtension) { Say '  - Brave or Chrome, and a Claude account signed in on claude.ai, for the two steps you do by hand near the end.' }
         Say 'KEEP THIS WINDOW OPEN until it says "Relay is installed."'
         Say 'Windows or a tool may print a line like "restart your shell". Ignore it: it is not needed during this setup.'
@@ -332,8 +424,9 @@ if ($fromUpdater) {
 }
 
 try {
+    Send-Plan
     # ------------------------------------------------------------ 1. Python
-    Step 'python' 'Looking for Python 3.11 or newer' 'Relay runs on Python. I look for it, and install it with winget if it is missing.'
+    Step 'python' 'Relay runs on Python. I look for it, and install it with winget if it is missing.'
     $py = Find-Python
     if (-not $py -and $MayInstall -and -not $NoTools) {
         Update-ToolPath
@@ -354,7 +447,7 @@ try {
         Write-Host '  Install it with this command, then run this installer again:'
         Write-Host '      winget install -e --id Python.Python.3.12'
         Write-Host '  (or download it from https://www.python.org/downloads/ and tick "Add python.exe to PATH").'
-        $code = Show-Final $true 'Python 3.11 or newer is missing.'
+        $code = Show-Final $true 'Python 3.11 or newer is missing.' 'Run: winget install -e --id Python.Python.3.12'
         exit $code
     }
     $pythonw = Join-Path (Split-Path $py.Exe -Parent) 'pythonw.exe'
@@ -370,15 +463,18 @@ try {
     # ------------------------------------------------------------ 2. Activation (before anything on this PC changes)
     # Public edition (Relay\edition.json says public, no activation_policy.json): no PIN, nothing to check.
     $publicEdition = Test-PublicEdition $source
-    if ($publicEdition) { $actTitle = 'Activation'; $actPlain = 'This is the public edition. It needs no PIN and no activation.' }
-    else { $actTitle = 'Activating Relay on this PC (your PIN)'; $actPlain = 'Relay works only on a PC that was activated with your one-time PIN. Nothing else changes before this works.' }
-    Step 'activate' $actTitle $actPlain
+    if ($publicEdition) { $actPlain = 'This is the public edition. It needs no PIN and no activation.' }
+    else { $actPlain = 'Relay works only on a PC that was activated with your one-time PIN. Nothing else changes before this works.' }
+    Step 'activate' $actPlain
     if ($publicEdition) {
         $script:ActivationOk = $true
         Result 'Public edition: no activation needed'
     } else {
         # Not captured, so the questions show. The PIN is typed straight into Python: never on a command line or in a file.
+        # In the setup window Python writes its own "##relay " question and reads the answer from the same input.
+        if ($SetupUi) { $env:RELAY_SETUP_UI = '1' }
         & $py.Exe -I (Join-Path $source 'activation.py') --data (Join-Path $Target 'data')
+        if ($SetupUi) { Remove-Item Env:RELAY_SETUP_UI -ErrorAction SilentlyContinue }
         if ($LASTEXITCODE -ne 0) {
             Stop-Install 'Relay was not activated, so I stopped. Nothing was installed or changed.' 'Check the PIN (8 characters like ABCD-2345, or 6 digits for an older PIN, from the person who invited you) and run the setup again.'
         }
@@ -387,11 +483,11 @@ try {
     }
 
     # ------------------------------------------------------------ 3. API key
-    Step 'key' 'Your Anthropic API key' 'Relay needs your own key to pick models and check replies. I test it with one tiny call so you know it works.'
+    Step 'key' 'Relay needs your own key to pick models. I test it with one tiny call so you know it works.'
     $keyResult = Invoke-KeyStep ([bool]$SkipKey)
     if ($keyResult -eq 'stop') {
         $script:KeyResult = 'missing'
-        Stop-Install 'The setup was stopped at the key. The key is required.' 'Get a key at https://console.anthropic.com/settings/keys, add credit, then run the setup again.'
+        Stop-Install 'The setup was stopped at the key. The key is required.' 'Get a key at https://platform.claude.com/keys/api-keys, buy credits at https://platform.claude.com/spending/billing, then run the setup again.'
     }
     $script:KeyResult = $keyResult
     if ($keyResult -in 'ok', 'untested') { $State.key = $keyResult }
@@ -401,30 +497,47 @@ try {
     $fm = @{ Choice = 'skip'; Keys = 0 }
     $isOwnerCopy = ((Get-CopyKind $source) -eq 'owner')   # no activation_policy.json: default yes; a friend copy: default no
     if ($askFree) {
-        Step 'freemodels' $FreeTitle 'This is your choice. Set it up now or skip it; nothing is changed unless you say yes.'
+        Step 'freemodels' 'This is your choice. Set it up now or skip it; nothing is changed unless you say yes.'
         $fm = Invoke-FreeModelsChoice $FreeModels $isOwnerCopy
         if ($fm.Choice -ne 'yes') { Result 'left off. You can switch it on any time in the Relay window.' }
         elseif ($fm.Keys -gt 0) { Result ('' + $fm.Keys + ' free key(s) ready. It is switched on once Relay''s files are copied.') }
         else { Result 'no working free key, so it stays off. Add a key any time in the Relay window.' }
+    } elseif ($State.free -and -not $fromUpdater) {
+        # a yes from a setup that stopped before it could switch them on (this run is an "update", so it does not ask again)
+        $script:FreeKeyNames = @($State.free -split ',')
+        $fm = @{ Choice = 'yes'; Keys = @($script:FreeKeyNames).Count }
     }
 
     # ------------------------------------------------------------ 3c. Which parts (a first install only)
     if ($askParts) {
-        Step 'parts' 'Which parts of Relay you want' 'Relay itself (the server, the Relay window and your key) is always installed. You choose the rest. All are ticked; you can add or remove any of them later in the Relay window.'
+        Step 'parts' 'Relay itself (the server, the Relay window and your key) is always installed. You choose the rest. All are ticked; you can add or remove any of them later in the Relay window.'
         $picked = Read-RelayPartsChoice $RelayPartsNow
-        if ($null -eq $picked) { Say 'This window cannot ask questions, so every part is installed.' } else { $RelayPartsNow = $picked }
+        if ($null -eq $picked) {
+            # A window that can ask got no answer: its input was closed. Nothing is installed that nobody chose.
+            if (Test-CanAsk) { Stop-Install 'The setup was stopped before the parts were chosen. Nothing was copied.' 'Run the setup again.' }
+            Say 'This window cannot ask questions, so every part is installed.'
+        } else { $RelayPartsNow = $picked }
         $partNames = @($RelayParts | Where-Object { $RelayPartsNow[$_.Id] } | ForEach-Object { $_.Name })
+        $stepsBefore = $StepIds -join ','
         Set-PartSteps
+        if (($StepIds -join ',') -ne $stepsBefore) { Send-Plan }
         Result ($(if ($partNames.Count) { 'installing ' + ($partNames -join ', ') } else { 'no extra part, Relay itself only' }) + '. That makes ' + $StepTotal + ' steps in all.')
     }
 
     # ------------------------------------------------------------ 4. Copy files
-    Step 'copy' ('Copying Relay to ' + $Target) 'Puts Relay''s program files in its own folder. Your own settings and your data are never overwritten.'
+    Step 'copy' 'Puts Relay''s program files in its own folder. Your own settings and your data are never overwritten.'
     $stopped = Stop-RelayProcesses $Target
     if ($stopped -gt 0) { $script:StoppedProcs = $true; Say ("Stopped $stopped running Relay process(es) from this folder so the files can be updated.") }
     $keepIfPresent = @('config.json', 'deskhelper\config.json')
     $freshConfig = -not (Test-Path -LiteralPath (Join-Path $Target 'config.json'))
     New-Item -ItemType Directory -Force -Path $Target | Out-Null
+    if (-not $isUpdate) {
+        # Saved before the first file is copied: once config.json is there, a setup run again is an "update", which asks
+        # neither question and would install every part.
+        try { Write-RelayParts $RelayPartsNow } catch { Warn ('Could not save the chosen parts in ' + (Get-RelayPartsFile) + '.') }
+        $State.free = $(if ($fm.Choice -eq 'yes' -and $fm.Keys -gt 0) { @($script:FreeKeyNames) -join ',' } else { '' })
+        Write-State $State
+    }
     $srcRoot = (Get-Item -LiteralPath $source).FullName.TrimEnd('\')
     $copied = 0; $kept = 0
     # Whole files only: each is copied under a temporary name and then moved into place, so a copy cut off half way
@@ -481,6 +594,7 @@ try {
             $fmRc = $LASTEXITCODE
             foreach ($l in @($out)) { Say $l }
             if ($fmRc -ne 0) { Warn 'Free models could not be switched on. Open the Relay window and press the Free models button, or run the setup again.' }
+            else { $State.free = '' }
         } catch { Warn 'Free models could not be switched on. Open the Relay window and press the Free models button.' }
     } elseif ($fm.Choice -eq 'yes') {
         Say 'No working free key was given, so free models stay off. Add a key any time in the Relay window ("Add or change a key").'
@@ -503,7 +617,7 @@ try {
     Result ("Relay's files are in $Target.")
 
     # ------------------------------------------------------------ 5. Shortcuts
-    Step 'shortcuts' 'Making the shortcuts' 'Relay starts with Windows, and you get "Relay" on the Desktop and in the Start menu (status, Pause or Start, Update) and "Check Relay" in the Start menu.'
+    Step 'shortcuts' 'Relay starts with Windows, and you get "Relay" on the Desktop and in the Start menu (status, Pause or Start, Update) and "Check Relay" in the Start menu.'
     New-Item -ItemType Directory -Force -Path $StartupDir | Out-Null
     New-StartupShortcut (Join-Path $StartupDir 'Relay Server.lnk') 'server' 'Relay server (hidden)'
     if ($RelayPartsNow['desk']) {
@@ -568,8 +682,8 @@ try {
 
     # ------------------------------------------------------------ 6. Claude Code settings (the Claude Code part)
     if ($RelayPartsNow['code']) {
-    Step 'settings' 'Adding Relay to your Claude Code settings (your own entries are kept)' 'Tells Claude Code to run Relay''s hooks (small helpers that add a one-line note to each message). A backup of your settings is kept.'
-    if (Add-RelayCode $py) { Result 'Relay is in your Claude Code settings.' } else { Warn 'Result: not everything was added. See the lines above.' }
+    Step 'settings' 'Tells Claude Code to run Relay''s hooks (small helpers that add a one-line note to each message). A backup of your settings is kept.'
+    if (Add-RelayCode $py) { Result 'Relay is in your Claude Code settings.' } else { Result 'not everything was added. See the lines above.' -Warn }
     # Claude Code kept new enough for autoCompactWindow (2.1.288): `claude update` once per setup or Update Relay. It never stops the install.
     if ($MayInstall -and -not $FakeBin) {
         $ccUpdate = Join-Path $Target 'claude_code_update.py'
@@ -581,18 +695,18 @@ try {
 
     # ------------------------------------------------------------ 7 to 9. Agents, CLAUDE.md, skills (the helpers part)
     if ($RelayPartsNow['extras']) {
-        Step 'agents' 'Installing the helper agents (only where you do not already have one of that name)' 'Four small helpers Claude can hand work to: two on Haiku, one on Sonnet, one on Opus.'
-        if (Add-RelayAgents) { Result 'helper agents are in place.' } else { Warn 'Result: no helper agent was added.' }
+        Step 'agents' 'Four small helpers Claude can hand work to: two on Haiku, one on Sonnet, one on Opus.'
+        if (Add-RelayAgents) { Result 'helper agents are in place.' } else { Result 'no helper agent was added.' -Warn }
 
-        Step 'claudemd' 'Adding Relay''s working rules to your CLAUDE.md' 'Adds one marked block of rules to your CLAUDE.md. Your own text there is not touched.'
-        if (Add-RelayClaudeMd $py) { Result 'CLAUDE.md is up to date.' } else { Warn 'Result: CLAUDE.md was not changed. See the lines above.' }
+        Step 'claudemd' 'Adds one marked block of rules to your CLAUDE.md. Your own text there is not touched.'
+        if (Add-RelayClaudeMd $py) { Result 'CLAUDE.md is up to date.' } else { Result 'CLAUDE.md was not changed. See the lines above.' -Warn }
 
-        Step 'skills' 'Installing two skills (each only if you do not have one of that name)' 'Two small skills for Claude: one keeps project notes up to date, one tidies your pinned chats.'
-        if (Add-RelaySkills) { Result 'skills are in place.' } else { Warn 'Result: no skill was added.' }
+        Step 'skills' 'Two small skills for Claude: one keeps project notes up to date, one tidies your pinned chats.'
+        if (Add-RelaySkills) { Result 'skills are in place.' } else { Result 'no skill was added.' -Warn }
     }
 
     # ------------------------------------------------------------ 10. Tools and plugins
-    Step 'tools' 'Extra tools and plugins Relay works with' 'Lists the extra programs and plugins that are missing and asks once before installing them.'
+    Step 'tools' 'Lists the extra programs and plugins that are missing and asks once before installing them.'
     $toolsResult = ''
     if (-not $MayInstall) {
         Say 'Skipped: this is a test run (-ProfileDir is not your own user profile).'
@@ -617,12 +731,13 @@ try {
             $toolsResult = 'everything is already there.'
         } else {
             Say 'These are not on this PC yet:'
-            foreach ($t in $missingTools) { Say ('  - ' + $t.About) }
-            if ($needMarkItDown) { Say '  - MarkItDown (lets Claude read Word, PowerPoint, Excel and PDF files)' }
-            foreach ($pl in $missingPlugins) { Say ('  - ' + $pl.Label) }
+            $names = @($missingTools | ForEach-Object { $_.About })
+            if ($needMarkItDown) { $names += 'MarkItDown (lets Claude read Word, PowerPoint, Excel and PDF files)' }
+            $names += @($missingPlugins | ForEach-Object { $_.Label })
+            foreach ($n in $names) { Say ('  - ' + $n) }
             if (@($missingPlugins | Where-Object { $_.Install -like 'claude-mem@*' }).Count) { Say 'claude-mem uses your own Claude usage to write its summaries.' }
             Say 'If Windows asks you to allow an install, click Yes.'
-            $answer = Read-InstallAnswer
+            $answer = Read-InstallAnswer $names
             if ($null -eq $answer) {
                 Say 'This window cannot ask questions, so nothing extra was installed.'
                 Show-LaterCommands $missingTools $needMarkItDown $missingPlugins
@@ -643,7 +758,7 @@ try {
     Result $toolsResult
 
     # ------------------------------------------------------------ 11. Start
-    Step 'start' 'Starting Relay' ('Starts the Relay server' + $(if ($RelayPartsNow['desk']) { ' and the desk helper' }) + ' in the background (no window) and checks that the server answers.')
+    Step 'start' ('Starts the Relay server' + $(if ($RelayPartsNow['desk']) { ' and the desk helper' }) + ' in the background (no window) and checks that the server answers.')
     if ($NoStart) {
         Say 'Skipped (-NoStart). It starts by itself the next time you sign in to Windows.'
         Result 'not started now.'
@@ -654,18 +769,22 @@ try {
         $wait = $(if ($FakeBin -and $env:RELAY_TEST_WAIT) { [int]$env:RELAY_TEST_WAIT } else { 15 })
         $script:ServerUp = Test-ServerUp $port $wait
         if ($script:ServerUp) { Result "The Relay server answers on port $port." }
-        else { Warn "The server did not answer on port $port within $wait seconds. Sign out and in again, or open Check Relay from the Start menu and say Y." }
+        else {
+            $late = "The server did not answer on port $port within $wait seconds. Sign out and in again, or open Check Relay from the Start menu and say Y."
+            Warn $late
+            Send-Result $late
+        }
     }
 
     # ------------------------------------------------------------ 12 and 13. The two steps done by hand
     if ((-not $NoExtension) -and $RelayPartsNow['browser']) {
-        Step 'extension' 'The Brave or Chrome extension (the chip on claude.ai)' 'You load Relay''s extension into your browser once. I tell you each click and wait for you.'
+        Step 'extension' 'You load Relay''s extension into your browser once. I tell you each click and wait for you.'
         Invoke-ExtensionStep $script:ServerUp $StartedAt $State
         Write-State $State
         Result $(switch ($State.extension) { 'seen' { 'Relay saw the extension working.' } 'done' { 'you said it is done.' } default { 'left for later (NOT YET).' } })
     }
     if ((-not $NoExtension) -and ($RelayPartsNow['browser'] -or $RelayPartsNow['desk'])) {
-        Step 'profile' 'Text for the Claude desktop app Chat tab and claude.ai' 'You paste a short text into your Claude profile once, so the Chat tab and claude.ai use Relay''s advice. I copy it for you.'
+        Step 'profile' 'You paste a short text into your Claude profile once, so the Chat tab and claude.ai use Relay''s advice. I copy it for you.'
         Invoke-ProfileStep $State
         Write-State $State
         Result $(switch ($State.profile) { 'seen' { 'Relay saw it in your Claude profile.' } 'done' { 'you said it is saved.' } default { 'left for later (NOT YET).' } })
@@ -685,7 +804,13 @@ try {
     Write-Host ''
     Write-Host ('  The setup hit an error: ' + $_.Exception.Message) -ForegroundColor Red
     try { Write-Host ('  Where: ' + ([string]$_.InvocationInfo.ScriptName) + ' line ' + $_.InvocationInfo.ScriptLineNumber + ': ' + ([string]$_.InvocationInfo.Line).Trim()) -ForegroundColor Red } catch { }
+    $script:ErrorWords = 'The setup hit an error: ' + $_.Exception.Message
     Restart-StoppedRelay
-    $code = Show-Final $true 'the setup hit an error (see the line above).'
+    try { $code = Show-Final $true 'the setup hit an error (see the line above).' }
+    catch {
+        # even the list failed: the window still gets its last line
+        $code = 1
+        Send-Final 1 ('Relay is NOT fully installed. ' + $script:ErrorWords) $script:ErrorWords
+    }
     exit $code
 }

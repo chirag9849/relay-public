@@ -111,10 +111,12 @@
 #relay-chip button[aria-pressed="true"] { border-color: var(--sui-blue); box-shadow: inset 0 0 0 1px var(--sui-blue); }
 #relay-chip button.relay-rec { background: var(--ramp-2); border-color: var(--sui-blue); }
 #relay-chip button.relay-rec:hover { background: var(--ramp-3); }
+/* Not offered in this app: a flat dark cell with no edge and dim words. Never faded, so it stays readable. */
 #relay-chip button.relay-na,
-#relay-chip button.relay-na:hover { opacity: 0.4; cursor: not-allowed; background: var(--sui-panel-2); border-color: var(--sui-line); }
+#relay-chip button.relay-na:hover { cursor: not-allowed; background: var(--sui-panel-2); border-color: transparent; color: var(--sui-dim); }
+#relay-chip button.relay-na .relay-idx, #relay-chip button.relay-na .relay-cur { color: var(--sui-dim); }
 #relay-chip .relay-nai { display: block; font: 10px/1.2 var(--sui-mono); text-transform: uppercase; color: var(--sui-dim); }
-#relay-chip .relay-cur { display: block; font: 400 10px/1 var(--sui-mono); color: rgba(244, 246, 252, 0.85); }
+#relay-chip .relay-cur { display: block; font: 400 10px/1 var(--sui-mono); color: var(--sui-text); }
 #relay-chip .relay-mark { margin-left: 1px; }
 
 /* The table as a heat map and the main thing in the chip (the largest type): models as columns, efforts as rows;
@@ -124,6 +126,7 @@
 #relay-chip .relay-grid td { padding: 0; height: 1px; }   /* the 1px lets every button fill its row's height */
 #relay-chip .relay-grid td button.relay-cell { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; width: 100%; height: 100%; min-width: 88px; padding: 5px 6px; }
 #relay-chip .relay-grid td button:hover { filter: brightness(1.25); }
+#relay-chip .relay-grid td button.relay-rec:hover { filter: brightness(1.08); }   /* the brightest fill: more would hide its words */
 #relay-chip .relay-bs { display: flex; justify-content: center; white-space: nowrap; }
 #relay-chip .relay-idx { font: 400 14px/1.15 var(--sui-mono); color: var(--sui-white); }
 /* What is selected in the app now: a dim dashed edge and the word "now". Never a white edge. */
@@ -410,6 +413,7 @@
   border-radius: 5px;
   padding: 6px 8px;
 }
+#relay-free .relay-free-input::placeholder { color: var(--sui-dim); opacity: 1; }
 #relay-free .relay-free-input:focus { outline: 2px solid var(--sui-blue); outline-offset: 0; }
 @media (max-width: 480px) {
   #relay-free .relay-free { max-height: 70vh; }

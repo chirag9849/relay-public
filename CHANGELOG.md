@@ -4,6 +4,16 @@ Versions (v0.x.y) are this repository's releases; "Relay 4.x" and "Relay 5.0" ar
 that mention Update Relay, activation or Relay Kit are about copies installed from an invite; the public installers
 run without a PIN.
 
+## v0.4.6 - 2026-12-25 (Relay 5.3)
+- Windows: an easy setup file, `Relay-Setup.exe`. Download it, double-click it and follow the window. The zip with
+  `Install-Relay.cmd` stays as the second way.
+- A plain guide to the three Claude models and to keys: what a key is, how to get one, and a test of the key.
+- Colours that can be read everywhere in the installer.
+- A clear last page that says if Relay is installed or not finished.
+- The Mac installer uses the same words.
+- Windows may say it does not know the file, because it has no paid certificate: More info, then Run anyway. A PC with Smart
+  App Control switched on blocks it without that choice.
+
 ## v0.4.5 - 2026-12-25 (Relay 5.3)
 - Claude's new models: Relay's picks and its own calls now use Opus 5.6 and Sonnet 5.6.
 - One final pick: the chip keeps loading until the answer is final, then shows only that. It no longer shows a first

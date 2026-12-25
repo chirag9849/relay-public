@@ -14,7 +14,8 @@
   Parts (10 Dec 2026, only where the installer put Relay-Parts.ps1): each part a friend can choose, Installed or Not
   installed, with Add or Remove. The button runs Relay-Parts.ps1 hidden (Remove asks first), then the list is read again.
   -Shot <png> is for tests: no window; it waits for the checks, presses -Press (button names), writes the picture and
-  <png>.json, and ends.
+  <png>.json, and ends. The .json also has "contrast": every text's colour against what is behind it, as drawn, hovered,
+  switched off and selected, lowest first. A button written "Update&" is pictured while it still runs.
 #>
 param(
     [string]$Root = '',
@@ -57,6 +58,41 @@ if (-not $Shot) {
         Title="Relay" Width="440" Height="690" MinWidth="380" MinHeight="420" WindowStartupLocation="CenterScreen"
         Background="#06080e" FontFamily="Segoe UI" FontSize="14" Foreground="#f4f6fc" UseLayoutRounding="True">
   <Window.Resources>
+    <!-- Dark window: WPF's own controls bring black text and light parts, so every kind gets its colours here.
+         Text must stay at 4.5:1 or more in every state (tests/test_relay_app.py measures it). -->
+    <Style TargetType="TextBlock"><Setter Property="Foreground" Value="#f4f6fc"/></Style>
+    <Style TargetType="RadioButton"><Setter Property="Foreground" Value="#f4f6fc"/></Style>
+    <Style TargetType="CheckBox"><Setter Property="Foreground" Value="#f4f6fc"/></Style>
+    <Style TargetType="TextBox">
+      <Setter Property="Background" Value="#06080e"/><Setter Property="Foreground" Value="#c8d0e4"/><Setter Property="BorderBrush" Value="#283450"/>
+      <Setter Property="CaretBrush" Value="#f4f6fc"/><Setter Property="SelectionBrush" Value="#1e6cff"/>
+    </Style>
+    <Style TargetType="PasswordBox">
+      <Setter Property="Background" Value="#06080e"/><Setter Property="Foreground" Value="#f4f6fc"/><Setter Property="BorderBrush" Value="#283450"/>
+      <Setter Property="CaretBrush" Value="#f4f6fc"/><Setter Property="SelectionBrush" Value="#1e6cff"/>
+    </Style>
+    <Style TargetType="ToolTip">
+      <Setter Property="Background" Value="#101726"/><Setter Property="Foreground" Value="#f4f6fc"/><Setter Property="BorderBrush" Value="#3a4868"/>
+    </Style>
+    <Style x:Key="Thumb" TargetType="Thumb">
+      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Thumb">
+        <Border Background="#6b7690" CornerRadius="4" Margin="2,0"/>
+      </ControlTemplate></Setter.Value></Setter>
+    </Style>
+    <Style TargetType="ScrollBar">
+      <Style.Triggers><Trigger Property="Orientation" Value="Vertical">
+        <Setter Property="Width" Value="12"/><Setter Property="MinWidth" Value="12"/><Setter Property="Background" Value="#06080e"/>
+        <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
+          <Border Background="{TemplateBinding Background}">
+            <Track x:Name="PART_Track" IsDirectionReversed="True">
+              <Track.DecreaseRepeatButton><RepeatButton Command="ScrollBar.PageUpCommand" Opacity="0" Focusable="False"/></Track.DecreaseRepeatButton>
+              <Track.Thumb><Thumb Style="{StaticResource Thumb}"/></Track.Thumb>
+              <Track.IncreaseRepeatButton><RepeatButton Command="ScrollBar.PageDownCommand" Opacity="0" Focusable="False"/></Track.IncreaseRepeatButton>
+            </Track>
+          </Border>
+        </ControlTemplate></Setter.Value></Setter>
+      </Trigger></Style.Triggers>
+    </Style>
     <Style TargetType="Button">
       <Setter Property="Background" Value="#101726"/><Setter Property="Foreground" Value="#f4f6fc"/>
       <Setter Property="BorderBrush" Value="#3a4868"/><Setter Property="Padding" Value="14,6"/>
@@ -65,14 +101,17 @@ if (-not $Shot) {
         <Border x:Name="b" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"
                 CornerRadius="8" Padding="{TemplateBinding Padding}"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
         <ControlTemplate.Triggers>
-          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Opacity" Value="0.85"/></Trigger>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#c8d0e4"/></Trigger>
           <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="b" Property="BorderBrush" Value="#f4f6fc"/></Trigger>
-          <Trigger Property="IsEnabled" Value="False"><Setter TargetName="b" Property="Opacity" Value="0.45"/></Trigger>
+          <Trigger Property="IsEnabled" Value="False">
+            <Setter TargetName="b" Property="Background" Value="#101726"/><Setter TargetName="b" Property="BorderBrush" Value="#283450"/>
+            <Setter Property="Foreground" Value="#96a0b6"/>
+          </Trigger>
         </ControlTemplate.Triggers>
       </ControlTemplate></Setter.Value></Setter>
     </Style>
     <Style x:Key="Blue" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-      <Setter Property="Background" Value="#1e6cff"/><Setter Property="BorderBrush" Value="#1e6cff"/>
+      <Setter Property="Background" Value="#1e6cff"/><Setter Property="BorderBrush" Value="#1e6cff"/><Setter Property="Foreground" Value="#ffffff"/>
     </Style>
     <Style x:Key="Card" TargetType="Border">
       <Setter Property="Background" Value="#101726"/><Setter Property="BorderBrush" Value="#283450"/><Setter Property="BorderThickness" Value="1"/>
@@ -100,8 +139,8 @@ if (-not $Shot) {
               <TextBlock x:Name="VersionNote" Foreground="#96a0b6" FontSize="13" TextWrapping="Wrap" Visibility="Collapsed"/>
             </StackPanel>
           </DockPanel>
-          <TextBox x:Name="Lines" Visibility="Collapsed" Margin="0,12,0,0" MaxHeight="190" IsReadOnly="True" TextWrapping="Wrap" Background="#06080e"
-                   Foreground="#c8d0e4" BorderBrush="#283450" Padding="8" FontFamily="Consolas" FontSize="12" VerticalScrollBarVisibility="Auto"/>
+          <TextBox x:Name="Lines" Visibility="Collapsed" Margin="0,12,0,0" MaxHeight="190" IsReadOnly="True" TextWrapping="Wrap"
+                   Padding="8" FontFamily="Consolas" FontSize="12" VerticalScrollBarVisibility="Auto"/>
         </StackPanel>
       </Border>
       <Border x:Name="FreeCard" Style="{StaticResource Card}">
@@ -121,7 +160,7 @@ if (-not $Shot) {
               <RadioButton x:Name="FreeGemini" GroupName="FreeProvider" Margin="0,0,14,0"><TextBlock Text="Gemini"/></RadioButton>
               <RadioButton x:Name="FreeOpenRouter" GroupName="FreeProvider"><TextBlock Text="OpenRouter"/></RadioButton>
             </StackPanel>
-            <PasswordBox x:Name="FreeKey" Margin="0,8,0,0" Background="#06080e" Foreground="#f4f6fc" BorderBrush="#283450" Padding="6"/>
+            <PasswordBox x:Name="FreeKey" Margin="0,8,0,0" Padding="6"/>
             <Button x:Name="FreeKeySave" Content="Test and save" HorizontalAlignment="Left" Margin="0,8,0,0"/>
             <TextBlock x:Name="FreeKeyNote" Foreground="#96a0b6" FontSize="13" TextWrapping="Wrap" Margin="0,6,0,0" Visibility="Collapsed"/>
           </StackPanel>
@@ -132,8 +171,8 @@ if (-not $Shot) {
           <TextBlock Text="Browsers" FontSize="15" FontWeight="SemiBold"/>
           <TextBlock x:Name="BrowsersNote" Text="Add the Relay chip to each browser and profile where Claude is signed in." Foreground="#96a0b6" FontSize="13" TextWrapping="Wrap" Margin="0,2,0,4"/>
           <StackPanel x:Name="BrowserRows"/>
-          <TextBox x:Name="BrowserSteps" Visibility="Collapsed" Margin="0,8,0,0" IsReadOnly="True" TextWrapping="Wrap" Background="#06080e"
-                   Foreground="#c8d0e4" BorderBrush="#283450" Padding="8" FontSize="12.5"/>
+          <TextBox x:Name="BrowserSteps" Visibility="Collapsed" Margin="0,8,0,0" IsReadOnly="True" TextWrapping="Wrap"
+                   Padding="8" FontSize="12.5"/>
         </StackPanel>
       </Border>
       <DockPanel Margin="2,6,0,8">
@@ -711,9 +750,12 @@ if (-not $Shot) {
 function Wait-Jobs { $end = [DateTime]::Now.AddSeconds(60); while (($script:jobs.Count -or $script:later) -and [DateTime]::Now -lt $end) { Invoke-Tick; Start-Sleep -Milliseconds 100 } }
 Wait-Jobs
 if ($env:RELAY_TEST_FREE_KEY) { $ui.FreeKey.Password = $env:RELAY_TEST_FREE_KEY }    # tests only: what would be typed in the masked box
-foreach ($b in @($Press -split ',' | Where-Object { $_ })) {
-    if ($b -like 'Fix:*') { Invoke-Fix $b.Substring(4) } elseif ($b -like 'Part:*') { Invoke-Part $b.Substring(5) } else { $ui[$b].RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Primitives.ButtonBase]::ClickEvent))) }
-    Wait-Jobs
+foreach ($press1 in @($Press -split ',' | Where-Object { $_ })) {
+    $b = $press1.TrimEnd('&')
+    if ($b -like 'Fix:*') { Invoke-Fix $b.Substring(4) } elseif ($b -like 'Part:*') { Invoke-Part $b.Substring(5) } elseif ($b -like 'Browser:*') { Invoke-BrowserAdd $b.Substring(8) } else { $ui[$b].RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Primitives.ButtonBase]::ClickEvent))) }
+    if ($b -eq $press1) { Wait-Jobs; continue }
+    $end = [DateTime]::Now.AddSeconds(30)     # "Update&": only until the first lines are in
+    while (-not $ui.Lines.Text -and [DateTime]::Now -lt $end) { Invoke-Tick; Start-Sleep -Milliseconds 100 }
 }
 $body = $ui.Body
 $size = New-Object Windows.Size 424, ([double]::PositiveInfinity)
@@ -733,6 +775,72 @@ function Get-Texts($Node) {
     foreach ($c in [Windows.LogicalTreeHelper]::GetChildren($Node)) { if ($c -is [Windows.UIElement] -and $c.Visibility -eq 'Visible') { Get-Texts $c } }
 }
 $out = @{ texts = @(Get-Texts $body); lines = $ui.Lines.Text; power = [string]$ui.Power.Content; action = $script:action }
+# contrast (WCAG): each text as drawn, on the solid colours behind it, with opacity counted
+function Mix($Under, $Top, [double]$A) { return @(0..2 | ForEach-Object { $Under[$_] + ($Top[$_] - $Under[$_]) * $A }) }
+function Paint($Under, $Brush) {
+    if ($Brush -is [Windows.Media.GradientBrush]) { $c = $Brush.GradientStops[0].Color }
+    elseif ($Brush -is [Windows.Media.SolidColorBrush]) { $c = $Brush.Color }
+    else { return $Under }
+    return Mix $Under @($c.R, $c.G, $c.B) ($c.A / 255 * $Brush.Opacity)
+}
+function Get-Light($Rgb) {
+    $v = @($Rgb | ForEach-Object { $s = $_ / 255; if ($s -le 0.04045) { $s / 12.92 } else { [Math]::Pow(($s + 0.055) / 1.055, 2.4) } })
+    return 0.2126 * $v[0] + 0.7152 * $v[1] + 0.0722 * $v[2]
+}
+function Add-Ratio([string]$What, [string]$State, $Fg, $Bg, $Fades) {
+    for ($i = @($Fades).Count - 1; $i -ge 0; $i--) { $f = @($Fades)[$i]; $Fg = Mix $f.Under $Fg $f.A; $Bg = Mix $f.Under $Bg $f.A }
+    $hi = Get-Light $Fg; $lo = Get-Light $Bg
+    if ($lo -gt $hi) { $hi, $lo = $lo, $hi }
+    $hex = { param($c) '#' + -join ($c | ForEach-Object { '{0:x2}' -f [int]$_ }) }
+    [void]$script:contrast.Add(@{ what = $What; state = $State; ratio = [Math]::Floor(($hi + 0.05) / ($lo + 0.05) * 100) / 100
+        fg = (& $hex $Fg); bg = (& $hex $Bg) })
+}
+function Measure-Text($Node, $Under, $Fades, [string]$State) {
+    if ($Node -is [Windows.UIElement]) {
+        if ($Node.Visibility -ne 'Visible') { return }
+        if ($Node.Opacity -lt 1) { $Fades = @($Fades) + @{ A = $Node.Opacity; Under = $Under } }
+    }
+    if ($State -eq 'shown' -and $Node -is [Windows.Controls.Primitives.ButtonBase]) { [void]$script:pressable.Add(@{ Node = $Node; Under = $Under; Fades = $Fades }) }
+    if ($Node -is [Windows.Controls.Primitives.TextBoxBase] -or $Node -is [Windows.Controls.PasswordBox]) {
+        $bg = Paint $Under $Node.Background; $fg = Paint $bg $Node.Foreground
+        $what = '<' + $Node.GetType().Name + ' ' + $Node.Name + '>'
+        Add-Ratio $what $State $fg $bg $Fades
+        if ($Node.SelectionBrush -is [Windows.Media.SolidColorBrush]) {
+            $c = $Node.SelectionBrush.Color; $sel = @($c.R, $c.G, $c.B)
+            Add-Ratio $what 'selected' (Mix $fg $sel $Node.SelectionOpacity) (Mix $bg $sel $Node.SelectionOpacity) $Fades
+        }
+        return
+    }
+    if ($Node -is [Windows.Controls.Border] -or $Node -is [Windows.Controls.Panel] -or $Node -is [Windows.Controls.TextBlock]) { $Under = Paint $Under $Node.Background }
+    if ($Node -is [Windows.Controls.TextBlock]) { if ($Node.Text) { Add-Ratio $Node.Text $State (Paint $Under $Node.Foreground) $Under $Fades }; return }
+    for ($i = 0; $i -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($Node); $i++) { Measure-Text ([Windows.Media.VisualTreeHelper]::GetChild($Node, $i)) $Under $Fades $State }
+}
+function Get-HoverSetters($Control) {
+    $triggers = @(); if ($Control.Template) { $triggers += @($Control.Template.Triggers) }
+    for ($s = $Control.Style; $s; $s = $s.BasedOn) { $triggers += @($s.Triggers) }
+    foreach ($t in $triggers) { if ($t -is [Windows.Trigger] -and $t.Property.Name -eq 'IsMouseOver' -and $t.Value) { $t.Setters } }
+}
+$script:contrast = New-Object Collections.ArrayList
+$script:pressable = New-Object Collections.ArrayList
+$black = @(0, 0, 0)
+Measure-Text $page $black @() 'shown'
+foreach ($x in @($script:pressable)) {
+    $c = $x.Node
+    # the mouse cannot be put on a picture: what the hover triggers set is set by hand, then taken off again
+    $done = @(foreach ($s in @(Get-HoverSetters $c)) {
+            $target = $(if ($s.TargetName) { $c.Template.FindName($s.TargetName, $c) } else { $c })
+            $target.SetValue($s.Property, $s.Value); @{ T = $target; P = $s.Property } })
+    $page.UpdateLayout(); Measure-Text $c $x.Under $x.Fades 'hover'
+    foreach ($d in $done) { $d.T.ClearValue($d.P) }
+    $was = $c.IsEnabled; $c.IsEnabled = $false; $page.UpdateLayout(); Measure-Text $c $x.Under $x.Fades 'disabled'; $c.IsEnabled = $was
+}
+$tip = New-Object Windows.Controls.ToolTip
+$style = $page.TryFindResource([Windows.Controls.ToolTip]); if ($style) { $tip.Style = $style }
+$tip.Content = 'Relay does nothing until you press Start'
+$tip.Measure($size); $tip.Arrange((New-Object Windows.Rect $tip.DesiredSize)); $tip.UpdateLayout()
+Measure-Text $tip (Paint $black (Get-Brush '#06080e')) @() 'tooltip'
+$out.contrast = @($script:contrast | Sort-Object { $_.ratio })
 [IO.File]::WriteAllText($Shot + '.json', ($out | ConvertTo-Json), (New-Object Text.UTF8Encoding($false)))
+Wait-Jobs     # "Update&" leaves its job running for the picture
 Remove-Item -LiteralPath $Temp -Recurse -Force -ErrorAction SilentlyContinue
 exit 0
