@@ -5,7 +5,7 @@ Standard library only. Fails open: any problem prints nothing. It cannot switch 
 Optional Haiku check for unclear messages, only if RELAY_ANTHROPIC_API_KEY is set (ANTHROPIC_API_KEY is never read),
 with a small spend cap kept in a temp file.
 """
-KIT_VERSION = 1
+KIT_VERSION = 2
 import json
 import os
 import re
@@ -73,7 +73,8 @@ def haiku_pick(text):
         spent = 0.0
     if spent + CALL_USD > CAP_USD:
         return None
-    body = {"model": "claude-haiku-5-5", "max_tokens": 30,
+    # Haiku 5.5 thinks unless told not to, and 30 tokens leave no room for it
+    body = {"model": "claude-haiku-5-5", "max_tokens": 30, "thinking": {"type": "disabled"},
             "system": "Pick the cheapest Claude model that can do the user's request well. Answer only: "
                       "<haiku|sonnet|opus> <low|medium|high>",
             "messages": [{"role": "user", "content": "<request>\n" + text[:2000] + "\n</request>"}]}
@@ -83,7 +84,8 @@ def haiku_pick(text):
         with open(_spent_path(), "w") as f:
             json.dump({"usd": spent + CALL_USD}, f)
         with urllib.request.urlopen(req, timeout=2.5) as r:
-            out = json.load(r)["content"][0]["text"].lower()
+            blocks = json.load(r)["content"]
+        out = "".join(b.get("text", "") for b in blocks if b.get("type") == "text").lower()
     except Exception:
         return None
     m = re.search(r"\b(haiku|sonnet|opus)\b\W+(low|medium|high)", out)

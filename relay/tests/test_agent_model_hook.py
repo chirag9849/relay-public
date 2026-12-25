@@ -136,7 +136,7 @@ class HookTests(unittest.TestCase):
         self.assertFalse(h.enabled({"helpers": {"model_hook": False}}))
         data = Path(self.tmp) / "data"
         ev = json.dumps(event(self.tp, prompt="SECRET WORDS é"), ensure_ascii=False)
-        with mock.patch.dict(os.environ, {"RELAY_DATA_DIR": str(data)}), \
+        with mock.patch.dict(os.environ, {"RELAY_DATA_DIR": str(data)}), mock.patch.object(h, "_config", lambda: {}), \
                 mock.patch("sys.stdin", mock.Mock(buffer=mock.Mock(read=lambda: ev.encode("utf-8")))), \
                 mock.patch("builtins.print") as pr:
             h.main()

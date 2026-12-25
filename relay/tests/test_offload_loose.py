@@ -320,5 +320,25 @@ class Runner(unittest.TestCase):
                             offload.mcp_instructions({"offload": {"privacy": "strict"}}))
 
 
+class LabelThenWhatForTest(unittest.TestCase):
+    """22 Dec 2026: "the passcode for the locker is 0099" went out, because a word stood between label and value."""
+
+    def held(self, text):
+        import offload_gate as og
+        import privacy
+        return og.extreme_problem(text, [], privacy.scan, open_level=True)
+
+    def test_a_password_named_by_what_it_is_for_is_held(self):
+        for t in ("The passcode for the locker is 0099", "the password for netflix is sunflower",
+                  "password of the router = moonlight", "the login for the portal is ravikumar"):
+            self.assertEqual(self.held(t), "a password", t)
+
+    def test_talk_about_passwords_still_goes(self):
+        for t in ("The password for this field is required", "how is the password for a user stored?",
+                  "the password for each user is hashed with bcrypt", "What is the password for?",
+                  "the login for new users is slow", "the secret of good tea is patience"):
+            self.assertIsNone(self.held(t), t)
+
+
 if __name__ == "__main__":
     unittest.main()

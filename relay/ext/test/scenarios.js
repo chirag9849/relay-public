@@ -1203,6 +1203,13 @@ check('exactly centred', Math.abs((r.left + r.right) / 2 - (box.left + box.right
     check('the worker text is typed', got && got.ok === true && /^Question\n+Here is a draft/.test(boxText()), JSON.stringify(boxText()));
     await sleep(150);
     check('and never sent', stats().sends === 0 && stats().enterSeen === 0, JSON.stringify(stats()));
+    // What he was typing for Claude is kept, once, after the text that came in (22 Dec 2026: it was wiped).
+    check('his own unsent draft is kept after it', boxText().split(draft).length === 2 && boxText().indexOf(draft) > boxText().indexOf('Answer'), JSON.stringify(boxText()));
+    fn({ type: 'relay_continue', text: draft + '\n\nAnswer two' }, { id: 'test' }, function (r) { got = r; });
+    check('a second text keeps it too', boxText().indexOf('Answer two') > 0 && boxText().indexOf('Question') > 0, JSON.stringify(boxText()));
+    type(draft);
+    fn({ type: 'relay_continue', text: draft + '\n\nAnswer three' }, { id: 'test' }, function (r) { got = r; });
+    check('a draft that is already in the text is not typed twice', boxText().split(draft).length === 2, JSON.stringify(boxText()));
   };
 
   // Rule 237 addition (13 Dec 2026): the free brain's word. A follow-up the old rule turns down is offered when the
@@ -1652,22 +1659,32 @@ check('exactly centred', Math.abs((r.left + r.right) / 2 - (box.left + box.right
     check('the effort he has set goes to the server for the baseline', TEST.routeCalls[0] && TEST.routeCalls[0].effort === 'high', JSON.stringify(TEST.routeCalls[0]));
   };
 
+  // Rule 244 (25 Dec 2026): one answer, the final one. Everything the chip ever shows is watched, not only the end.
+  function watchPicks() {
+    var seen = [];
+    var t = setInterval(function () {
+      var p = footText() + '|' + (tableShown() ? 'table' : '') + '|' + (chipButton('Haiku') || chipButton('Sonnet') || chipButton('Opus') ? 'row' : '');
+      if (p !== '||' && seen[seen.length - 1] !== p) seen.push(p);
+    }, 15);
+    return { seen: seen, stop: function () { clearInterval(t); return seen; } };
+  }
+
   S.quick_first_paint = async function () {
-    // Settle 1500 ms, first paint after 300 ms. The full answer takes 600 ms, so the instant answer must be on screen first.
+    // Settle 1500 ms, the stand-in is fetched after 300 ms, the full answer takes 600 ms: only the full one may be seen.
     TEST.slowFull = 600;
     TEST.fastPlan = Object.assign(priced('haiku', 0.8), { router: 'rules', router_cost: { router: 'rules', called_api: false, month_inr: 4.2, cap_inr: 300, short: 'Relay cost: Rs 0 this message (Rs 61.4 total)' } });
     TEST.routePlan = routerPlan({ rec: 'sonnet' });
-    var t0 = Date.now();
+    var w = watchPicks();
     type(LONG_DRAFT);
     check('spinner at first', spinning());
-    check('the instant answer shows before the settle time', await until(function () { return chipShown() && !!chipButton('Haiku'); }, 1200), chipText());
-    var tFast = Date.now() - t0;
-    check('it came at about the quick wait, well under the settle time', tFast < 1000, tFast);
-    check('the instant call was marked fast', TEST.routeCalls.length >= 1 && TEST.routeCalls[0].fast === true, JSON.stringify(TEST.routeCalls));
-    check('the footer shows the quick answer\'s cost line', footText().indexOf('Relay cost: Rs 0 this message') === 0, footText());
-    check('the loading line stays while the quick answer shows', spinning() && chipText().indexOf('Still checking, this may change') >= 0, chipText());
-    check('nothing is switched and no event or draft is sent by the instant answer', TEST.drafts.length === 0 && !TEST.events.some(function (e) { return e.event === 'shown'; }), JSON.stringify(TEST.events));
-    check('the Haiku answer replaces it', await until(function () { return !spinning() && footText().indexOf(SHORT) === 0; }, 4000), chipText());
+    check('the stand-in is fetched, marked fast', await until(function () { return TEST.routeCalls.length === 1 && TEST.routeCalls[0].fast === true; }, 1200), JSON.stringify(TEST.routeCalls));
+    await sleep(300);
+    check('still loading, no pick shown', spinning() && chipText().indexOf('Choosing a model...') >= 0 && !chipButton('Haiku') && !footText(), chipText());
+    check('no event or draft yet', TEST.drafts.length === 0 && !TEST.events.some(function (e) { return e.event === 'shown'; }), JSON.stringify(TEST.events));
+    check('the full answer shows and the loading line goes', await until(function () { return !spinning() && footText().indexOf(SHORT) === 0; }, 4000), chipText());
+    await sleep(500);
+    var seen = w.stop();
+    check('only one answer was ever on screen', seen.length === 1 && seen[0].indexOf(SHORT) === 0, JSON.stringify(seen));
     var full = TEST.routeCalls.filter(function (c) { return !c.fast; });
     check('exactly one full call after the instant one', full.length === 1 && TEST.routeCalls.length === 2, TEST.routeCalls.length);
     check('the full answer is the one that counts', await until(function () { return TEST.events.some(function (e) { return e.event === 'shown' && e.model === 'sonnet'; }); }), JSON.stringify(TEST.events));
@@ -1675,13 +1692,15 @@ check('exactly centred', Math.abs((r.left + r.right) / 2 - (box.left + box.right
 
 
   S.late_full_answer_keeps_table = async function () {
-    // The instant answer came from the server with its table; the full call then never answers.
+    // The stand-in came from the server with its table; the full call then never answers: the table shows then, not before.
     TEST.fastPlan = gridPlan('sonnet', 'medium', { router: 'rules' });
     type(LONG_DRAFT);
-    check('the instant answer shows the table', await until(tableShown, 1400), gridButtons().length);
+    check('the stand-in is fetched', await until(function () { return TEST.routeCalls.length === 1; }, 1400), TEST.routeCalls.length);
     TEST.routeMode = 'hang';
+    await sleep(200);
+    check('and not shown while the full call may still answer', spinning() && !tableShown(), chipText());
     check('the full call goes out and gives up', await until(function () { return TEST.routeCalls.length === 2 && !spinning(); }, 5000), TEST.routeCalls.length + ' ' + chipText());
-    check('the table is still there, from the server', tableShown() && window.__relay.state.lastSource === 'server', gridButtons().length + ' ' + window.__relay.state.lastSource);
+    check('the table is there, from the server', tableShown() && window.__relay.state.lastSource === 'server', gridButtons().length + ' ' + window.__relay.state.lastSource);
   };
 
   // 30 Nov: a hand change in the page's own picker moves the "now" in the table
@@ -1694,26 +1713,31 @@ check('exactly centred', Math.abs((r.left + r.right) / 2 - (box.left + box.right
     check('now follows the page picker', await until(function () { var c = currentCells(); return c.length === 1 && c[0].title.indexOf('Sonnet, high') === 0; }, 3000), currentCells().map(function (b) { return b.title; }).join('|'));
   };
 
-  // 30 Nov: a "late" Opus answer: one more ask, about lateMs after, for the same draft
+  // Rule 244: Opus is still reading ("late"): the chip keeps loading, asks again, and shows only the final pick.
   S.late_opus_asks_once_more = async function () {
     TEST.routePlan = gridPlan('sonnet', 'medium', { haiku: { opus: 'late' } });
+    var w = watchPicks();
     type(LONG_DRAFT);
-    check('first full answer', await until(function () { return tableShown() && !spinning(); }), TEST.routeCalls.length);
-    var n = TEST.routeCalls.length;
-    check('asks again for the same draft', await until(function () { return TEST.routeCalls.length > n; }, 3000), TEST.routeCalls.length);
+    check('the late answer comes in', await until(function () { return TEST.routeCalls.length === 1; }), TEST.routeCalls.length);
+    TEST.routePlan = gridPlan('opus', 'high');
+    check('the final answer shows', await until(function () { return tableShown() && !spinning(); }, 4000), chipText());
+    await sleep(900);
+    check('one answer only, the final one', w.stop().length === 1 && window.__relay.state.pick.plan.rec === 'opus', JSON.stringify(w.seen));
+    check('asked twice, no more', TEST.routeCalls.length === 2, TEST.routeCalls.length);
+    check('the shown event is the final pick only', TEST.events.filter(function (e) { return e.event === 'shown'; }).every(function (e) { return e.model !== 'sonnet'; }), JSON.stringify(TEST.events));
+    // Opus never finishes: two more asks, then the pick in hand is final
     TEST.routePlan = gridPlan('sonnet', 'medium', { haiku: { opus: 'late' } });
-    await sleep(900);
-    var m = TEST.routeCalls.length;
-    await sleep(900);
-    check('only one extra ask per draft', TEST.routeCalls.length === m && m === n + 1, n + ' ' + m + ' ' + TEST.routeCalls.length);
-    check('table kept', tableShown());
-    // a changed draft does not get the old extra ask
     type(LONG_DRAFT + ' and more words here');
-    TEST.routePlan = gridPlan('sonnet', 'medium');
-    await sleep(1500);
-    var k = TEST.routeCalls.length;
+    check('loading again', spinning() && !tableShown(), chipText());
+    check('shows the pick in hand in the end', await until(function () { return tableShown() && !spinning(); }, 6000), chipText());
     await sleep(900);
-    check('no late ask without a late answer', TEST.routeCalls.length === k, k + ' ' + TEST.routeCalls.length);
+    check('three asks for that draft, then quiet', TEST.routeCalls.length === 5 && tableShown() && !spinning(), TEST.routeCalls.length);
+    // typed on while waiting: the old wait is dropped
+    type(LONG_DRAFT + ' and something else again');
+    await until(function () { return TEST.routeCalls.length === 6; }, 3000);
+    TEST.routePlan = gridPlan('haiku', 'low');
+    type(LONG_DRAFT + ' and a last change');
+    check('the newest draft gets its own answer', await until(function () { return !spinning() && tableShown() && window.__relay.state.pick.plan.rec === 'haiku'; }, 4000), chipText());
   };
 
   // ---- close, drag and placement (owner, 28 Nov 2026)
@@ -1961,7 +1985,7 @@ check('exactly centred', Math.abs((r.left + r.right) / 2 - (box.left + box.right
     table_apart: function () { return { pick: tableState('fable', 'medium', 'opus', 'xhigh') }; },
     table_greyed: function () { return { pick: tableState('haiku', 'low', 'sonnet', 'medium'), offer: { models: { haiku: true, sonnet: true, opus: true }, efforts: {}, forModel: 'opus' } }; },
     info_and_split: function () { return { pick: tableState('sonnet', 'medium', 'opus', 'high'), infoOpen: true, split: LONG_SPLIT, copied: true }; },
-    loading: function () { return { provisional: true, pick: tableState('sonnet', 'medium', 'opus', 'high') }; },
+    loading: function () { return { settling: true, pick: tableState('sonnet', 'medium', 'opus', 'high') }; },
     loading_first: function () { return { settling: true }; },
     rules_line: function () { return { pick: rulesState('local') }; },
     old_server_line: function () { return { pick: rulesState('server') }; },
@@ -1976,7 +2000,7 @@ check('exactly centred', Math.abs((r.left + r.right) / 2 - (box.left + box.right
   };
   function showState(key) {
     var blank = { pick: null, msg: null, prev: null, notice: null, long: null, awaiting: null, busy: false, rating: null, offer: null,
-                  infoOpen: false, split: null, copied: false, provisional: false, settling: false };
+                  infoOpen: false, split: null, copied: false, settling: false };
     Object.assign(window.__relay.state, blank, FIT_STATES[key]());
     if (chipEl()) chipEl().style.fontSize = '';        // the chip itself is kept between renders: never scale it twice
     window.__relay.render();

@@ -195,8 +195,9 @@ Hidden start for daily use: run the `powershell.exe ... -WindowStyle Hidden -Fil
   fallback also shows `idx_text` in its pick line. The request now carries `effort` (the picker's current effort).
 - The only rupees on the chip are what the router itself costs: `router_cost.short` in the footer and `router_cost.text`
   under Info. `base` says what 100 means. See "Layout" above.
-- First paint: after `quick_ms` (600) of quiet the helper sends `fast: true` and shows the free offline pick; the full call at
-  `settle_ms` replaces it. The first paint stores no draft and sends no event and never auto switches. `-QuickMs 0` turns it off.
+- One answer (rule 244): after `quick_ms` (600) of quiet the helper sends `fast: true` and keeps the free offline pick as a
+  stand-in, never shown while the full call (at `settle_ms`) may still answer. `opus: late` keeps the loading words up and asks
+  again, twice at most. Only a failed full call shows the stand-in, and then it is final. `-QuickMs 0` turns the stand-in off.
 - Look: the same SUI colours as the extension chip (black panel, blue heat map, dim small lines, a gold edge on the pick).
 
 ## Relay Memory: search past chats from the app (Dec 2026)

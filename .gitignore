@@ -15,6 +15,7 @@
 !/.claude/relay-cloud/
 !/.claude/notes_files.txt
 !/.claude/rules/
+!/.claude/skills/
 !/.claude/hooks/
 /.claude/hooks/*
 !/.claude/hooks/notes_sync.py

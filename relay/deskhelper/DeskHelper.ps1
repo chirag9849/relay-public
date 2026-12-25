@@ -30,8 +30,8 @@ param(
     [int]$RatingPollMs = 1500,           # while a sent message waits for its reply: how often to look for the new action button
     [int]$RatingHideMs = 60000,          # the rating question goes away by itself after this long untouched
     [int]$SettleMs = -1,                 # rule 70: the draft must stay unchanged this long before /route is asked (-1: config settle_ms, 2000)
-    [int]$QuickMs = -1,                  # v6 first paint: after this much quiet an instant offline pick is shown, the full answer follows at SettleMs (-1: config quick_ms, 600; 0: off)
-    [int]$LateMs = 4000,                 # a "late" Opus answer is asked for once more this long after the full answer
+    [int]$QuickMs = -1,                  # after this much quiet the instant offline pick is fetched as a stand-in, never shown before the full answer (rule 244) (-1: config quick_ms, 600; 0: off)
+    [int]$LateMs = 100,                  # Opus still reading: asked again this soon, twice at most; the server holds that call until Opus is done
     [string]$AliveFile = '',             # heartbeat file the Relay hook reads (default: ..\data\deskhelper_alive.json; tests use a temp dir)
     [int]$AliveMs = 10000,               # heartbeat period
     [int]$CodePollMs = 3000,             # Code tab: how often GET /rating_due is read
@@ -384,6 +384,27 @@ function Wait-Item($types, [string]$rx, [int]$timeoutMs) {
     return $null
 }
 
+# The place of the newest version among menu names ("Sonnet 5.6" before "Sonnet 5.5"); the first one on a tie.
+function Get-NewestIndex([string[]]$names) {
+    $best = 0; $bestV = -1.0
+    for ($i = 0; $i -lt $names.Count; $i++) {
+        $m = [regex]::Match($names[$i], '\d+(\.\d+)?')
+        $v = if ($m.Success) { [double]::Parse($m.Value, [System.Globalization.CultureInfo]::InvariantCulture) } else { 0.0 }
+        if ($v -gt $bestV) { $best = $i; $bestV = $v }
+    }
+    return $best
+}
+
+# Wait-Item for a model row: the app can list two versions of one family, so the newest is taken.
+function Wait-ModelItem([string]$rx, [int]$timeoutMs) {
+    $first = Wait-Item @($CT::RadioButton) $rx $timeoutMs
+    if (-not $first) { return $null }
+    $cond = $PC::new($AE::ControlTypeProperty, $CT::RadioButton)
+    $all = @(Find-Cached $TS::Descendants $cond @($AE::NameProperty) | Where-Object { $_.Cached.Name -match $rx })
+    if ($all.Count -lt 2) { return $first }
+    return $all[(Get-NewestIndex @($all | ForEach-Object { [string]$_.Cached.Name }))]
+}
+
 function Select-El($el) {
     try {
         $el.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
@@ -456,12 +477,12 @@ function Switch-Model([string]$family, [string]$effort) {
             $ok = $false
             try {
                 Expand-El $btn
-                $item = Wait-Item @($CT::RadioButton) $rx 900
+                $item = Wait-ModelItem $rx 900
                 if (-not $item) {
                     $more = Wait-Item @($CT::MenuItem) '^\s*More models' 400
                     if ($more) {
                         Expand-El $more
-                        $item = Wait-Item @($CT::RadioButton) $rx 900
+                        $item = Wait-ModelItem $rx 900
                     }
                 }
                 if (-not $item) { $detail = 'menu item not found'; break }
@@ -605,7 +626,11 @@ function Get-Attachments($rect) {
             $declared = 0
             if ($own2.Success) {
                 $num = [int](($own2.Groups[1].Value) -replace ',', '')
-                if ($own2.Groups[2].Value -match '^(?i)line') { $declared = $num * 60 } else { $declared = $num }
+                if ($own2.Groups[2].Value -match '^(?i)line') {
+                    # a guess: whole only with all its lines and no more text than the guess, else kept above it (logic.js parseThumb)
+                    $guess = $num * 60
+                    if (($prev -split "`n").Count -lt $num -or $prev.Length -gt $guess) { $declared = [Math]::Max($guess, $prev.Length + 60) }
+                } else { $declared = $num }
             }
             $previews += $prev
             $chars += [Math]::Max($prev.Length, $declared)
@@ -1454,8 +1479,10 @@ $script:prev = $null           # model before our switch (for Undo)
 $script:noAuto = $false
 $script:retryAt = [DateTime]::MinValue
 $script:routeOk = ''
-$script:lateFor = ''           # draft whose Opus answer was late: asked once more at lateAt
+$script:lateFor = ''           # draft whose Opus answer was late: asked again at lateAt, the chip keeps loading (rule 244)
 $script:lateAt = [DateTime]::MinValue
+$script:lateAsks = 0
+$script:held = $null           # @{ draft; plan }: an answer that is not final. Never shown, unless the full call fails
 $script:warned = @{}
 $script:warnUntil = [DateTime]::MinValue
 # Owner, 13 Dec 2026: "Don't show this again for this chat" on the long-chat warning and the switch advice. A chat is kept only as
@@ -1512,6 +1539,7 @@ function Title([string]$f) { if ($f) { return $f.Substring(0, 1).ToUpper() + $f.
 
 function Reset-Draft {
     $script:lastDraft = ''; $script:queried = ''; $script:fastFor = ''; $script:plan = $null
+    $script:held = $null; $script:lateFor = ''; $script:lateAt = [DateTime]::MinValue
     $script:mode = 'pick'; $script:noAuto = $false; $script:prev = $null
     $script:spin = $false; $script:closed = $false; $script:infoOpen = $false
     $script:seenPick = ''
@@ -1622,7 +1650,7 @@ function Invoke-ChipAction([string]$tag) {
         $pk = $tag.Substring(7)
         $res = $null
         if (@('7p', '10p', '17p') -contains $pk) { $res = Invoke-Route @{ picker = $pk } '/api/picker' 3000 }
-        if ($res -and [string]$res.picker -eq $pk) { $script:queried = ''; $script:fastFor = $script:lastDraft }
+        if ($res -and [string]$res.picker -eq $pk) { $script:queried = ''; $script:fastFor = $script:lastDraft; $script:held = $null; $script:lateFor = '' }
         else { Set-Note 'Could not change the picker' 4000 $true }
     } elseif ($tag -eq 'pause') {
         $res = Invoke-Route @{ minutes = $null } '/api/pause' 3000
@@ -1934,7 +1962,7 @@ function Update-Rating([string]$d) {
 # (closes only) and "Not good". Nothing is typed into the box, nothing is sent, no key is pressed (rule 122). Every call
 # runs without waiting (rule 210): Complete-FreeBrain and Complete-FreeAnswer read them on later ticks.
 # The same rules and words as the extension's logic.js (normalizeFree, freeLine, normalizeBrain, brainWords, mergeBrain).
-$script:freeKinds = @('format', 'rewrite', 'summary', 'translate', 'define', 'explain', 'email')
+$script:freeKinds = @('format', 'rewrite', 'summary', 'translate', 'define', 'explain', 'email', 'fact', 'brainstorm', 'reasoning', 'code_question', 'explain_error', 'followup')   # the last six: free_brain.FREE_KINDS
 $script:freeTurnsMax = 6           # the last few visible turns, both sides
 $script:freeTurnChars = 2000       # each one cut to this
 $script:freeBrainRetryMs = 600000  # a Relay without the brain (404): not asked again for 10 minutes
@@ -2070,7 +2098,7 @@ function Start-FreeBrain([string]$draft, $body, [bool]$first) {
     # short exchange new, and a really new chat has no turns to read anyway (13 Dec 2026).
     $turns = @(Get-PriorTurns)
     $fr.pendingTurns = $turns
-    $bb = @{ text = [string]$body.text; pasted = [string]$body.pasted; surface = 'desktop_chat'; files = @($body.files); prior_turns = $turns }
+    $bb = @{ text = [string]$body.text; pasted = [string]$body.pasted; pasted_chars = [int]$body.pasted_chars; attachments = [int]$body.attachments; surface = 'desktop_chat'; files = @($body.files); prior_turns = $turns }
     $fr.brainCall = Start-Route $bb '/free_brain' 8000
 }
 
@@ -2134,7 +2162,7 @@ function Open-FreeAnswer {
     if (-not $req -or -not $script:plan.free -or -not $script:plan.free.eligible -or $script:plan.freePrivate) { return }
     Close-FreeAnswer
     $fr = $script:free
-    $ask = @{ op = 'answer'; text = $req.text; pasted = $req.pasted; first = $req.first; chat_tokens = $req.chat_tokens
+    $ask = @{ op = 'answer'; text = $req.text; pasted = $req.pasted; pasted_chars = $req.pasted_chars; first = $req.first; chat_tokens = $req.chat_tokens
               attachments = $req.attachments; current = $req.current; surface = 'desktop'; files = $req.files }
     if ($req.ContainsKey('prior_turns') -and @($req.prior_turns).Count -gt 0) { $ask.prior_turns = @($req.prior_turns) }
     $fr.open = $true; $fr.state = 'asking'; $fr.for = $script:lastDraft; $fr.text = 'Asking a free model...'
@@ -2339,19 +2367,23 @@ function Use-Route([string]$draft, $r, [bool]$fast, [bool]$first, [bool]$isChat,
     }
     if (-not $r -or -not $r.rec) {
         $script:routeOk = 'down'
-        if (-not ($script:plan -and ($script:fastFor -eq $draft -or $script:lateFor -eq $draft))) { $script:plan = $null }   # the instant answer for this draft stands
+        if ($script:held -and $script:held.draft -eq $draft) {      # the best earlier answer for this draft is the final one: no retry that could change it
+            $script:plan = $script:held.plan; $script:held = $null; $script:queried = $draft
+        } elseif (-not ($script:plan -and $script:fastFor -eq $draft)) { $script:plan = $null }   # after a picker change the old plan stands
         $script:retryAt = [DateTime]::Now.AddMilliseconds([int]$cfg.retry_after_down_ms)
         return
     }
     $script:routeOk = 'ok'; $script:paused = $false
+    $final = -not $fast
     if (-not $fast) {
         $script:queried = $draft
         $draftEffort = ''; if ($script:cur) { $draftEffort = [string]$script:cur.effort }
         Send-Draft $draft $curFam $draftEffort $tokens
-        # A late Opus answer is kept by the server for this text: ask once more, about 4 s on, keeping the shown plan.
+        # Opus is still reading this text on the server: keep loading and ask again. After two more asks the pick in hand is final.
         $hq = $null; if ($r.PSObject.Properties['haiku'] -and $r.haiku) { $hq = $r.haiku }
-        if ($hq -and $hq.PSObject.Properties['opus'] -and [string]$hq.opus -eq 'late' -and $script:lateFor -ne $draft) {
-            $script:lateFor = $draft; $script:lateAt = [DateTime]::Now.AddMilliseconds($LateMs)
+        if ($hq -and $hq.PSObject.Properties['opus'] -and [string]$hq.opus -eq 'late') {
+            if ($script:lateFor -ne $draft) { $script:lateFor = $draft; $script:lateAsks = 0 }
+            if ($script:lateAsks -lt 2) { $script:lateAsks++; $script:lateAt = [DateTime]::Now.AddMilliseconds($LateMs); $final = $false }
         }
     }
     $rec = ([string]$r.rec).ToLower()
@@ -2412,13 +2444,14 @@ function Use-Route([string]$draft, $r, [bool]$fast, [bool]$first, [bool]$isChat,
         $fo = ConvertTo-FreeOffer $r.free_answer
         if ($fo) {
             $plan.freeBase = $fo; $plan.free = $fo; $plan.freeFor = $draft; $plan.freePrivate = (Test-PrivateChat)
-            $plan.freeReq = @{ text = [string]$body.text; pasted = [string]$body.pasted; first = [bool]$body.first; chat_tokens = [int]$body.chat_tokens
+            $plan.freeReq = @{ text = [string]$body.text; pasted = [string]$body.pasted; pasted_chars = [int]$body.pasted_chars; first = [bool]$body.first; chat_tokens = [int]$body.chat_tokens
                                attachments = [int]$body.attachments; current = $body.current; files = @($body.files).Count }
         }
     }
+    if (-not $final) { $script:held = @{ draft = $draft; plan = $plan }; if (-not $fast) { $script:plan = $null }; return }   # not shown, no events, no switch
+    $script:held = $null
     $script:plan = $plan
     if ($plan.freeReq -and $script:free.brainFor -eq $draft) { Merge-FreeBrain }      # the brain's word for this draft is already in
-    if ($fast) { return }       # first paint: show it, but no events, no auto switch, and the full answer still follows
     if ($plan.freeReq) { Start-FreeBrain $draft $body $first }
     if ($shown) {
         Send-Event 'shown' @{ rec = $plan.rec; effort = $(if ($cells.Count -gt 0) { $plan.effort } else { '' }); current = $script:cur.family; conf = $plan.conf; first = $plan.first }
@@ -2507,7 +2540,7 @@ function Tick {
     $now = [DateTime]::Now
     $busy = [bool]$script:pending      # one /route call at a time
     if ($script:lateFor -eq $d -and $d -eq $script:queried -and $now -ge $script:lateAt -and $script:lateAt -ne [DateTime]::MinValue -and $script:mode -eq 'pick' -and -not $script:closed) {
-        $script:lateAt = [DateTime]::MinValue; $script:queried = ''      # the full query runs again below; the plan on screen stays
+        $script:lateAt = [DateTime]::MinValue; $script:queried = ''      # the full query runs again below; the chip keeps loading
     }
     if ($d.Length -lt 3) {
         if ($script:lastDraft -ne '' -or $script:plan -or $script:mode -ne 'pick') { Reset-Draft }
@@ -2516,18 +2549,20 @@ function Tick {
         # Rule 70: still changing. Spinner, no call; the clock for settle_ms restarts with every change.
         $script:lastDraft = $d; $script:lastChangeAt = $now
         $script:queried = ''; $script:fastFor = ''; $script:plan = $null; $script:closed = $false; $script:infoOpen = $false
+        $script:held = $null; $script:lateFor = ''; $script:lateAt = [DateTime]::MinValue
         if ($script:mode -ne 'pick') { $script:mode = 'pick'; $script:prev = $null }     # the "Switched" notice ends with the draft (rule 83)
     } elseif (-not $busy -and $QuickMs -gt 0 -and $QuickMs -lt $SettleMs -and $d -ne $script:queried -and $d -ne $script:fastFor -and $script:mode -eq 'pick' -and $now -ge $script:retryAt -and
              ($now - $script:lastChangeAt).TotalMilliseconds -ge $QuickMs -and ($now - $script:lastChangeAt).TotalMilliseconds -lt $SettleMs) {
-        # v6 first paint: a short quiet shows the instant offline pick; the full answer replaces it once the draft settles.
+        # After a short quiet the instant offline pick is fetched as a stand-in; only the full answer is shown (rule 244).
         Do-Query $d $c.Current.BoundingRectangle $true
     } elseif (-not $busy -and $d -ne $script:queried -and $script:mode -eq 'pick' -and $now -ge $script:retryAt -and ($now - $script:lastChangeAt).TotalMilliseconds -ge $SettleMs) {
         $rect = $c.Current.BoundingRectangle
         Do-Query $d $rect $false (-not $script:spin)     # working words only over the waiting words: a silent retry after a failure stays silent
     }
     $pq = $script:pending
-    $script:working = [bool]($pq -and -not $pq.fast -and $pq.draft -eq $d)
-    $script:spin = ($d.Length -ge 3 -and $d -ne $script:queried -and $script:mode -eq 'pick' -and [DateTime]::Now -ge $script:retryAt -and
+    $again = ($script:lateAt -ne [DateTime]::MinValue -and $script:lateFor -eq $d -and $script:mode -eq 'pick' -and -not $script:closed)     # between two asks: still loading
+    $script:working = [bool](($pq -and -not $pq.fast -and $pq.draft -eq $d) -or $again)
+    $script:spin = ($d.Length -ge 3 -and ($again -or $d -ne $script:queried) -and $script:mode -eq 'pick' -and [DateTime]::Now -ge $script:retryAt -and
                     -not ($pq -and $pq.quiet))
     Tick-Refresh
 }

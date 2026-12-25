@@ -78,6 +78,10 @@ What you get
   name their own model, such as architect (Opus), keep it.
 - In the same env block, only where you had none: BASH_MAX_OUTPUT_LENGTH 20000 and MCP_TOOL_TIMEOUT 600000. The
   add-on's folder is added to CLAUDE_CODE_PLUGIN_DIRS next to any folders you already list.
+- Relay keeps these four settings (autoCompactWindow, CLAUDE_CODE_SUBAGENT_MODEL, BASH_MAX_OUTPUT_LENGTH and
+  MCP_TOOL_TIMEOUT) in place, because a Claude Code update can drop them. If you delete one, Relay puts it back within
+  about five minutes. To use another value, change it instead of deleting it: Relay keeps yours. To stop this, add
+  "keep_settings": false to config.json in the Relay folder, then delete the setting.
 - The extra tools and plugins below, so Relay works the same as on the sender's PC.
 
 What else gets installed
@@ -285,7 +289,8 @@ Activation, and switching access off
 ------------------------------------
 - Relay works on the one PC you activated with your PIN. A copy of the Relay folder on another PC does not work.
 - About once an hour while you use it, Relay checks with the invite server. It sends only your invite id, a
-  scrambled ID of this PC and a random number. No messages, names or files.
+  scrambled ID of this PC and a random number. No messages, names or files. The daily use counts, saving totals and
+  rating counts are sent apart from this check: see "What is pooled with other Relay users" above.
 - The person who invited you can switch your access off. Relay then switches itself off, usually within an hour of
   use. Nothing of yours is deleted and your Claude chats keep working.
 - If Relay cannot check for 3 days (for example with no internet), it pauses. It comes back by itself after one

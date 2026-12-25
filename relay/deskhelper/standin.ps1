@@ -23,7 +23,7 @@ Bottom strip (-Strip "<left>,<right>[,<below>]", tests of the dislike line): und
   just under the strip. standin.json "controls" has every one's rectangle (left, top, right, bottom on the screen).
 Run with: powershell -STA -File standin.ps1 -Dir <dir> [-Missing Sonnet] [-Flat] [-KeepOpen] [-NoActivate] [-Invisible]
           [-Fable (the menu also has Fable)] [-OnFable (and the chat starts on it)]
-          [-Messages N -MessageChars C] [-Strip L,R[,B] -BoxWidth W] [-Chat [-Url <address>]]
+          [-Messages N -MessageChars C] [-Width W] [-Height H] [-Strip L,R[,B] -BoxWidth W] [-Chat [-Url <address>]]
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Dir,
@@ -45,6 +45,8 @@ param(
     [switch]$Chat,           # tests of Chat tab capture: a page address (Document) and message blocks with the app's class names
     [string]$Strip = '',     # controls below the box (see the header)
     [int]$BoxWidth = 600,
+    [int]$Width = 760,       # window width
+    [int]$Height = 640,      # window height
     [switch]$Notice,         # with -Strip: the "Claude is AI and can make mistakes." link in the exact centre of the strip
     [string]$Url = 'https://claude.ai/chat/0f3a9c1e-1111-4222-8333-444455556666'
 )
@@ -188,6 +190,7 @@ public class StandIn
     public static string ChatUrl = "";
     public static string Strip = "";
     public static int BoxWidth = 600;
+    public static int WinWidth = 760, WinHeight = 640;
     public static bool Notice;
     public static bool Fable, OnFable;
     static StackPanel stripRow;
@@ -306,7 +309,7 @@ public class StandIn
             win.WindowStyle = WindowStyle.None; win.AllowsTransparency = true; win.Background = System.Windows.Media.Brushes.White;
             win.Opacity = 0; win.ShowInTaskbar = false; win.ResizeMode = ResizeMode.NoResize;   // 0: 1% white showed as a faint box
         }
-        win.Left = WinLeft; win.Top = WinTop; win.Width = 760; win.Height = 640;
+        win.Left = WinLeft; win.Top = WinTop; win.Width = WinWidth; win.Height = WinHeight;
         win.ShowActivated = !noActivate;
         win.PreviewKeyDown += delegate { keys++; };
         win.PreviewTextInput += delegate { keys++; };
@@ -552,7 +555,7 @@ public class StandIn
 }
 '@
 [StandIn]::WinLeft = $Left; [StandIn]::WinTop = $Top; [StandIn]::NoTabs = [bool]$NoTabs
-[StandIn]::Strip = $Strip; [StandIn]::BoxWidth = $BoxWidth; [StandIn]::Notice = [bool]$Notice
+[StandIn]::Strip = $Strip; [StandIn]::BoxWidth = $BoxWidth; [StandIn]::WinWidth = $Width; [StandIn]::WinHeight = $Height; [StandIn]::Notice = [bool]$Notice
 [StandIn]::Chat = [bool]$Chat; [StandIn]::ChatUrl = $Url
 [StandIn]::Fable = [bool]($Fable -or $OnFable); [StandIn]::OnFable = [bool]$OnFable
 [StandIn]::Run($Dir, $Missing, [bool]$Flat, [bool]$KeepOpen, [bool]$NoActivate, [bool]$Invisible, $Messages, $MessageChars, $Attach, $Paste, [bool]$ReadOnlyBox)

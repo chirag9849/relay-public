@@ -49,6 +49,7 @@ MATCHERS = {"agent_model_hook.py": "Agent"}
 # set only where the user has no value; the ones Relay set are noted in ADDED_FILE so Uninstall can take them back
 ENV_DEFAULTS = {"BASH_MAX_OUTPUT_LENGTH": "20000", "MCP_TOOL_TIMEOUT": "600000"}
 ADDED_FILE = "settings_added.json"
+KEPT_FILE = os.path.join("data", "keep_settings.json")   # what keep_settings.py puts back when it goes missing
 # The folders Claude Code loads add-ons from. It splits this with the system's path separator (";" on Windows).
 PLUGIN_ENV = "CLAUDE_CODE_PLUGIN_DIRS"
 BACKUP_SUFFIX = ".bak-relay"
@@ -88,6 +89,8 @@ def load_settings(path: str) -> dict:
             text = f.read()
     except OSError as e:
         raise SetupError(f"cannot read {path}: {e}")
+    except UnicodeDecodeError:   # Windows PowerShell's ">" writes UTF-16
+        raise SetupError(f"{path} is not saved as UTF-8 text; left untouched")
     if not text.strip():
         return {}
     try:
@@ -247,6 +250,20 @@ def _group_has(group, path: str) -> bool:
     return False
 
 
+def _forget_kept(relay_dir: str, names) -> None:
+    """Relay may go on running (only its Claude Code part was removed): it must not put these back."""
+    path = os.path.join(relay_dir, KEPT_FILE)
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            record = json.load(f)
+        values = record["values"]
+        left = {k: v for k, v in values.items() if k not in names}
+        if left != values:
+            save_settings(path, {**record, "values": left})
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass    # no record: nothing would come back
+
+
 def remove_from_settings(data: dict, relay_dir: str, added: dict | None = None) -> list[str]:
     """Remove only what Relay added: the hook entries that run our scripts from this install folder, its add-on
     folder, and the values in `added` (what settings-add noted) that are still unchanged."""
@@ -316,9 +333,11 @@ def cmd_settings_remove(a) -> int:
         return 0
     data = load_settings(a.settings)
     before = json.dumps(data, sort_keys=True)
+    had = set(data["env"]) if isinstance(data.get("env"), dict) else set()
     notes = remove_from_settings(data, a.relay, _load_added(a.relay))
     if json.dumps(data, sort_keys=True) != before:
         save_settings(a.settings, data)
+    _forget_kept(a.relay, had - set(data.get("env") or {}))
     for n in notes:
         print(n)
     return 0
@@ -326,6 +345,14 @@ def cmd_settings_remove(a) -> int:
 
 # ---- .claude.json: the Relay tools (MCP server). This is Claude Code's main state file: only mcpServers.relay
 # is ever touched, every other key is written back as read, and a file that cannot be understood is left alone.
+
+def _program_gone(program) -> bool:
+    """True when a saved command starts a program that is no longer on this PC (Python was upgraded and the old folder
+    removed). The hooks get the new path on every setup; the tools and the status line kept the old one and died quietly."""
+    if not isinstance(program, str) or not program.strip():
+        return True
+    return not os.path.exists(program) and shutil.which(program) is None
+
 
 def _mcp_script(relay_dir: str) -> str:
     return os.path.join(relay_dir, "mcp_server.py")
@@ -387,7 +414,12 @@ def cmd_mcp_add(a) -> int:
     data, servers = _load_state(a.file) if exists else ({}, {})
     if "relay" in servers:
         if _is_our_server(servers["relay"], a.relay):
-            print("the Relay tools were already added")
+            if _program_gone(servers["relay"].get("command")) and servers["relay"].get("command") != a.python:
+                servers["relay"]["command"] = a.python
+                _save_state(a.file, data)
+                print("the Relay tools pointed at a Python that is gone: they now use this one")
+            else:
+                print("the Relay tools were already added")
         else:
             print("you already have your own MCP server called relay: kept yours, so the Relay tools were not added")
         return 0
@@ -501,7 +533,7 @@ def cmd_claude_md_remove(a) -> int:
 
 # sections added after the first packs; an update keeps config.json, so an older one lacks them
 # switch: real steps for the switch question (5.2, rule 219); picker: the one fixed picker of the final version (rule 236)
-UPGRADE_SECTIONS = ("judge", "shared", "helpers", "switch", "picker")
+UPGRADE_SECTIONS = ("judge", "shared", "helpers", "switch", "picker", "claude_keep")
 # keys added later inside router_v5: added when missing, never changed (the values friends get from a new pack)
 ROUTER_V5_KEYS = {"send_private": False, "code_followups": "chat", "first_haiku_min": 0.92, "first_think": True,
                   "first_effort": {"haiku": "high"}}
@@ -564,7 +596,7 @@ def cmd_config_upgrade(a) -> int:
         print(f"reply checks are now on for two weeks, at most Rs {week1} in the first and Rs {week2} in the second, "
               'on your own key, then none. To turn them off, set "judge": {"enabled": false} in config.json')
     if "shared" in added:
-        print('sharing of anonymous counts and daily saving totals is now on. To turn it off, set "shared": '
+        print('sharing of rating counts, daily use counts and daily saving totals (numbers, no words) is now on. To turn it off, set "shared": '
               '{"enabled": false} in config.json')
     elif savings:
         print('your daily saving totals (requests and US$ at list prices, no words) are now shared to count in the '
@@ -652,6 +684,14 @@ def cmd_statusline_add(a) -> int:
     state = statusline_state(data, a.relay)
     line = data.get("statusLine")
     if state in ("relay", "relay-wrapped"):
+        old = line["command"]
+        program = old[1:].split('"', 1)[0] if old.startswith('"') else old.split(" ", 1)[0]
+        new = statusline_command(a.python, a.relay)
+        if old != new and _program_gone(program):
+            line["command"] = new
+            save_settings(a.settings, data)
+            print("STATUSLINE: Relay's line pointed at a Python that is gone: it now uses this one")
+            return 0
         print("Relay's status line is already set")
         return 0
     if state == "other" and not a.wrap:

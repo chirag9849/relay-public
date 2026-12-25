@@ -26,7 +26,9 @@
 
 The output has updatedInput (the complete input) and no permissionDecision, so his permission prompts are not
 skipped; only step 6 denies, and only to send the work to `offload`. Fails open: any error prints nothing and exits 0. Standard library only, well under 3 s.
-Config switch: config.json helpers.model_hook (default true), read on every run.
+Config switch: config.json helpers.model_hook (default true), read on every run. helpers.rewrite false (24 Dec 2026):
+the hook never changes a call (steps 3 to 5 and 7 are off), only step 6 may stop one. Claude Code's auto mode refuses
+a call that a hook changed after it was reviewed.
 Log: data/helper_model.jsonl (RELAY_DATA_DIR honoured), counts only: time, type, from, to, reason. No prompt text.
 """
 from __future__ import annotations
@@ -79,6 +81,12 @@ def enabled(cfg: dict) -> bool:
     if isinstance(h, dict) and "model_hook" in h:
         return bool(h["model_hook"])
     return True
+
+
+def rewrites(cfg: dict) -> bool:
+    """helpers.rewrite (default true). False: no updatedInput, so auto mode does not refuse the call."""
+    h = cfg.get("helpers")
+    return not (isinstance(h, dict) and h.get("rewrite") is False)
 
 
 def _agent_dirs(event: dict) -> list[Path]:
@@ -376,6 +384,8 @@ def decide(event: dict, cfg: dict) -> tuple[dict | None, dict | None]:
     redirect = offload_redirect(ti, cfg)
     if redirect:
         return redirect
+    if not rewrites(cfg):
+        return None, None
     tagged = _haiku_tag(ti, stype or "general-purpose", cfg)
     if tagged is not None:
         return tagged
@@ -435,7 +445,8 @@ def main() -> None:
         if pause.is_paused():
             return
         out, rec = decide(event, cfg)
-        out, rec = lean(event, cfg, out, rec)
+        if rewrites(cfg):
+            out, rec = lean(event, cfg, out, rec)
         if rec:
             log(rec)
         if out:

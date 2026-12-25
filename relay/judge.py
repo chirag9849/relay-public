@@ -8,11 +8,11 @@ queue (Worker: looks every tick_s, takes a turn min_age_s after it ends) and, wi
 judges kinds of task with the least evidence first. plan() picks the check, and the model it can say something
 about:
 
-  pair      Only an answer: no tools, files or images. Haiku or Sonnet answered: Opus 5.5 writes its own answer to
+  pair      Only an answer: no tools, files or images. Haiku or Sonnet answered: Opus 5.6 writes its own answer to
             the same message (it sees the recent chat text), then the judge compares the two blind (A and B in random
-            order). Opus answered: Sonnet 5.5 answers instead, and the judge says whether Sonnet would have been
+            order). Opus answered: Sonnet 5.6 answers instead, and the judge says whether Sonnet would have been
             enough, so a kind of task can step down. A shown pick weaker
-            than the model used answers itself. The judge is judge_model: Sonnet 5.5 (owner, 28 Nov, with less
+            than the model used answers itself. The judge is judge_model: Sonnet 5.6 (Sonnet since the owner, 28 Nov, with less
             text a check), never Haiku.
   evidence  The tools only read or searched, or files were attached: the same blind compare, with the other side
             given those results (clipped to evidence_bytes; not done if under evidence_min_kept would be left).
@@ -129,7 +129,7 @@ DEFAULTS = {
     "min_age_s": 60, "max_age_s": 86400, "context_chars": 1500, "answer_chars": 5000, "prompt_chars": 4000,
     "evidence_bytes": 10000, "evidence_min_kept": 0.7, "trail_bytes": 8000, "call_input_chars": 200,
     "result_chars": 500, "error_chars": 900, "next_chars": 1000,
-    "reference_model": "claude-opus-5-5", "step_down_model": "claude-sonnet-5-5", "judge_model": "claude-sonnet-5-5",
+    "reference_model": "claude-opus-5-6", "step_down_model": "claude-sonnet-5-6", "judge_model": "claude-sonnet-5-6",
     "answer_effort": "medium", "judge_effort": "low", "answer_max_tokens": 4000, "judge_max_tokens": 2000,
     "tick_s": 30, "interval_s": 600, "timeout_s": 180,
     "base_url": "https://api.anthropic.com", "anthropic_version": "2026-10-21", "key_env": "ANTHROPIC_API_KEY",
@@ -964,7 +964,7 @@ def _schema(props: dict) -> dict:
                                               "additionalProperties": False}}
 
 
-MODEL_ID = {"haiku": "claude-haiku-5-5", "sonnet": "claude-sonnet-5-5", "opus": "claude-opus-5-5"}
+MODEL_ID = {"haiku": "claude-haiku-5-5", "sonnet": "claude-sonnet-5-6", "opus": "claude-opus-5-6"}
 
 
 def _gen(o: dict, used: str, candidate: str) -> str:
@@ -1031,6 +1031,8 @@ def judge_one(item: dict, turn: dict, o: dict, post, rng, spend, pick: str | Non
         out["usd"] += usd
         spend(usd, kind)
         stop["reason"] = data.get("stop_reason")
+        if stop["reason"] in ("refusal", "schema_enforcement_failed"):
+            return None                 # declined, or JSON that never met the schema: paid, and it says nothing
         return _text_of(data)
 
     def parsed(text, key):

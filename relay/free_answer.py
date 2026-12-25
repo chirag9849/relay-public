@@ -166,6 +166,12 @@ def task_text(typed: str, pasted: str = "") -> str:
     return typed + ("\n\n" + pasted if pasted else "")
 
 
+def unread_paste(pasted: str, pasted_chars=0) -> bool:
+    """A pasted block the page shows only in part: fewer characters are here than the block holds, so a free model
+    would work on a cut text without knowing it. The same rule as server._route's "readable"."""
+    return _int(pasted_chars) > len(pasted or "")
+
+
 def _gate_code(why: str) -> str:
     w = (why or "").lower()
     if "too long" in w:
@@ -248,7 +254,7 @@ def kind_of(typed: str, pasted: str, s: dict | None = None) -> tuple[str | None,
 
 def classify(typed: str, pasted: str = "", first: bool = True, attachments: int = 0, files: int = 0,
              surface: str = "extension", cfg: dict | None = None, privacy: str | None = None,
-             gate=None) -> tuple[str | None, str]:
+             gate=None, pasted_chars: int = 0) -> tuple[str | None, str]:
     """(kind, "") when the draft may get a free answer, else (None, reason code). No switch, key or store checks:
     the replay (eval/free_answer_replay.py) uses this on his past messages. gate: offload.gate by default."""
     import learning
@@ -261,8 +267,7 @@ def classify(typed: str, pasted: str = "", first: bool = True, attachments: int 
         return None, "too_short"
     if surface == "code":
         return None, "code_surface"
-    readable = 1 if pasted.strip() and attachments else 0      # a pasted block whose text is here is no file
-    if max(0, int(attachments or 0) - readable) > 0 or int(files or 0) > 0:
+    if blind_files(attachments, files, pasted, pasted_chars) > 0:
         return None, "attachments"
     whole = task_text(typed, pasted)
     if len(whole) > int(s["max_chars"]):
@@ -485,19 +490,20 @@ class Answerer:
         return self.owners_privacy or privacy_level(cfg)
 
     def check(self, typed, pasted="", first=True, attachments=0, files=0, surface="extension",
-              cfg=None, prior_turns=None) -> tuple[str | None, str]:
+              cfg=None, prior_turns=None, pasted_chars=0) -> tuple[str | None, str]:
         """classify() plus the switch, the kind's record and a key."""
         cfg = self.cfg_fn() if cfg is None else cfg
         s = settings(cfg)
         if not s["enabled"]:
             return None, "off"
         if brain_on(cfg):         # rule 238: the free brain's one decision, on every surface
-            d = brain_decision(typed, pasted, attachments, files, surface, cfg, prior_turns)
+            d = brain_decision(typed, pasted, attachments, files, surface, cfg, prior_turns, pasted_chars)
             if d.get("verdict") != "free":
                 return None, d.get("code") or "other"
             kind = d["kind"]
         else:
-            kind, why = classify(typed, pasted, first, attachments, files, surface, cfg, privacy=self._level(cfg))
+            kind, why = classify(typed, pasted, first, attachments, files, surface, cfg, privacy=self._level(cfg),
+                                 pasted_chars=pasted_chars)
             if kind is None:
                 return None, why
         n, rate = self.store.kind_rate(kind)
@@ -516,7 +522,8 @@ class Answerer:
             return None
         files = len(req.get("files") or [])
         kind, code = self.check(typed, pasted, bool(req.get("first")), int(req.get("attachments") or 0), files,
-                                str(req.get("surface") or "extension"), cfg)
+                                str(req.get("surface") or "extension"), cfg,
+                                pasted_chars=req.get("pasted_chars"))
         out = {"eligible": kind is not None, "kind": kind, "code": code,
                "reason": verdict_text(kind, code) if kind else reason_text(code)}
         if kind is None:
@@ -565,20 +572,20 @@ class Answerer:
         s = settings(cfg)
         typed = body.get("text") if isinstance(body.get("text"), str) else ""
         pasted = body.get("pasted") if isinstance(body.get("pasted"), str) else ""
-        typed, pasted = typed[:20000], pasted[:20000]
+        pasted_chars = max(_int(body.get("pasted_chars")), len(pasted))
         req = {"text": typed, "typed": typed, "first": body.get("first") is True,
                "chat_tokens": _int(body.get("chat_tokens")), "attachments": _int(body.get("attachments")),
-               "pasted_chars": len(pasted), "current": body.get("current") if body.get("current") in
+               "pasted_chars": pasted_chars, "current": body.get("current") if body.get("current") in
                ("haiku", "sonnet", "opus", "fable") else None, "files": []}
         surface = str(body.get("surface") or "extension")[:20]
         prior = body.get("prior_turns") if isinstance(body.get("prior_turns"), list) else None
         kind, code = self.check(typed, pasted, req["first"], req["attachments"], _int(body.get("files")),
-                                surface, cfg, prior_turns=prior)
+                                surface, cfg, prior_turns=prior, pasted_chars=pasted_chars)
         where = _surface_name(surface)
         brain = brain_on(cfg)
         if brain:
             _brain_record(typed, pasted, req["attachments"], _int(body.get("files")), surface, cfg, prior,
-                          self.data_dir, self.clock())
+                          self.data_dir, self.clock(), pasted_chars)
         if kind is None:
             if code not in ("off",):
                 self.store.add(status="refused", code=code, surface=where)
@@ -643,22 +650,28 @@ def brain_on(cfg) -> bool:
         return False
 
 
-def _brain_files(attachments, files, pasted):
+def blind_files(attachments, files, pasted, pasted_chars=0) -> int:
+    """How many attached things the free model would not see. A pasted block whose whole text is here is no file; one
+    that is here only in part is (unread_paste)."""
+    if unread_paste(pasted, pasted_chars):
+        return max(1, _int(attachments)) + _int(files)
     readable = 1 if (pasted or "").strip() and attachments else 0
-    return max(0, int(attachments or 0) - readable) + max(0, int(files or 0))
+    return max(0, _int(attachments) - readable) + _int(files)
 
 
-def brain_decision(typed, pasted, attachments, files, surface, cfg, prior_turns=None) -> dict:
+def brain_decision(typed, pasted, attachments, files, surface, cfg, prior_turns=None, pasted_chars=0) -> dict:
     import free_brain
-    return free_brain.decide(task_text(typed, pasted), surface, files=_brain_files(attachments, files, pasted),
+    return free_brain.decide(task_text(typed, pasted), surface,
+                             files=blind_files(attachments, files, pasted, pasted_chars),
                              prior_turns=prior_turns, cfg=cfg)
 
 
-def _brain_record(typed, pasted, attachments, files, surface, cfg, prior_turns, data_dir=None, now=None) -> None:
+def _brain_record(typed, pasted, attachments, files, surface, cfg, prior_turns, data_dir=None, now=None,
+                  pasted_chars=0) -> None:
     """The /free_answer path records its decision too (the same message hash as /route, so it counts once)."""
     try:
         import free_brain
-        d = brain_decision(typed, pasted, attachments, files, surface, cfg, prior_turns)
+        d = brain_decision(typed, pasted, attachments, files, surface, cfg, prior_turns, pasted_chars)
         free_brain.record(d, surface, key=free_brain.text_key(task_text(typed, pasted)), source="free_answer",
                           acted=True, cfg=cfg, now=now, data_dir_=data_dir)
     except Exception:

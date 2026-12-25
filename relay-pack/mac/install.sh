@@ -8,7 +8,7 @@
 # --skip-key-test    store the key without testing it online
 # --no-start         do not load the background server (the LaunchAgent file is still written)
 # --no-link          do not link the relay command into /usr/local/bin (if writable) or ~/.local/bin
-# --pin XXXX-XXXX    the invite PIN (8 characters; one given before 4 Dec 2026 has 6 digits) (only a copy from an invite asks for one; the public edition never does)
+# --pin XXXX-XXXX    the invite PIN (8 characters) (only a copy from an invite asks for one; the public edition never does)
 # --parts LIST       the parts you want: all, none, or names like code,extras,browser (default: asked, or kept on an update)
 # --free yes|no     the free AI models choice (a first install asks; yes takes any GROQ_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY from the environment when no one can be asked)
 # --yes              no questions (assume yes)
@@ -164,7 +164,7 @@ if [ -f "$SOURCE/activation_policy.json" ]; then
     else say "No PIN was given (--pin XXXX-XXXX) and there is no one to type it."; fi
     if [ "$(act_state)" = "ok" ]; then did "activated on this Mac with your PIN"
     else die "Relay was not activated, so I stopped. Nothing else was installed or changed." \
-"Check the PIN (8 characters like ABCD-2345, or 6 digits for an older PIN, from the person who invited you)
+"Check the PIN (8 characters like ABCD-2345, from the person who invited you)
 and run the installer again:
   bash install.sh --pin XXXX-XXXX"; fi
   fi
@@ -242,7 +242,7 @@ sh["enabled"] = False
 sh["savings"] = False
 json.dump(c, open(p, "w", encoding="utf-8"), indent=2, ensure_ascii=False)
 PYEOF
-did "shared learning and saving totals are OFF (nothing is sent anywhere)"
+did "shared learning and saving totals are OFF (no counts are sent)"
 
 # wrapper scripts (the paths are written quoted, so spaces are fine)
 cat > "$TARGET/bin/relay-python" <<WRAP

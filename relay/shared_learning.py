@@ -123,7 +123,7 @@ def size_bucket(words: int) -> str:
 
 
 def model_of(candidate, models=KNOWN_MODELS) -> str | None:
-    """"sonnet" for "sonnet" or "claude-sonnet-5-5"; None for anything else."""
+    """"sonnet" for "sonnet" or any "claude-sonnet-..." id; None for anything else."""
     c = str(candidate or "").lower()
     if c in models:
         return c

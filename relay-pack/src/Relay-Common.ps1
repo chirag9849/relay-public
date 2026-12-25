@@ -263,7 +263,7 @@ function Get-SavedVar([string]$Name) {
 function Set-UserVar([string]$Name, $Value) { Write-Action ('SETVAR ' + $Name); [Environment]::SetEnvironmentVariable($Name, $Value, $(if ($FakeBin -or $IsThrowaway) { 'Process' } else { 'User' })) }
 
 function Show-KeyLine {
-    Say 'Relay uses this key only to pick models for your Code tab, terminal and claude.ai messages, billed by Anthropic to you, up to Rs 300 a month. Learning is over: no reply is checked and nothing is paid for learning. Chat text stays on this PC apart from what goes to Anthropic with this key, unless the person who gave you Relay switches on message sharing (Relay then shows you a notice first, and you can stop it at any time); otherwise only anonymous counts and daily saving totals (numbers, no words) are shared.'
+    Say 'Relay uses this key only to pick models for your Code tab, terminal and claude.ai messages, billed by Anthropic to you, up to Rs 300 a month. Learning is over: no reply is checked and nothing is paid for learning. Chat text stays on this PC apart from what goes to Anthropic with this key, unless the person who gave you Relay switches on message sharing (Relay then shows you a notice first, and you can stop it at any time); otherwise only numbers are shared, never words: rating counts, daily use counts and daily saving totals. They carry your invite id, so that person can tell which are yours.'
 }
 
 function Show-KeyGuide {

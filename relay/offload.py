@@ -3272,6 +3272,12 @@ NOTE_PUSH = (
 NOTE_PUSH_STRICT = NOTE_PUSH.replace(
     "passwords, keys, codes, card, bank or id numbers, health or money details.",
     "secrets or anything personal or private.")
+# 21 Dec 2026: the push note goes in full once per chat and after each compaction (handoff_hook.offload_note); this line
+# goes with the other messages. Everything a hook adds stays in the chat and is read again with every later request.
+NOTE_PUSH_AGAIN = (
+    "[Relay offload] As noted earlier in this chat: send the fitting pieces to `offload` (mcp__relay__offload) instead of "
+    "writing them yourself. Never decisions, passwords, keys, or personal, health or money details. Do not mention this "
+    "note.")
 NOTE_PUSH_FILES = "summaries or facts from text, logs or files (give paths in `files`; do not read them first)"
 NOTE_PUSH_CODE = (" Code of {n} lines or more with a clear spec goes as kind \"code_piece\" (`spec`, `language`, "
                   "`expected_lines`).")

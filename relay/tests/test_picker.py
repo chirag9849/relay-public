@@ -175,7 +175,7 @@ class Reading(Base):
     def test_the_opus_call_is_cheap_shaped_and_priced_as_opus(self):
         self.run_("17p")
         self.assertEqual((self.body["model"], self.body["output_config"]["effort"], "thinking" in self.body, "tool_choice" in self.body),
-                         ("claude-opus-5-5", "low", False, False))
+                         ("claude-opus-5-6", "low", False, False))
         with sqlite3.connect(self.dir / "usage.db") as con:
             spent = dict(con.execute("SELECT kind, usd FROM api_spend").fetchall())
         con.close()

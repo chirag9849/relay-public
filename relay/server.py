@@ -77,6 +77,7 @@ INDEX_PATH = ROOT / "web" / "index.html"
 
 MAX_BODY = 2 * 1024 * 1024          # requests larger than this are refused
 DRAIN_LIMIT = 16 * 1024 * 1024      # read and discard up to this much of a refused body
+DRAIN_SECONDS = 2                    # and wait no longer than this for it, whatever Content-Length says
 MAX_MESSAGES = 500
 TIERS = ("auto", "local", "cloud", "claude")
 ROLES = ("user", "assistant", "system")
@@ -378,6 +379,7 @@ class RelayHandler(BaseHTTPRequestHandler):
     server_version = "Relay/1.0"
     protocol_version = "HTTP/1.0"   # one request per connection, so streams end cleanly
     timeout = 60                    # per socket operation, so a stuck client cannot hold a thread
+    _body_read = False              # one request per connection, so one body per handler
 
     # ---- plumbing
 
@@ -387,6 +389,7 @@ class RelayHandler(BaseHTTPRequestHandler):
             sys.stderr.write("[relay] %s %s\n" % (self.address_string(), line))
 
     def _send_json(self, status: int, obj) -> None:
+        self._drain()
         data = json.dumps(obj, ensure_ascii=False, default=str).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -421,9 +424,6 @@ class RelayHandler(BaseHTTPRequestHandler):
                     or not pause_mod.is_paused(self.server.clock(), self.server.data_dir)):
                 return False
             message = pause_mod.PAUSED_TEXT
-        length = self.headers.get("Content-Length") or ""
-        if length.isdecimal():
-            self._drain(int(length))
         if urlsplit(self.path).path in ("/route", "/api/pause"):
             # "paused" keeps both chips quiet; without it the extension would fall back to its own rules
             self._send_json(200, {"paused": True, "activated": False, "error": message})
@@ -582,17 +582,18 @@ class RelayHandler(BaseHTTPRequestHandler):
             pass
         if not plan.get("paused") and not _failed(plan):
             try:                  # rule 237: may this draft get a free answer? (no field while the switch is off)
-                offer = self.server.free_offer(req, typed, pasted, plan)
+                # the whole draft, not the pick's first 20,000 characters: a free answer on a cut text would be wrong
+                offer = self.server.free_offer(req, body["text"], pasted, plan)
                 if offer is not None:
                     plan["free_answer"] = offer
             except Exception:
                 pass
-            self.server.free_brain_note(req, typed, pasted, plan)   # rule 238: counts only, never raises
+            self.server.free_brain_note(req, body["text"], pasted, plan)   # rule 238: counts only, never raises
         self._send_json(200, plan)
 
     def _free_brain(self):
         """Rule 238: the free brain's one decision for a draft, for the desk helper and the Code tab chip.
-        {text, surface: chat | desktop_chat | code, files, prior_turns} -> the decision {verdict, kind, reason,
+        {text, pasted, pasted_chars, attachments, surface: chat | desktop_chat | code, files, prior_turns} -> the decision {verdict, kind, reason,
         pieces, context_needed, private} plus offer (a free answer may be offered now) and enabled. The extension or
         the desk helper only (the /memory rule); refused while paused. Counts only are kept, never the text."""
         if not self._memory_caller_ok():
@@ -1036,9 +1037,9 @@ class RelayHandler(BaseHTTPRequestHandler):
         if length < 0:
             raise BadRequest("bad Content-Length header")
         if length > limit:
-            self._drain(length)
             raise BadRequest(f"the request is too large (limit {limit // 1024} KB)", 413)
         ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        self._body_read = True
         data = self.rfile.read(length) if length else b""
         if ctype != "application/json":
             raise BadRequest("Content-Type must be application/json", 415)
@@ -1048,17 +1049,28 @@ class RelayHandler(BaseHTTPRequestHandler):
         except (ValueError, RecursionError) as e:      # ValueError: bad UTF-8, bad JSON, or a number with too many digits
             raise BadRequest(f"the body is not valid JSON: {e}")
 
-    def _drain(self, length: int) -> None:
-        """Read a refused body so the client sees our answer instead of a reset connection."""
-        self.close_connection = True
-        if length > DRAIN_LIMIT:
+    def _drain(self) -> None:
+        """Before an answer, read and throw away a body nobody read: closing with it unread (or still on its way)
+        makes Windows reset the connection and the client loses the answer (WinError 10053)."""
+        if self._body_read:
             return
-        left = length
-        while left > 0:
-            chunk = self.rfile.read(min(65536, left))
-            if not chunk:
-                break
-            left -= len(chunk)
+        self._body_read = True
+        raw = self.headers.get("Content-Length") or ""
+        left = int(raw) if raw.isdecimal() and len(raw) < 20 else 0
+        if not 0 < left <= DRAIN_LIMIT:
+            return
+        self.close_connection = True
+        end = time.monotonic() + DRAIN_SECONDS
+        try:
+            while left > 0 and (wait := end - time.monotonic()) > 0:
+                self.connection.settimeout(wait)
+                chunk = self.rfile.read1(min(65536, left))
+                if not chunk:
+                    break
+                left -= len(chunk)
+        except OSError:
+            pass                    # too slow or gone: answer anyway
+        self.connection.settimeout(self.timeout)
 
     def _chat(self):
         args = validate_chat(self._read_json_body())
@@ -1162,18 +1174,25 @@ class RelayHTTPServer(ThreadingHTTPServer):
         try:
             import free_brain
             cfg = self._v3_config()
-            text = body["text"][:200_000]
+            import free_answer
+            pasted = body.get("pasted") if isinstance(body.get("pasted"), str) else ""
+            text = free_answer.task_text(body["text"], pasted)[:200_000]     # as /route and the button read the draft
             surface = free_brain.norm_surface(body.get("surface"))
             files = body.get("files")
             if not (isinstance(files, (int, list)) and not isinstance(files, bool)):
                 files = 0
+            # what is attached but not named in files (a pasted block shown only in part, a picture with no name)
+            blind = free_answer.blind_files(body.get("attachments"), 0, pasted, body.get("pasted_chars"))
+            if isinstance(files, int):
+                files = max(files, blind)
+            else:
+                files = files + [{}] * max(0, min(blind, 50) - len(files))
             prior = body.get("prior_turns") if isinstance(body.get("prior_turns"), list) else None
             d = free_brain.decide(text, surface, files=files, prior_turns=prior, cfg=cfg)
             on = free_brain.enabled(cfg)
             keys = False
             if on and d.get("verdict") == "free":
                 try:
-                    import free_answer
                     fa = self.free_answerer()
                     keys = free_answer.enabled(cfg) and fa.keys_ready(cfg, free_brain.privacy_level(cfg) == "strict")
                 except Exception:
@@ -1201,8 +1220,8 @@ class RelayHTTPServer(ThreadingHTTPServer):
                 return
             import free_answer
             whole = free_answer.task_text(typed, pasted)      # the same text, so the same hash, as the button
-            readable = 1 if (pasted or "").strip() and int(req.get("attachments") or 0) else 0
-            files = max(0, int(req.get("attachments") or 0) - readable) + len(req.get("files") or [])
+            files = free_answer.blind_files(req.get("attachments"), len(req.get("files") or []), pasted,
+                                            req.get("pasted_chars"))
             surface = free_brain.norm_surface(req.get("surface"))
             d = free_brain.decide(whole, surface, files=files, cfg=cfg)
             fa = plan.get("free_answer") if isinstance(plan.get("free_answer"), dict) else {}
@@ -1800,6 +1819,28 @@ def start_claude_mem(data_dir, every_s: float = 6 * 3600):
     return t
 
 
+def start_keep_settings(data_dir, every_s: float = 300):
+    """Puts Relay's Claude Code settings back when an update dropped one (keep_settings.py). Test runs never start it."""
+    if os.environ.get("RELAY_NO_SHARED") or os.environ.get("RELAY_NO_SMART"):
+        return None
+
+    def loop():
+        while True:
+            try:
+                if not _stopped(data_dir):
+                    import keep_settings
+                    back = keep_settings.apply(data_dir, config=relay_core.load_config())
+                    if back:
+                        print("Put back in Claude Code's settings: " + ", ".join(back), flush=True)
+            except Exception:
+                pass
+            time.sleep(every_s)
+
+    t = threading.Thread(target=loop, name="relay-keep-settings", daemon=True)
+    t.start()
+    return t
+
+
 def _memory_bridge():
     """chatsearch_bridge, or None where it is not shipped (a friend pack) or cannot load."""
     try:
@@ -1893,6 +1934,7 @@ def main(argv=None, relay_factory=None) -> int:
     start_shared_learning(DATA_DIR)     # it asks the activation gate before every round
     start_judge(DATA_DIR)
     start_claude_mem(DATA_DIR)
+    start_keep_settings(DATA_DIR)
     start_chatsearch(DATA_DIR)
     start_picker_shadow(httpd, DATA_DIR)
     try:

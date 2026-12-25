@@ -116,6 +116,10 @@ class LogicTests(unittest.TestCase):
     def test_parse_label(self):
         self.assertEqual(self.run_node("L.parseLabel('Model: Opus 5.5 High')"),
                          {"model": "opus", "effort": "high", "name": "Opus 5.5 High"})
+        self.assertEqual(self.run_node("L.parseLabel('Model: Opus 5.6 High')"),
+                         {"model": "opus", "effort": "high", "name": "Opus 5.6 High"})
+        for row in ("Sonnet 5.5 Most efficient", "Sonnet 5.6 Most efficient"):
+            self.assertTrue(self.run_node(f"L.modelRegex('sonnet').test('{row}')"), row)
         self.assertEqual(self.run_node("L.parseLabel('Model: Haiku 5.5')")["effort"], None)
         self.assertEqual(self.run_node("L.parseLabel('Model: Sonnet 5.5 Extra high')")["effort"], "xhigh")
         self.assertEqual(self.run_node("L.parseLabel('Model: Sonnet 5.5 Extra')")["effort"], "xhigh")

@@ -1261,6 +1261,10 @@ _CODE_NAME = re.compile(r"[A-Z][A-Za-z]*(?:Error|Exception|Warning)$")   # KeyEr
 # value + hai, or value + is / hai + ... + label. Any token of 4+ characters, a plain word too, except these.
 _PW_SEP = r"(?:is|was|hai|h(?:e)?|hain|ye\s+hai|yeh\s+hai|=|:|-|–|—|=>)"
 _PW_AFTER = re.compile(r"\s*" + _PW_SEP + r"\s*[\"'`]?([^\s\"'`]{4,})", re.I)
+# What the password is for may stand between ("the passcode for the locker is 0099", 22 Dec 2026). Not after a bare
+# "secret" ("the secret of good tea is patience").
+_PW_AFTER_FOR = re.compile(r"\s+(?:for|of|to|on|ka|ke|ki)\s+(?:[^\s.\n]+\s+){0,4}?[^\s.\n:=]+[\s:=]\s*" + _PW_SEP[:-1] +
+                           r"|(?<=[:=]))\s*[\"'`]?([^\s\"'`]{4,})", re.I)
 _PW_HAI = re.compile(r"\s+([^\s\"'`]{4,})\s+(?:hai|h(?:e)?|hain)(?![\w])", re.I)
 _PW_BEFORE = re.compile(r"(?<![\w])([^\s\"'`]{4,})\s+(?:is|hai|h(?:e)?)\s+[^.\n]{0,60}?$", re.I)
 _PW_PLAIN_NOT = _PW_NOT_VALUE | {
@@ -1344,7 +1348,7 @@ def _password_in_sentence(text: str) -> bool:
     """A password label with a value of 4+ characters in a label-and-value shape, even a plain word."""
     for m in _PW_LABEL_RX.finditer(text):
         tail = text[m.end():]
-        for rx in (_PW_AFTER, _PW_HAI):
+        for rx in (_PW_AFTER, _PW_HAI) + (() if m.group(0).lower() == "secret" else (_PW_AFTER_FOR,)):
             v = rx.match(tail)
             if v and _plain_value(v.group(1)):
                 return True

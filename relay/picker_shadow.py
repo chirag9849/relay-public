@@ -295,7 +295,7 @@ def _ask(reader: str, user: str, config: dict) -> dict:
     prompt = (picker.ROOT / "context" / f"picker_{reader}_later.md").read_text(encoding="utf-8").strip()
     extra = {"output_config": {"effort": "low", "format": {
         "type": "json_schema", "schema": picker.S_OPUS if reader == "opus" else picker.S_HAIKU}}}
-    if reader == "haiku":      # as picker.py: thinking off is faster; Opus 5.5 refuses "disabled"
+    if reader == "haiku":      # as picker.py: thinking off is faster; Opus refuses "disabled"
         extra = {"thinking": {"type": "disabled"}, **extra}
     t0 = time.monotonic()
     with picker.forced(picker.DEFAULT):      # marks the call as tracking

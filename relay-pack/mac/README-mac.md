@@ -74,7 +74,9 @@ opens without any of this. Nothing in Relay is signed or notarized.
   LaunchAgent `~/Library/LaunchAgents/com.relay.server.plist`, which starts Relay's chat server at sign-in on
   `127.0.0.1:8765` only. If you turn it off in System Settings > General > Login Items & Extensions, Check Relay
   shows the LaunchAgent as FAIL.
-- **Network**: Relay calls the Anthropic API (and the free providers you add keys for). Nothing goes to Relay's authors.
+- **Network**: Relay calls the Anthropic API (and the free providers you add keys for). No messages or counts go to
+  Relay's authors. A copy from an invite checks about once an hour that the invite still stands: it sends the invite number,
+  a scrambled code for this Mac and a random number.
   Free models are off until you add a Groq or Gemini key (`relay key --provider groq`) and run `relay free on` (or say yes at install). Use free-tier keys only: Relay
   calls only free models, but a key on a paid (billed) plan could still be charged by that provider.
 

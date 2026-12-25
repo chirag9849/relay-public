@@ -916,7 +916,9 @@ class Learning:
 
     def shadow_active(self) -> bool:
         cfg = self._cfg
-        if cfg.get("shadow") is False:
+        # learning.closed (rule 236: nobody pays for learning any more) ends it too: a fresh install still gets
+        # shadow_until = install date + 7, and in that week "mode free" / "mode decider" wrote every answer twice.
+        if cfg.get("shadow") is False or cfg.get("closed") is True:
             return False
         if cfg.get("shadow") is True:
             return True

@@ -4,6 +4,19 @@ Versions (v0.x.y) are this repository's releases; "Relay 4.x" and "Relay 5.0" ar
 that mention Update Relay, activation or Relay Kit are about copies installed from an invite; the public installers
 run without a PIN.
 
+## v0.4.5 - 2026-12-25 (Relay 5.3)
+- Claude's new models: Relay's picks and its own calls now use Opus 5.6 and Sonnet 5.6.
+- One final pick: the chip keeps loading until the answer is final, then shows only that. It no longer shows a first
+  pick that changes a moment later.
+- Free answers read your whole message, with the pasted text, or are not offered at all. A paste that the page shows only
+  in part is never sent to a free model. The same check for passwords, keys and private details now runs everywhere.
+- Your Claude Code settings stay set: when a Claude Code update drops one that Relay set, Relay puts it back. Change a value
+  and yours is kept; `"keep_settings": false` in `config.json` switches this off. Settings that go
+  when you remove only the Claude Code part of Relay now stay gone.
+- After a Python upgrade, the next setup or update repairs the Relay tools and the status line.
+- Fixed: a server reply could be lost when a request was refused.
+- Clearer words on what the API key is for and what is sent where.
+
 ## v0.4.4 - 2026-12-21 (Relay 5.3)
 - Mac: the Relay app is built again during install. Some names in its script clashed with words AppleScript keeps for
   itself, so the build failed. If it ever fails again, the installer now shows the reason.

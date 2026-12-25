@@ -1,6 +1,7 @@
 {
   "_readme": "Relay settings. Cloud models are tried top to bottom; the first one with quota left answers. Edit freely, no restart needed.",
   "picker": {"default": "10p", "fixed": true},
+  "claude_keep": {},
   "local": {
     "base_url": "http://127.0.0.1:11434",
     "model": "inkling-2-mini:26b-a5b",

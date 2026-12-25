@@ -5,7 +5,8 @@ a rating is due (testing period, once per session and model); the desk helper sh
 config code_tab.chip is on. Registered as a Stop hook, so it runs for his own turns only, never for helpers
 (those fire SubagentStop, rule 74). Never blocks: it returns 0 on any error and waits at most 0.8 s for the
 server. No message text is sent. It prints nothing, except in a friend's pack when a newer pack is out: then one
-"update available" line as a systemMessage (updater.notice_once: the first time, then once a day).
+"update available" line as a systemMessage (updater.notice_once: the first time, then once a day), or
+the line that asks for /autocompact on a new model (keep_settings.cloud_note, once a week until done).
 """
 from __future__ import annotations
 
@@ -176,6 +177,18 @@ def update_notice() -> str | None:
         return None
 
 
+def cloud_window_note() -> str | None:
+    """keep_settings.cloud_note: only with config claude_keep, once a week per model until it is done."""
+    try:
+        cfg = _config()
+        if not cfg.get("claude_keep"):
+            return None
+        import keep_settings
+        return keep_settings.cloud_note(Path(__file__).resolve().parent.parent / "data", config=cfg)
+    except Exception:
+        return None
+
+
 def main() -> int:
     try:
         import pause
@@ -184,7 +197,7 @@ def main() -> int:
     except Exception:
         pass
     code = _work()
-    note = update_notice()
+    note = update_notice() or cloud_window_note()
     if note:
         sys.stdout.write(json.dumps({"systemMessage": note}))
     return code

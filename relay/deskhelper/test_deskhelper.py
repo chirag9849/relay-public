@@ -37,7 +37,7 @@ class FakeServer:
 
     def __init__(self):
         self.reply = None
-        self.fast_reply = None                # v6: answer for a request with fast=true (the first paint); None: same as reply
+        self.fast_reply = None                # answer for a request with fast=true (the stand-in, rule 244); None: same as reply
         self.full_fail = False                # a full (not fast) /route call gets HTTP 500, the fast one is answered
         self.delay = 0.0                      # seconds a full (not fast) /route answer is late
         self.release = threading.Event()      # cleared: a late answer is also held until the test has looked (15 s at most)
@@ -1007,7 +1007,7 @@ param([string]$Script)
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Script, [ref]$null, [ref]$null)
 $rx = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$script:extraRx' }, $true)
 Invoke-Expression $rx.Extent.Text
-$fns = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and @('Get-EffortRegex', 'ConvertFrom-ModelName') -contains $n.Name }, $true)
+$fns = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and @('Get-EffortRegex', 'ConvertFrom-ModelName', 'Get-NewestIndex') -contains $n.Name }, $true)
 foreach ($f in $fns) { Invoke-Expression $f.Extent.Text }
 $names = 'Extra', 'Extra Thinks longer for hard tasks', 'Extra high', 'X-High', 'Extra usage', 'Extra Usage', 'Extra-usage', 'Extra credits', 'Get extra usage', 'Extras', 'High', 'Max'
 $match = @{}
@@ -1016,8 +1016,9 @@ foreach ($e in 'high', 'xhigh') { $match[$e] = @($names | Where-Object { $_ -mat
 $glued = 'LowFastest', 'Lower', 'MediumRecommended', 'Mediums', 'HighDeeper', 'ExtraThinks longer', 'ExtraUsage', 'EffortMedium'
 $joined = @{}
 foreach ($e in 'low', 'medium', 'high', 'xhigh') { $joined[$e] = @($glued | Where-Object { $_ -match (Get-EffortRegex $e) }) }
-$read = @('Model: Opus 5.5 Extra', 'Model: Opus 5.5 Extra high', 'Model: Opus 5.5 High', 'Model: Sonnet 5.5 Medium' | ForEach-Object { (ConvertFrom-ModelName $_).effort })
-@{ match = $match; read = $read; joined = $joined } | ConvertTo-Json -Compress -Depth 4
+$read = @('Model: Opus 5.5 Extra', 'Model: Opus 5.5 Extra high', 'Model: Opus 5.5 High', 'Model: Sonnet 5.5 Medium', 'Model: Opus 5.6 High', 'Model: Sonnet 5.6 Extra' | ForEach-Object { (ConvertFrom-ModelName $_).effort })
+$newest = @((Get-NewestIndex @('Sonnet 5.5 For everyday tasks', 'Sonnet 5.6Most efficient')), (Get-NewestIndex @('Opus 5.6 For complex work', 'Opus 5.5')), (Get-NewestIndex @('Opus', 'Opus')))
+@{ match = $match; read = $read; joined = $joined; newest = $newest } | ConvertTo-Json -Compress -Depth 4
 """
 
 
@@ -1034,7 +1035,8 @@ class EffortNameTests(unittest.TestCase):
         got = json.loads(out.stdout)
         self.assertEqual(got["match"]["xhigh"], ["Extra", "Extra Thinks longer for hard tasks", "Extra high", "X-High"])
         self.assertEqual(got["match"]["high"], ["High"])
-        self.assertEqual(got["read"], ["xhigh", "xhigh", "high", "medium"])
+        self.assertEqual(got["read"], ["xhigh", "xhigh", "high", "medium", "high", "xhigh"])
+        self.assertEqual(got["newest"], [1, 0, 0])       # 5.6 before 5.5 wherever it is listed
         self.assertEqual(got["joined"], {"low": ["LowFastest"], "medium": ["MediumRecommended"],
                                          "high": ["HighDeeper"], "xhigh": ["ExtraThinks longer"]})
 
@@ -2264,7 +2266,9 @@ class FitTests(Base):
         (self.tmp / "own_config.json").write_text(json.dumps(c), encoding="utf-8")
         self.config_file = self.tmp / "own_config.json"
         self.server.reply = longest_reply()
-        self.start_standin("-Messages", "2", "-Missing", "Sonnet")
+        # At 175% the chip is taller than the room above the box, so it lies down to about 920 px; the dislike line never
+        # lies on the chip, so the stand-in window has to reach below that: from 200 down to 1030 (a 1080 screen's room).
+        self.start_standin("-Messages", "2", "-Missing", "Sonnet", "-Top", "200", "-Height", "830")
         self.start_helper(None, "-TestScale", str(scale), "-FailMs", "6000")
         self.set_draft(LONG_DRAFT)
         self.look("waiting", "Relay is waiting for you to stop typing")
@@ -2702,25 +2706,20 @@ class LoadingTests(Base):
         self.assertTrue(marks <= set("|/-\\"), marks)
         self.assertEqual(self.helper_state()["clipped"], [])
 
-    def test_first_paint_table_stays_under_the_working_words(self):
-        r = grid_reply()
+    def test_only_the_loading_words_until_the_final_answer(self):
+        """Rule 244: the stand-in is fetched but not shown while the full answer is on its way."""
         fast = grid_reply()
         fast["router_cost"] = {"router": "rules", "text": "Router: rules, no API call, no cost", "short": FAST_SHORT}
-        self.server.reply = r
+        self.server.reply = grid_reply()
         self.server.fast_reply = fast
         self.slow_route(quick_ms=500)
-        self.wait(lambda: len(self.server.requests) == 2, 20, "no full /route call after the first paint")
+        self.wait(lambda: len(self.server.requests) == 2, 20, "no full /route call after the stand-in")
         self.assertTrue(self.server.requests[0].get("fast") and not self.server.requests[1].get("fast"))
         # The full answer is held; the state file is written at the end of the tick that sent the call (rule 210).
         self.wait(lambda: self.WORKING in self.chip_text(), 5, "no working words while the full call is out")
         st = self.helper_state()
-        self.assertEqual(st["chip_text"], self.WORKING + " | Best pick: Sonnet, medium | " + FAST_SHORT, "the loading words are the header")
-        self.assertTrue(st["grid_shown"], st)
-        texts = self.captions()
-        self.assertIn(self.WORKING, [t[2:] for t in texts])
-        self.assertNotIn("Relay", texts)
-        self.assertIn(CROSS, texts, "the table's controls are still on the chip")
-        self.assertIn("Haiku", texts)
+        self.assertEqual(st["chip_text"], self.WORKING, "the loading words and nothing else")
+        self.assertFalse(st["grid_shown"], st)
         self.server.release.set()
         self.wait(lambda: self.chip_text() == "Relay | Best pick: Sonnet, medium | " + COST_SHORT, 15, "no full answer")
         self.assertNoKeys()
@@ -2758,58 +2757,80 @@ class V6Tests(Base):
         self.assertNotIn("fast", self.server.requests[0])
         self.assertEqual(len(self.server.requests), 1, "first paint is off unless asked for")
 
-    def test_first_paint_then_the_full_answer(self):
-        full = grid_reply()
+    def fast_plan(self):
         fast = grid_reply()
         fast["router_cost"] = {"router": "rules", "text": "Router: rules, no API call, no cost", "short": FAST_SHORT}
-        self.server.reply = full
-        self.server.fast_reply = fast
-        self.settle_ms = 6000
+        return fast
+
+    def never_shows(self, words, until, seconds, msg):
+        """Waits for until() while watching that `words` never come up on the chip."""
+        end = time.time() + seconds
+        while time.time() < end:
+            self.assertNotIn(words, self.chip_text())
+            if until():
+                return
+            time.sleep(0.05)
+        self.fail(msg)
+
+    def test_the_stand_in_is_never_shown_before_the_full_answer(self):
+        self.server.reply = grid_reply()
+        self.server.fast_reply = self.fast_plan()
+        self.settle_ms = 4000
         self.quick_ms = 500
         self.start_standin("-Messages", "2")
         self.start_helper()
         self.set_draft(LONG_DRAFT)
-        self.wait(lambda: self.chip_shown() and FAST_SHORT in self.chip_text(), 15, "no first paint")   # the spinner row is still up, so chip_visible would say no
-        self.assertEqual(len(self.server.requests), 1)
+        self.never_shows(FAST_SHORT, lambda: len(self.server.requests) >= 1, 15, "no stand-in call")
         self.assertTrue(self.server.requests[0].get("fast"), "the first call is the free fast one")
-        self.assertEqual(self.server.drafts, [], "no /draft from a first paint")
-        self.assertEqual([e for e in self.server.events if e.get("event") == "shown"], [], "no event from a first paint")
-        self.wait(lambda: COST_SHORT in self.chip_text(), 20, "the full answer never replaced it")
+        self.assertEqual(self.server.drafts, [], "no /draft from the stand-in")
+        self.assertEqual([e for e in self.server.events if e.get("event") == "shown"], [], "no event from the stand-in")
+        self.never_shows(FAST_SHORT, lambda: COST_SHORT in self.chip_text(), 20, "the full answer never showed")
         self.assertEqual(len(self.server.requests), 2)
         self.assertFalse(self.server.requests[1].get("fast"))
         self.wait(lambda: len(self.server.drafts) == 1, 10, "the settled draft was not posted")
-        self.assertIn(COST_SHORT, self.chip_text())
-        self.assertNotIn(FAST_SHORT, self.chip_text())
 
-    def test_full_call_failing_keeps_the_first_paint(self):
-        fast = grid_reply()
-        fast["router_cost"] = {"router": "rules", "text": "Router: rules, no API call, no cost", "short": FAST_SHORT}
+    def test_full_call_failing_shows_the_stand_in_as_final(self):
         self.server.reply = grid_reply()
-        self.server.fast_reply = fast
+        self.server.fast_reply = self.fast_plan()
         self.server.full_fail = True
         self.settle_ms = 3000
         self.quick_ms = 500
         self.start_standin("-Messages", "2")
         self.start_helper()
         self.set_draft(LONG_DRAFT)
-        self.wait(lambda: self.chip_shown() and FAST_SHORT in self.chip_text(), 15, "no first paint")
-        self.wait(lambda: len([r for r in self.server.requests if not r.get("fast")]) >= 1 and self.helper_state()["route"] == "down", 20, "the full call did not fail")
-        time.sleep(0.8)
-        self.assertIn(FAST_SHORT, self.chip_text(), "the instant answer stays after the full call failed")
+        self.wait(lambda: self.chip_shown() and FAST_SHORT in self.chip_text(), 20, "the stand-in did not take over")
+        self.assertGreaterEqual(len([r for r in self.server.requests if not r.get("fast")]), 1, "only after the full call")
         self.assertTrue(self.helper_state()["grid_shown"])
+        n = len(self.server.requests)
+        self.server.full_fail = False
+        time.sleep(7)          # longer than the retry wait: a later answer must not change it
+        self.assertEqual(len(self.server.requests), n)
+        self.assertIn(FAST_SHORT, self.chip_text())
 
-    def test_late_opus_answer_is_asked_for_once_more(self):
+    def test_late_opus_answer_loads_until_the_final_pick(self):
+        late = self.fast_plan()
+        late["haiku"] = {"opus": "late"}
+        self.server.reply = late
+        self.start_standin("-Messages", "2")
+        self.start_helper(None, "-LateMs", "1500")
+        self.set_draft(LONG_DRAFT)
+        self.never_shows(FAST_SHORT, lambda: len(self.server.requests) >= 1, 20, "no ask")
+        self.server.reply = grid_reply()
+        self.wait(lambda: "Relay is working out the pick" in self.chip_text(), 5, "not loading between the two asks")
+        self.never_shows(FAST_SHORT, lambda: self.table_up() and COST_SHORT in self.chip_text(), 20, "no final pick")
+        time.sleep(3)
+        self.assertEqual(len(self.server.requests), 2, "asked twice, then quiet")
+
+    def test_opus_never_ready_ends_with_the_pick_in_hand(self):
         r = grid_reply()
         r["haiku"] = {"opus": "late"}
         self.server.reply = r
         self.start_standin("-Messages", "2")
-        self.start_helper(None, "-LateMs", "1500")
+        self.start_helper(None, "-LateMs", "800")
         self.set_draft(LONG_DRAFT)
-        self.wait(lambda: self.table_up(), 20, "no table")
-        self.wait(lambda: len(self.server.requests) >= 2, 15, "no second ask")
-        self.assertTrue(self.table_up(), "the shown plan stays")
-        time.sleep(5)
-        self.assertEqual(len(self.server.requests), 2, "one extra ask per draft")
+        self.wait(lambda: self.table_up(), 25, "no table")
+        time.sleep(3)
+        self.assertEqual(len(self.server.requests), 3, "two more asks per draft, then the pick is final")
 
     def test_first_paint_failure_stays_quiet(self):
         self.server.reply = grid_reply()
@@ -2939,7 +2960,7 @@ class MemoryTests(Base):
 
     HOTKEY = "786,21069"      # WM_HOTKEY, id 0x524D
 
-    def mem_start(self, status=MEM_STATUS, search=None, protocol="yes", config=None, draft=True):
+    def mem_start(self, status=MEM_STATUS, search=None, protocol="yes", config=None, draft=True, standin=()):
         if config:
             cfg = self.tmp / "own_config.json"
             c = json.loads((HERE / "config.json").read_text(encoding="utf-8"))
@@ -2950,7 +2971,7 @@ class MemoryTests(Base):
         self.server.memory_search = search
         self.server.reply = grid_reply()
         self.opened = self.tmp / "opened.txt"
-        self.start_standin("-Messages", "2")
+        self.start_standin("-Messages", "2", *standin)
         self.start_helper(None, "-OpenFile", str(self.opened), "-MemoryProtocol", protocol)
         if draft:
             self.set_draft(LONG_DRAFT)
@@ -3024,7 +3045,9 @@ class MemoryTests(Base):
         self.assertEqual(self.st("memory_hotkey"), "off")
 
     def test_search_button_sits_fixed_in_the_top_bar_and_opens_the_window_under_it(self):
-        self.mem_start()
+        # wide enough for the search window (720) left of the button (180 from the right edge): in a narrower app window
+        # it stays inside the window instead, and the right edges cannot line up
+        self.mem_start(standin=("-Width", "1000"))
         self.wait(lambda: self.st("memory_button") is True, 15, "no search button")
         self.assertNotIn("memory", self.layout(), "it is not a line of the chip")
         self.assertEqual(self.st("memory_hotkey"), "skipped", "tests never take the real Alt+M")

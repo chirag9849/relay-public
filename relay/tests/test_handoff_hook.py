@@ -1,6 +1,9 @@
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "hooks"))
 import handoff_hook as H  # noqa: E402
@@ -57,6 +60,32 @@ class Handoff(unittest.TestCase):
 
     def test_note_leaves_the_plan_to_claude(self):
         self.assertIn("your call", H.NOTE)
+
+
+class PastedText(unittest.TestCase):
+    """A message that begins with pasted text ("<pasted_content ...>") is his own message: route_hook always read it as
+    one, this hook skipped it like a slash command, so no level, hand-off, habits or offload note came (21 Dec 2026)."""
+    MSG = ('<pasted_content id="ab12">\nThe weekly export stops half way and the totals are wrong.\n</pasted_content>\n'
+           "Please find the cause in the export code, fix it everywhere and run the tests.")
+
+    def test_the_level_is_read_and_the_note_is_given(self):
+        seen = []
+        read = lambda t, c, cfg: seen.append(t) or {"level": 1, "specified": False, "big": True, "risky": False}  # noqa: E731
+        note, _ = H.decide({"prompt": self.MSG}, {}, read, case=lambda *a: None, model="claude-opus-5-6")
+        self.assertEqual((note, len(seen)), (H.NOTE, 1))
+
+    def test_the_offload_and_habits_notes_are_given(self):
+        import offload
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"RELAY_DATA_DIR": d}), \
+                mock.patch.object(offload, "hint", lambda *a, **k: "NOTE"):
+            self.assertEqual(H.offload_note({"prompt": self.MSG}), "NOTE")
+            self.assertEqual(H.habits_note({"prompt": self.MSG, "session_id": "s"}, {}), H.HABITS)
+
+    def test_the_apps_own_blocks_are_still_skipped(self):
+        for text in ("<task-notification>" + "x" * 80, "<command-name>/compact</command-name>" + "x" * 80):
+            self.assertEqual(H.decide({"prompt": text}, {}, lambda *a: self.fail("read"), model="opus"), (None, None))
+            self.assertIsNone(H.offload_note({"prompt": text}))
+            self.assertIsNone(H.habits_note({"prompt": text, "session_id": "s"}, {}))
 
 
 if __name__ == "__main__":

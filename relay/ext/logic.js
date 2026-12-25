@@ -171,7 +171,9 @@
   }
 
   // Rule 237: the server's word on a free answer for this draft. null = the switch is off (no button at all).
-  var FREE_KINDS = ['format', 'rewrite', 'summary', 'translate', 'define', 'explain', 'email'];
+  // The last six are the free brain's (free_brain.FREE_KINDS): /route offers them too.
+  var FREE_KINDS = ['format', 'rewrite', 'summary', 'translate', 'define', 'explain', 'email',
+                    'fact', 'brainstorm', 'reasoning', 'code_question', 'explain_error', 'followup'];
   function normalizeFree(f) {
     if (!f || typeof f !== 'object' || typeof f.eligible !== 'boolean') return null;
     var kind = FREE_KINDS.indexOf(f.kind) >= 0 ? f.kind : null;
@@ -686,7 +688,12 @@
     var hint = /past/i.test(String(info.testid || '') + ' ' + String(info.aria || '')) || /^pasted\b/i.test(text) || /\bpasted\b/i.test(name);
     var pasted = hint || !!preview || ((counts.lines > 0 || counts.chars > 0) && !HAS_EXT.test(name) && !parseSize(text));
     if (pasted) {
-      var chars = counts.chars || (counts.lines ? counts.lines * LINE_CHARS : 0) || preview.length;
+      var guess = counts.lines * LINE_CHARS, chars = counts.chars || preview.length;
+      // Only a line count: the size is a guess. The text is whole when it has all the lines and is no longer than the
+      // guess; if not it may be cut, so the size is set above the text here (free_answer.unread_paste).
+      if (!counts.chars && counts.lines && (preview.split('\n').length < counts.lines || preview.length > guess)) {
+        chars = Math.max(guess, preview.length + LINE_CHARS);
+      }
       return { pasted: true, name: '', kind: 'text', bytes: 0, chars: chars, lines: counts.lines, preview: preview.slice(0, PASTED_MAX) };
     }
     var kind = fileKind(name, !!info.hasImage);

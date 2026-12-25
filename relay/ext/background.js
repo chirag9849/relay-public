@@ -21,7 +21,7 @@ const MEMORY_STATUS_LIMIT_MS = 6000;
 const MEMORY_HEADERS = { 'X-Relay-Client': 'extension' };
 // Free answer (rule 237): the free models may take a while; the server gives up on its own before this.
 const FREE_LIMIT_MS = 90000;
-const FREE_TEXT_MAX = 20000;
+const FREE_TEXT_MAX = 200000;         // never cut a draft the free model can take (24,000): a longer one is refused as too long
 // The free brain (rule 237 addition, 13 Dec 2026): whether free models can take this message. It may read it with a
 // model, so it gets more time than /route; the content script shows the old offer meanwhile.
 const BRAIN_LIMIT_MS = 8000;
@@ -210,6 +210,7 @@ async function handle(msg, sender) {
     const out = {
       op: 'answer', text: b.text.slice(0, FREE_TEXT_MAX),
       pasted: typeof b.pasted === 'string' ? b.pasted.slice(0, FREE_TEXT_MAX) : '',
+      pasted_chars: Number.isInteger(b.pasted_chars) ? b.pasted_chars : 0,
       first: b.first === true, surface: 'extension',
       chat_tokens: Number.isInteger(b.chat_tokens) ? b.chat_tokens : 0,
       attachments: Number.isInteger(b.attachments) ? b.attachments : 0
@@ -226,6 +227,8 @@ async function handle(msg, sender) {
     return postJson('/free_brain', {
       text: b.text.slice(0, FREE_TEXT_MAX),
       pasted: typeof b.pasted === 'string' ? b.pasted.slice(0, FREE_TEXT_MAX) : '',
+      pasted_chars: Number.isInteger(b.pasted_chars) ? b.pasted_chars : 0,
+      attachments: Number.isInteger(b.attachments) ? b.attachments : 0,
       surface: 'chat', files: cleanFiles(b.files), prior_turns: cleanTurns(b.prior_turns)
     }, BRAIN_LIMIT_MS, MEMORY_HEADERS);
   }

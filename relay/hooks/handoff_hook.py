@@ -62,6 +62,7 @@ HABITS = (
     "this note."
 )
 HABITS_DIR = "helper_habits"
+PUSH_DIR = "offload_push_note"      # which chats already hold the full push note
 COMPACT_MARK = b'"isCompactSummary":true'
 STATE_DAYS = 30
 
@@ -70,40 +71,47 @@ def _data_dir() -> Path:
     return Path(os.environ.get("RELAY_DATA_DIR") or (ROOT / "data"))
 
 
+def _fresh(event: dict, name: str, now: float | None = None) -> bool | None:
+    """True on the first call for a chat and on the first one after each compaction, else False; None without a chat id.
+    One small file per chat (data/<name>/<session>.json: how far the transcript was read, no text), and only the
+    transcript bytes added since are read. May raise: the callers decide what an error means."""
+    sid = re.sub(r"[^\w.-]", "_", str(event.get("session_id") or ""))[:80]
+    if not sid:
+        return None
+    folder = _data_dir() / name
+    state = folder / (sid + ".json")
+    path = Path(str(event.get("transcript_path") or ""))
+    size = path.stat().st_size if path.is_file() else 0
+    try:
+        seen = int(json.loads(state.read_text(encoding="utf-8")).get("offset", 0))
+    except (OSError, ValueError, AttributeError):
+        seen = None
+    due = seen is None
+    if not due and size > seen:
+        with path.open("rb") as f:
+            f.seek(max(0, seen - len(COMPACT_MARK)))
+            due = COMPACT_MARK in f.read().replace(b'": ', b'":')
+    if seen is not None and size < seen:
+        due = True                               # a new transcript under the same id: treat as a new chat
+    folder.mkdir(parents=True, exist_ok=True)
+    tmp = state.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"offset": size}), encoding="utf-8")
+    os.replace(tmp, state)
+    if due:
+        _prune(folder, time.time() if now is None else now)
+    return due
+
+
 def habits_note(event: dict, config: dict, now: float | None = None) -> str | None:
-    """HABITS on the first typed message of a chat and on the first one after each compaction, else None. Keeps
-    one small file per chat (data/helper_habits/<session>.json: how far the transcript was read, no text) and reads
-    only the transcript bytes added since. Never raises."""
+    """HABITS on the first typed message of a chat and on the first one after each compaction (_fresh), else None.
+    Never raises."""
     try:
         if ((config or {}).get("helpers") or {}).get("habits") is False:
             return None
         text = typed_text(event.get("prompt"))
-        if not text or text.startswith(("/", "<")):
+        if not text or _app_text(text):
             return None
-        sid = re.sub(r"[^\w.-]", "_", str(event.get("session_id") or ""))[:80]
-        if not sid:
-            return None
-        folder = _data_dir() / HABITS_DIR
-        state = folder / (sid + ".json")
-        path = Path(str(event.get("transcript_path") or ""))
-        size = path.stat().st_size if path.is_file() else 0
-        try:
-            seen = int(json.loads(state.read_text(encoding="utf-8")).get("offset", 0))
-        except (OSError, ValueError, AttributeError):
-            seen = None
-        due = seen is None
-        if not due and size > seen:
-            with path.open("rb") as f:
-                f.seek(max(0, seen - len(COMPACT_MARK)))
-                due = COMPACT_MARK in f.read().replace(b'": ', b'":')
-        if seen is not None and size < seen:
-            due = True                               # a new transcript under the same id: treat as a new chat
-        folder.mkdir(parents=True, exist_ok=True)
-        tmp = state.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"offset": size}), encoding="utf-8")
-        os.replace(tmp, state)
-        if due:
-            _prune(folder, time.time() if now is None else now)
+        due = _fresh(event, HABITS_DIR, now)
         return HABITS if due else None
     except Exception:
         return None
@@ -120,6 +128,12 @@ def _prune(folder: Path, now: float) -> None:
 
 def typed_text(prompt: str) -> str:
     return re.sub(r"<system-reminder\b.*?</system-reminder>", "", str(prompt or ""), flags=re.S).strip()
+
+
+def _app_text(text: str, heads: tuple = ("/", "<")) -> bool:
+    """A slash command or something the app wrote. A message that begins with pasted text starts with "<" too, and it is
+    his (as route_hook reads it)."""
+    return text.startswith(heads) and not text.startswith("<pasted_content")
 
 
 def wanted(got: dict | None) -> bool:
@@ -148,7 +162,7 @@ def decide(event: dict, config: dict, read, case=_case, model=None) -> tuple[str
     if (config.get("helpers") or {}).get("handoff") is False:
         return None, None
     text = typed_text(event.get("prompt"))
-    if len(text) < MIN_CHARS or text.startswith(("/", "<", "[") + NOT_TYPED) or OWN_CHOICE.search(text):
+    if len(text) < MIN_CHARS or _app_text(text, ("/", "<", "[") + NOT_TYPED) or OWN_CHOICE.search(text):
         return None, None
     if model is None:
         from turn_done_hook import last_model
@@ -189,7 +203,7 @@ def offload_note(event: dict, config: dict | None = None, reading: dict | None =
     "max20". Never raises."""
     try:
         text = typed_text(event.get("prompt") or "")
-        if not text or text.startswith(("/", "<", "[") + NOT_TYPED):
+        if not text or _app_text(text, ("/", "<", "[") + NOT_TYPED):
             return None
         if config is not None and not _offload_may_be_on(config):
             return None
@@ -199,10 +213,22 @@ def offload_note(event: dict, config: dict | None = None, reading: dict | None =
             return brain
         note = offload.hint(text, cfg=config, reading=full_reading(reading))
         if note:                                  # the visible log (13 Dec 2026): which note, never the message
-            offload.log_event("note", note=offload.note_kind(config))
+            kind = offload.note_kind(config)
+            offload.log_event("note", note=kind)
+            if kind == "push" and _already_said(event):
+                return offload.NOTE_PUSH_AGAIN
         return note
     except Exception:
         return None
+
+
+def _already_said(event: dict) -> bool:
+    """True when this chat already holds the full push note (given before, no compaction since). An error or a missing
+    chat id reads as no, so the full note is given."""
+    try:
+        return _fresh(event, PUSH_DIR) is False
+    except Exception:
+        return False
 
 
 def free_brain_note(text: str, config: dict | None, offload_mod) -> str | None:

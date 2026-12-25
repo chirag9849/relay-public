@@ -197,8 +197,8 @@ class JudgeRunTests(Base):
         api = FakeAPI("same")
         res = self.run_once(api)
         self.assertEqual(len(api.calls), 2)
-        self.assertEqual(api.calls[0]["model"], "claude-opus-5-5")     # Opus writes its own answer
-        self.assertEqual(api.calls[1]["model"], "claude-sonnet-5-5")   # then Sonnet judges blind
+        self.assertEqual(api.calls[0]["model"], "claude-opus-5-6")     # Opus writes its own answer
+        self.assertEqual(api.calls[1]["model"], "claude-sonnet-5-6")   # then Sonnet judges blind
         self.assertEqual(self.outcomes(), [(tid, "auto", "same", "sonnet")])
         self.assertEqual(res[0]["verdict"], "same")
 
@@ -214,6 +214,22 @@ class JudgeRunTests(Base):
         self.run_once(api)
         self.assertEqual(len(api.calls), 1)                 # the compare call was never made
         self.assertEqual(self.outcomes(), [])
+
+    def test_a_declined_answer_or_json_off_the_schema_gives_no_verdict(self):
+        for reason, on_judge, calls in (("refusal", False, 1), ("schema_enforcement_failed", True, 2)):
+            class Stopped(FakeAPI):
+                def __call__(self, body):
+                    st, data = super().__call__(body)
+                    if bool((body.get("output_config") or {}).get("format")) == on_judge:
+                        data = dict(data, stop_reason=reason)      # the text still reads as a full verdict
+                    return st, data
+            self.learn._exec("DELETE FROM outcomes")
+            (self.dir / judge.LOG_NAME).unlink(missing_ok=True)
+            self.queue(model="sonnet")
+            api = Stopped("reference")
+            res = self.run_once(api)
+            self.assertEqual((len(api.calls), self.outcomes()), (calls, []), reason)
+            self.assertGreater(res[0]["usd"], 0, reason)           # it was paid for, and counted
 
     def test_opus_clearly_better_is_a_fail_for_the_candidate(self):
         for winner in ("reference",):
@@ -238,7 +254,7 @@ class JudgeRunTests(Base):
         tid = self.queue(model="opus")
         api = FakeAPI("same")
         self.run_once(api)
-        self.assertEqual(api.calls[0]["model"], "claude-sonnet-5-5")
+        self.assertEqual(api.calls[0]["model"], "claude-sonnet-5-6")
         self.assertEqual(self.outcomes(), [(tid, "auto", "same", "sonnet")])
 
     def test_a_turn_that_changed_things_is_reviewed_not_replayed(self):
@@ -712,7 +728,7 @@ class EvidenceReplayTests(GroundedBase):
                               answer="It drains oldest first")
         api = FakeAPI("same")
         self.run_once(api)
-        self.assertEqual([c["model"] for c in api.calls], ["claude-opus-5-5", "claude-sonnet-5-5"])
+        self.assertEqual([c["model"] for c in api.calls], ["claude-opus-5-6", "claude-sonnet-5-6"])
         for body in api.calls:
             self.assertIn("def flush(): pass", body["messages"][0]["content"])
         self.assertEqual(self.outcomes(), [(tid, "evidence", "same", "sonnet")])
@@ -1287,13 +1303,13 @@ class MoneySafetyTests(Base):
     def test_haiku_is_never_the_judge(self):
         for named in ("claude-haiku-5-5", "HAIKU", "", None):
             cfg = {"judge": {**OPEN["judge"], "judge_model": named}}
-            self.assertEqual(judge.judge_model(judge.opts(cfg)), "claude-sonnet-5-5", named)
+            self.assertEqual(judge.judge_model(judge.opts(cfg)), "claude-sonnet-5-6", named)
         self.queue()
         self.queue(tools=("Edit",))
         api = FakeAPI()
         self.run_once(api, cfg={"judge": {**OPEN["judge"], "judge_model": "claude-haiku-5-5"}})
         judges = [b["model"] for b in api.calls if "format" in (b.get("output_config") or {})]
-        self.assertEqual(judges, ["claude-sonnet-5-5"] * 2)
+        self.assertEqual(judges, ["claude-sonnet-5-6"] * 2)
 
     def test_the_outcome_request_carries_the_owners_added_sentences(self):
         self.queue(tools=("Edit",))

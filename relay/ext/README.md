@@ -159,7 +159,8 @@ them is stored, logged or treated as a draft, and it works the same in a tempora
   total)") and the Info button. Info is closed for every new draft and after you close the chip. Open, it explains the
   boxes, the gold border, "now" and `*`, says which router answered (rules, v5 offline, or Haiku, with its tokens and
   the rupees for that call) and holds any split advice. No monthly figure or limit is shown.
-- **First paint.** After a short quiet (600 ms) the chip shows the instant offline pick (a free "fast" request), and the full
-  answer replaces it when you stop typing. No draft is stored and no event is sent for the first paint.
+- **One answer.** The chip shows its loading line until the final pick is in, and that pick does not change by itself.
+  After a short quiet (600 ms) it also fetches the instant offline pick (a free "fast" request) as a stand-in: that one is
+  shown only when the full answer fails. While Opus is still reading, the chip keeps loading and asks again (twice at most).
 - **Look.** The chip uses the SUI design tokens: black panel, fine dot grid, 5 px corners. The table is the largest type
   and the footer the smallest. The desk helper uses the same colours.

@@ -37,8 +37,8 @@ const STYLE = 'C:/path/to/relay/context/style.md'
 const MAX_AGE_S = 120
 const RANK: Record<string, number> = { haiku: 1, sonnet: 2, opus: 3, fable: 4 }
 const NAMES: Record<string, string> = { haiku: 'Haiku', sonnet: 'Sonnet', opus: 'Opus', fable: 'Fable' }
-// The ids the API reports for a lean answer's usage (27 Nov 2026 models).
-const IDS: Record<string, string> = { haiku: 'claude-haiku-5-5', sonnet: 'claude-sonnet-5-5' }
+// The ids for a lean answer's usage when the engine does not name the model that answered.
+const IDS: Record<string, string> = { haiku: 'claude-haiku-5-5', sonnet: 'claude-sonnet-5-6' }
 const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
 const NEEDS_FULL = 'RELAY_NEEDS_FULL'
 const LEAN_SYSTEM = `You are Claude, answering the user inside Claude Code through the Relay router's lean path.
@@ -139,8 +139,10 @@ async function leanAnswer($: EngineInterface, want: string, text: string, effort
 
 The user's writing rules:
 ${style}` : LEAN_SYSTEM
-  const req = { model: want, prompt: text, system, maxTokens: 8000, timeoutMs: 180000 }
-  const r = await $.model.complete(EFFORTS.includes(String(effort)) ? { ...req, effort: effort as Effort } : req)
+  // Sonnet 5.6 always thinks and the thinking counts toward maxTokens, so there is room for both. The effort is always
+  // named: the models' own defaults differ between versions.
+  const r = await $.model.complete({ model: want, prompt: text, system, maxTokens: 16000, timeoutMs: 180000,
+    effort: EFFORTS.includes(String(effort)) ? (effort as Effort) : 'medium' })
   if (!r.isAnswered || !r.text.trim() || r.text.includes(NEEDS_FULL)) return undefined
   return r
 }
@@ -439,7 +441,7 @@ export const register: Register = (on, options) => {
           r = undefined
         }
         if (r) {
-          const usage = { ...r.usage, model: IDS[plan.model] ?? plan.model }
+          const usage = { ...r.usage, model: r.model ?? IDS[plan.model] ?? plan.model }
           const chunks: TurnStepChunk[] = [
             { kind: 'text', index: 0, text: r.text },
             { kind: 'stop', stopReason: 'end_turn', usage },

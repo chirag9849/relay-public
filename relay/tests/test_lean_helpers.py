@@ -121,6 +121,21 @@ class LeanTests(unittest.TestCase):
         with mock.patch.object(h, "lean_settings", side_effect=RuntimeError("boom")):
             self.assertEqual(h.lean(event(), {}, None, None), (None, None))
 
+    def test_rewrite_off_never_changes_a_call_but_still_redirects(self):
+        cfg = {"helpers": {"rewrite": False}}
+        deny = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny"}}
+        for ti, redirect in (({"prompt": SEARCH}, None), ({"prompt": "Rename x in a.py.", "model": "opus"}, None),
+                             ({"prompt": "Summarise this."}, (deny, {"reason": "offload_push"}))):
+            with mock.patch.object(h, "_config", lambda: cfg), mock.patch.object(h, "log"), \
+                    mock.patch.object(h, "offload_redirect", lambda *a, r=redirect: r), \
+                    mock.patch("sys.stdin", mock.Mock(buffer=mock.Mock(read=lambda: json.dumps(event(**ti)).encode()))), \
+                    mock.patch("builtins.print") as pr:
+                h.main()
+            if redirect:
+                self.assertEqual(json.loads(pr.call_args[0][0]), deny)
+            else:
+                pr.assert_not_called()
+
     def test_main_logs_counts_only(self):
         data = Path(self.home) / "data"
         ev = json.dumps(event(subagent_type="general-purpose", prompt=SEARCH + " SECRET"))

@@ -194,7 +194,7 @@ class VerdictTests(MsgStatsBase):
         r = self.row(self.build(api)["rows"], t)
         self.assertEqual(r["verdict"], "right")
         self.assertEqual(api.calls[0]["model"], "claude-haiku-5-5")       # the pick writes its own answer
-        self.assertEqual(api.calls[1]["model"], "claude-sonnet-5-5")      # Sonnet compares blind, never the Haiku
+        self.assertEqual(api.calls[1]["model"], "claude-sonnet-5-6")      # Sonnet compares blind, never the Haiku
         self.assertIn((t, "auto", "same", "haiku"), self.outcomes())
 
     def test_weaker_pick_that_loses_is_wrong(self):
@@ -264,7 +264,7 @@ class VerdictTests(MsgStatsBase):
         t = self.log("s1", "Explain the cache rule in two lines", "sonnet")
         api = FakeAPI("same")
         self.assertEqual(self.row(self.build(api)["rows"], t)["verdict"], "right")
-        self.assertEqual(api.calls[0]["model"], "claude-opus-5-5")        # Opus writes the reference
+        self.assertEqual(api.calls[0]["model"], "claude-opus-5-6")        # Opus writes the reference
 
     def test_sensitive_message_is_never_sent(self):
         self.chat("s1", [("Explain the cache rule in two lines", "claude-opus-5-5", "Answer.", ())])

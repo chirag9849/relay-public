@@ -432,6 +432,23 @@ class FixedOnTheServer(V3Case):
 
 @unittest.skipUnless(SCRIPT.exists(), "needs relay/eval/picker_final.py")
 class Shuffle(unittest.TestCase):
+    def test_an_answer_cut_by_our_own_limit_is_never_judged(self):
+        class Cut(FakeClient):
+            cut = False
+
+            def ask(self, model, *a, **k):
+                got = super().ask(model, *a, **k)
+                self.cut = model == "sonnet" and not k.get("schema")
+                return got
+        c = Cut()
+        c.mod = _load()
+        res = c.mod.one_message({"id": "1", "who": "his", "text": "a long plan", "files": 0, "surface": "chat"}, c,
+                                fake_plan, random.Random(1))
+        self.assertFalse(res["judged"])
+        self.assertEqual((res["redo"], res["cut"]), ({}, "sonnet"))
+        self.assertFalse([x for x in c.calls if x["schema"]])           # no judge was paid
+        self.assertGreater(res["answer_usd"]["sonnet"], 0)              # what was spent still counts
+
     def test_letters_hide_the_models(self):
         pf = _load()
         c = FakeClient()

@@ -26,6 +26,11 @@ VERSION_RE = re.compile(r"^KIT_VERSION = (\d+)", re.M)
 # Helpers with no model named run on Sonnet, in every chat (owner, 14 Dec 2026, message 266). Only a default: a model
 # named on the Agent call or in an agent's own file still wins, so "OPUS NEEDED" helpers keep Opus.
 HELPER_ENV = {"CLAUDE_CODE_SUBAGENT_MODEL": "sonnet"}
+# The compaction window (rule 85) for every model in every cloud chat. A chat with more than one repo starts above them
+# and reads no repo's settings file, and a window saved with /autocompact covers one model only, so each new model fell
+# back to about 400k there (rule 241, 22 Dec 2026). While this is set, /autocompact cannot change the size.
+# Only in the script a person pastes into a cloud environment, never in a repo (rule 242).
+WINDOW_ENV = {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "300000"}
 
 
 def _hook(script: str) -> dict:
@@ -67,8 +72,8 @@ def cloud_safe(settings: dict) -> dict:
         out["autoCompactWindow"] = settings["autoCompactWindow"]
     env = {k: v for k, v in (settings.get("env") or {}).items()
            if not SECRET_NAME_RE.search(k) and not looks_local_path(v)}
-    if "autoCompactWindow" in settings:          # the documented cloud route for the same setting
-        env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = str(settings["autoCompactWindow"])
+    for k in WINDOW_ENV:                         # autoCompactWindow above does this job; the variable would stop
+        env.pop(k, None)                         # /autocompact from saving a size to the Claude account (rule 242)
     for k, v in HELPER_ENV.items():              # every repo gets the helper default, even if the user's file has none
         env.setdefault(k, v)
     if env:
@@ -112,6 +117,9 @@ def plan(repo: Path, safe: dict) -> dict:
     if "env" in safe:
         env = dict(new.get("env") or {})
         env.update(safe["env"])
+        for k in WINDOW_ENV:                     # an earlier version wrote it; a different size is someone's own
+            if env.get(k) == str(new.get("autoCompactWindow")):
+                del env[k]
         new["env"] = env
     hooks = dict(theirs)
     for ev, entries in KIT_HOOKS.items():
@@ -191,9 +199,9 @@ def run(paths, check: bool = False, settings_file: Path | None = None, out=print
 
 
 def settings_merge_lines() -> list[str]:
-    """Bash lines that add HELPER_ENV to ~/.claude/settings.json, keeping every other key and any value already set.
+    """Bash lines that add HELPER_ENV and WINDOW_ENV to ~/.claude/settings.json, keeping every other key and any value already set.
     A file that is not valid JSON is left alone; any error does nothing (|| true), so a setup script never fails here."""
-    pairs = ", ".join(f'"{k}": "{v}"' for k, v in HELPER_ENV.items())
+    pairs = ", ".join(f'"{k}": "{v}"' for k, v in {**HELPER_ENV, **WINDOW_ENV}.items())
     return [
         "python3 - <<'RELAY_SETTINGS_END' || true",
         "import json, os",
@@ -228,7 +236,7 @@ def setup_script() -> str:
         md,
         "RELAY_CLAUDE_MD_END",
         "",
-        "# Helpers with no model named run on Sonnet (only added when the settings file has no value for it).",
+        "# Helpers with no model named run on Sonnet, and chats compact at 300k on every model (only added when missing).",
         *settings_merge_lines(),
         "",
         "# Environment variables to add in the same environment (optional; the Haiku check in the kit):",

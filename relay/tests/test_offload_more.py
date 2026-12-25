@@ -249,6 +249,67 @@ class Log(Base):
             offload.log_event("note", note="push")       # no raise
 
 
+class PushNoteOncePerChat(OwnerCopy, Base):
+    """21 Dec 2026: the full push note goes once per chat and again after each compaction; every other fitting message
+    gets the one-line reminder (rule 234: a note still goes with every message). The chat keeps the full text, so
+    repeating it only made every later request re-read the same words."""
+    MSG = "Please look into why the weekly report shows the wrong totals and tidy up its wording."
+
+    def setUp(self):
+        super().setUp()
+        self.owner(True)
+        import handoff_hook
+        self.H = handoff_hook
+        self.cfg = push_cfg(self.srv.base)
+        self.tp = self.dir / "chat.jsonl"
+        self.tp.write_text('{"type":"user"}\n', encoding="utf-8")
+        p = mock.patch.object(offload, "hint", lambda *a, **k: offload.push_note(self.cfg))
+        p.start()
+        self.addCleanup(p.stop)
+
+    def note(self, sid="chat-1", **over):
+        ev = {"prompt": self.MSG, "session_id": sid, "transcript_path": str(self.tp), **over}
+        return self.H.offload_note(ev, self.cfg)
+
+    def grow(self, line):
+        with self.tp.open("a", encoding="utf-8") as f:
+            f.write(line + "\n")
+
+    def test_full_once_then_the_reminder_then_full_after_a_compaction(self):
+        full = offload.push_note(self.cfg)
+        self.assertEqual(self.note(), full)
+        for _ in range(3):
+            self.grow('{"type":"assistant"}')
+            self.assertEqual(self.note(), offload.NOTE_PUSH_AGAIN)
+        self.grow('{"type":"user","isCompactSummary": true,"message":{}}')
+        self.assertEqual(self.note(), full)
+        self.assertEqual(self.note(), offload.NOTE_PUSH_AGAIN)
+        self.assertEqual(self.note(sid="chat-2"), full)           # another chat has not seen it
+
+    def test_the_reminder_is_short_names_the_tool_and_keeps_the_limits(self):
+        r = offload.NOTE_PUSH_AGAIN
+        self.assertLess(len(r), len(offload.push_note(self.cfg)) / 2)
+        for words in ("mcp__relay__offload", "instead of writing them yourself", "Never", "passwords", "personal"):
+            self.assertIn(words, r)
+
+    def test_no_chat_id_or_a_failure_gives_the_full_note(self):
+        full = offload.push_note(self.cfg)
+        self.note()
+        self.assertEqual(self.note(sid=""), full)
+        with mock.patch.object(self.H, "_fresh", side_effect=RuntimeError("x")):
+            self.assertEqual(self.note(), full)
+
+    def test_every_note_is_still_logged(self):
+        self.note()
+        self.note()
+        self.assertEqual([(r["event"], r.get("note")) for r in offload.read_log(None)], [("note", "push")] * 2)
+
+    def test_the_other_notes_are_not_shortened(self):
+        with mock.patch.object(offload, "hint", lambda *a, **k: offload.NOTE), \
+                mock.patch.object(offload, "note_kind", lambda *a: "narrow"):
+            self.assertEqual([self.note(), self.note()], [offload.NOTE] * 2)
+
+
 class HandoffNoteLogged(OwnerCopy, Base):
     def test_note_is_logged_by_kind_only(self):
         self.owner(True)

@@ -65,6 +65,25 @@ public static class DrvNative {
         EnumChildWindows(top, delegate(IntPtr h, IntPtr l) { list.Add(h); return true; }, IntPtr.Zero);
         return list.ToArray();
     }
+    [DllImport("user32.dll")] static extern bool AttachThreadInput(uint from, uint to, bool on);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] static extern bool GetKeyboardState(byte[] keys);
+    [DllImport("user32.dll")] static extern bool SetKeyboardState(byte[] keys);
+    // WM_KEYDOWN without Alt, Ctrl or Shift. One he holds while the helper starts stays down for the helper's thread on the
+    // hidden desktop (its release never comes there), and Enter then reads as Alt+Enter. The cleared key table lasts only
+    // while the two threads are attached, so this stays attached until the key has been handled.
+    public static void PostKey(IntPtr h, int vk) {
+        uint pid, to = GetWindowThreadProcessId(h, out pid), me = GetCurrentThreadId();
+        bool on = AttachThreadInput(me, to, true);
+        byte[] keys = new byte[256];
+        if (on && GetKeyboardState(keys)) {
+            foreach (int k in new int[] { 0x10, 0x11, 0x12, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5 }) keys[k] = 0;
+            SetKeyboardState(keys);
+        }
+        PostMessage(h, 0x0100, (IntPtr)vk, (IntPtr)1);
+        System.Threading.Thread.Sleep(500);
+        if (on) AttachThreadInput(me, to, false);
+    }
     // A mouse message's lParam: two signed 16-bit client coordinates.
     public static IntPtr Point(int x, int y) { return (IntPtr)unchecked((int)(((uint)(y & 0xFFFF) << 16) | (uint)(x & 0xFFFF))); }
     [DllImport("oleacc.dll")] static extern int AccessibleObjectFromWindow(IntPtr h, uint id, ref Guid iid, [MarshalAs(UnmanagedType.IUnknown)] out object o);
@@ -184,7 +203,7 @@ if ($Action -eq 'type' -or $Action -eq 'key') {
     } else {
         $vk = @{ Up = 0x26; Down = 0x28; Enter = 0x0D; Escape = 0x1B }[$Name]
         if (-not $vk) { '{"error": "unknown key"}'; exit 3 }
-        [void][DrvNative]::PostMessage($edit, 0x0100, [IntPtr][int]$vk, [IntPtr]1)                                            # WM_KEYDOWN
+        [DrvNative]::PostKey($edit, $vk)
     }
     '{"posted": true}'; exit 0
 }

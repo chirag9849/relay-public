@@ -40,8 +40,8 @@ TOTAL_S = 3.8           # the hook has 5 s for everything; server.py raises it f
 HAIKU_S, LEAST_S = 2.5, 1.2
 LATE_S = 0.0            # the server lets an Opus call run this long in all; a hook's process ends, so there 0
 METHOD = 2              # in every answer as "m": 2 is the 4.20 rule for asking Opus on 10p
-OPUS = {"model": "claude-opus-5-5",
-        "price_per_mtok": {"input": 4.0, "output": 20.0, "cache_write_x": 1.25, "cache_read_x": 0.1}}
+OPUS = {"model": "claude-opus-5-6",
+        "price_per_mtok": {"input": 4.0, "output": 20.0, "cache_write_x": 1.25, "cache_read_x": 0.05}}
 ROLE = {
     ("haiku", "10p"): "When your haiku or your sonnet number is from 15 to 25, a stronger reader checks the message. "
                       "So do not round a doubtful message down, and do not push a clear one up.",
@@ -255,7 +255,7 @@ def pick(text: str, kind: str, config: dict, opener=None, files: int = 0) -> tup
     def ask(reader, schema, opts, seconds, label) -> tuple:
         last, t0 = {}, time.monotonic()
         extra = {"output_config": {"effort": "low", "format": {"type": "json_schema", "schema": schema}}}
-        if reader == "haiku":      # thinking off is what makes it fast; Opus 5.5 refuses "disabled"
+        if reader == "haiku":      # thinking off is what makes it fast; Opus refuses "disabled"
             extra = {"thinking": {"type": "disabled"}, **extra}
         c = chances(sr._request(opts, config, [{"type": "text", "text": prompt(reader, kind)}], user, 1000, seconds, opener, label, False,
                                 extra, last=last, pending=True))

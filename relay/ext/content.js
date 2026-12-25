@@ -119,15 +119,16 @@
   var SETTLE_MIN = 300;
   var SETTLE_MAX = 10000;
   var settleMs = T && (T.settle != null || T.debounce != null) ? (T.settle != null ? T.settle : T.debounce) : SETTLE_DEFAULT;
-  // v6: the first paint. After this much quiet the instant answer (rules and offline v5, free, no API call) shows at
-  // once; the full answer (the Haiku second opinion) follows after settleMs and replaces it. The DOM tests set
-  // RELAY_TEST.quick (or leave it off with a short settle, which skips the first paint).
+  // Rule 244: one answer, the final one. After this much quiet the instant answer (rules and offline v5, free, no API
+  // call) is fetched but never shown: it only stands in when the full answer (after settleMs) does not come. The DOM
+  // tests set RELAY_TEST.quick (or leave it off with a short settle, which skips it).
   var QUICK_DEFAULT = 600;
   var quickMs = T && T.quick != null ? T.quick : QUICK_DEFAULT;
   var QUICK_LIMIT = 900;           // the instant answer is a local call: it either comes back fast or the built-in rules answer
   var CONVO_WAIT = 400;            // the chat-size read may not hold the pick back longer than this
   var ATT_POLL = T && T.attPoll != null ? T.attPoll : 400;
-  var LATE_MS = T && T.lateMs != null ? T.lateMs : 4000;   // a "late" Opus answer is ready on the server about this long after
+  var LATE_MS = T && T.lateMs != null ? T.lateMs : 100;    // Opus still reading: ask again at once, the server holds that call until Opus is done
+  var LATE_ASKS = 2;               // so often at most (the server lets Opus run 12 s in all), then the pick in hand is final
   var STEP_WAIT = T && T.stepWait != null ? T.stepWait : 1500;
   var SELF_WAIT = T && T.selfWait != null ? T.selfWait : 8000;
   var STABLE_MS = T && T.stableMs != null ? T.stableMs : 1500;      // stop button gone and reply text unchanged this long
@@ -168,7 +169,6 @@
     autoDone: false,
     suppressed: false,
     settling: false,     // the draft is still changing (or the answer is on its way): show the spinner
-    provisional: false,  // the instant answer is showing while the Haiku second opinion is still on its way
     quick: null,         // { typed, plan }: the server's instant answer for the current draft
     closed: null,        // { hadText } after he closes the chip: nothing shown or asked until the box empties
     pos: null,           // { left, top } where he dragged the chip, or null for above the message box
@@ -413,6 +413,15 @@
       c.dispatchEvent(new Event('input', { bubbles: true }));
     }
     return true;
+  }
+
+  // The free thread for Claude goes in before what he is typing: his unsent words stay after it, unless the text holds
+  // them already (Continue in Claude starts with the draft that was answered).
+  function addToComposer(text) {
+    var flat = function (s) { return String(s).replace(/\s+/g, ' ').trim(); };
+    var draft = readDraft();
+    if (draft && flat(text).indexOf(flat(draft)) < 0) text = String(text).replace(/\s+$/, '') + '\n\n' + draft;
+    return setComposerText(text);
   }
 
   // ------------------------------------------------------------------ the page's own model picker
@@ -707,7 +716,8 @@
         plan.source = 'server'; plan.asked = ctx.current; plan.chatTokens = ctx.chatTokens;   // for the best pick words
         plan.late = !fast && !!(r.data.haiku && r.data.haiku.opus === 'late');   // the server goes on reading and keeps Opus's answer
         if (plan.freeAnswer) {           // rule 237: what the Free answer button sends, the same draft the pick read
-          plan.freeReq = { text: text, pasted: (att && att.pasted) || '', first: ctx.first === true,
+          plan.freeReq = { text: text, pasted: (att && att.pasted) || '', pasted_chars: (att && att.pasted_chars) || 0,
+                           first: ctx.first === true,
                            chat_tokens: ctx.chatTokens || 0, attachments: ctx.attachments || 0 };
           if (!fast) askBrain(plan, text, ctx, att);    // the free brain's word follows; the pick is not held for it
         }
@@ -730,7 +740,8 @@
   async function askBrain(plan, text, ctx, att) {
     if (Date.now() < brainOffUntil || isTemporary()) return;
     var turns = ctx.first ? [] : visibleTurns();
-    var body = { text: text, pasted: (att && att.pasted) || '', surface: 'chat',
+    var body = { text: text, pasted: (att && att.pasted) || '', pasted_chars: (att && att.pasted_chars) || 0,
+                 attachments: ctx.attachments || 0, surface: 'chat',
                  files: (att && att.files) || [], prior_turns: turns };
     var r = await withTimeout(send('free_brain', body), BRAIN_LIMIT);
     if (dead || !r) return;
@@ -767,9 +778,10 @@
   // Rule 70: runs once, after the draft has been unchanged for settleMs. The spinner stays until the answer is in.
   async function evaluate() {
     var mine = state.typed;
-    try { await evaluateNow(); }
+    var waiting = false;
+    try { waiting = await evaluateNow(); }
     finally {
-      if (mine === state.typed && (state.settling || state.provisional)) { state.settling = false; state.provisional = false; render(); }   // he has not typed again since
+      if (waiting !== true && mine === state.typed && state.settling) { state.settling = false; render(); }   // he has not typed again since
     }
   }
 
@@ -791,22 +803,23 @@
     var attachments = Math.max(0, att.count - Math.max(0, att.blocks - 1));
     var plan = await getPick(text, { first: first, current: cur.model, effort: cur.effort, chatTokens: tokens, attachments: attachments, att: att });
     if (mySeq !== state.seq || state.paused) return;
-    // The full answer did not come: the server's instant answer for the same draft (it has the table) stands,
+    // The full answer did not come: the server's best earlier answer for the same draft (it has the table) stands,
     // rather than the built-in rules, which have none.
     if ((!plan || plan.source !== 'server') && state.quick && state.quick.typed === state.typed && !isTemporary()) plan = state.quick.plan;
-    state.provisional = false;
     state.lastSource = plan ? plan.source : null;
     state.serverPaused = !!(plan && plan.paused);
     if (state.serverPaused) { state.pick = null; state.split = null; clearRating(); render(); return; }   // paused: nothing shown, no draft sent
     if (plan && plan.source === 'server') postDraft(text, cur, tokens);
-    if (plan && plan.late && lateText !== text) {      // ask once more for this draft, when the late answer is in
-      var lateTyped = state.typed;
-      lateText = text;
-      clearTimeout(lateTimer);
-      lateTimer = setTimeout(function () {
-        if (lateTyped !== state.typed || state.paused || state.closed || state.busy || readDraft() !== text) return;
-        evaluate();
-      }, LATE_MS);
+    if (plan && plan.late && !state.suppressed) {      // Opus is still reading: keep loading and ask again (rule 244)
+      if (lateText !== text) { lateText = text; lateAsks = 0; }
+      if (lateAsks < LATE_ASKS) {
+        lateAsks++;
+        state.quick = { typed: state.typed, plan: plan };      // stands if the next ask fails
+        state.settling = true; state.pick = null; state.split = null;
+        render();
+        askLater(state.typed, text);
+        return true;
+      }
     }
     state.split = plan && plan.source === 'server' && !state.suppressed ? plan.split : null;
     state.copied = false;
@@ -834,8 +847,17 @@
     render();
   }
 
-  // v6: the first paint. Same question as evaluateNow but the server is asked for the instant answer (no Haiku call),
-  // nothing is switched, no event or draft is sent, and the Haiku answer replaces it when evaluate() gets it.
+  function askLater(typed, text) {
+    clearTimeout(lateTimer);
+    lateTimer = setTimeout(function () {
+      if (typed !== state.typed || state.paused || state.closed || readDraft() !== text) return;
+      if (state.busy) { askLater(typed, text); return; }
+      evaluate();
+    }, LATE_MS);
+  }
+
+  // The stand-in: same question as evaluateNow but the server is asked for the instant answer (no Haiku call). It is
+  // kept for a failed full call and never shown before that (rule 244).
   async function evaluateQuick() {
     var mine = state.typed;
     if (state.paused || state.closed || state.suppressed || state.serverPaused || !isChatPage()) return;
@@ -851,16 +873,7 @@
     var attachments = Math.max(0, att.count - Math.max(0, att.blocks - 1));
     var plan = await getPick(text, { first: first, current: cur.model, effort: cur.effort, chatTokens: tokens, attachments: attachments, att: att }, true);
     if (mine !== state.typed || mySeq !== state.seq || state.paused || !plan || plan.paused) return;
-    var now = currentPick();
     if (plan.source === 'server') state.quick = { typed: mine, plan: plan };
-    state.settling = false; state.provisional = true;
-    state.lastSource = plan.source;
-    state.split = null;
-    if (!L.shouldShow(plan, now.model, now.effort)) {
-      state.pick = plan.source === 'server' && plan.grid.length
-        ? { plan: plan, current: now.model, effort: now.effort } : null;
-    } else state.pick = { plan: plan, current: now.model, effort: now.effort };
-    render();
   }
 
   // The stable draft goes to the local server once per distinct draft (contract 3). Fire and forget: no await,
@@ -1085,7 +1098,7 @@
     var r = await withTimeout(send('picker', { picker: p }), 3000);
     state.pickerError = !(r && r.ok && r.data && r.data.picker === p);
     if (state.pickerError) { render(); return; }
-    state.quick = null;
+    state.quick = null; lateText = null;
     render();
     evaluate();
   }
@@ -1115,9 +1128,7 @@
   // The footer (the server's one cost line and the Info button) and, when he opened it, the Info part. A split
   // sits in Info because helpers cannot run in a chat.
   function addFooter(root, plan) {
-    // Built-in rules because the server did not answer: that matters more than a cost. (While the quick answer
-    // shows, the server may still answer.)
-    var note = plan.source === 'local' ? (state.provisional ? '' : 'Built-in rules: the Relay server did not answer')
+    var note = plan.source === 'local' ? 'Built-in rules: the Relay server did not answer'
       : (plan.routerCost && plan.routerCost.short) || '';
     var lines = infoLines(plan), split = state.split, picker = plan.source === 'server' && plan.picker, server = plan.source === 'server', more = lines.length > 0 || !!split || server;
     if (!note && !more) return;
@@ -1280,9 +1291,9 @@
   function closeChip() {
     state.closed = { hadText: !!readDraft() };
     state.infoOpen = false;
-    clearTimeout(timer); clearTimeout(qtimer);
+    clearTimeout(timer); clearTimeout(qtimer); clearTimeout(lateTimer);
     state.seq++;                       // an answer still on its way is dropped
-    state.settling = false; state.provisional = false;
+    state.settling = false;
     render();
   }
 
@@ -1371,7 +1382,7 @@
     if (loading) {
       var wait = el('span', null, 'relay-spin');
       wait.appendChild(spinner());
-      wait.appendChild(el('span', state.provisional ? 'Still checking, this may change' : 'Choosing a model...'));
+      wait.appendChild(el('span', 'Choosing a model...'));
       bar.appendChild(wait);
     }
     var x = btn('×', closeChip);
@@ -1401,8 +1412,8 @@
     }
 
     var quiet = state.paused || state.serverPaused || state.suppressed;
-    // On its way: the draft is still changing, the answer has not come, or the quick answer is showing.
-    var loading = !quiet && (state.settling || state.provisional);
+    // On its way: the draft is still changing, or the final answer has not come.
+    var loading = !quiet && state.settling;
 
     if (state.busy) {
       var rb = el('div', null, 'relay-row'); rb.appendChild(el('span', state.notice || 'Working...'));
@@ -1709,7 +1720,7 @@
     document.body.appendChild(wrap);
     var question = { role: 'user', text: ((req.text || '').trim() + ((req.pasted || '').trim() ? '\n\n' + req.pasted.trim() : '')), at: Date.now() };
     free.thread.turns.push(question);
-    var first = { op: 'answer', text: req.text, pasted: req.pasted, first: req.first,
+    var first = { op: 'answer', text: req.text, pasted: req.pasted, pasted_chars: req.pasted_chars || 0, first: req.first,
                   chat_tokens: req.chat_tokens, attachments: req.attachments, surface: 'extension' };
     if (free.base.length) first.prior_turns = free.base;
     freeAsk(first, question, '');
@@ -1812,7 +1823,7 @@
     if (dead || !free.thread) return;
     var text = L.continueText(free.thread.turns);
     closeFree(false);
-    if (text) setComposerText(text);
+    if (text) addToComposer(text);
     else backToBox();
   }
 
@@ -1843,7 +1854,7 @@
     try { mine = !!sender && sender.id === chrome.runtime.id && !sender.tab; } catch (e) { mine = false; }
     if (!mine || typeof msg.text !== 'string' || !msg.text.trim() || !composerEl()) { reply({ ok: false }); return false; }
     closeFree(false);
-    reply({ ok: setComposerText(msg.text.slice(0, L.CONTINUE_MAX)) });
+    reply({ ok: addToComposer(msg.text.slice(0, L.CONTINUE_MAX)) });
     return false;
   }
   // Beside the composer: to its right when there is room, else just above it.
@@ -2588,7 +2599,7 @@
 
   // Rule 70: every change of the draft restarts the wait. While it runs the chip shows only the loading line and
   // no call is made; one call goes out when the draft has been unchanged for settleMs.
-  var timer = null, qtimer = null, lateTimer = null, lateText = null;
+  var timer = null, qtimer = null, lateTimer = null, lateText = null, lateAsks = 0;
   function noteChange() {
     if (!readDraft()) onScreen = null;
     if (state.paused || !isChatPage()) return;
@@ -2598,7 +2609,6 @@
     state.infoOpen = false;            // a new draft: Info starts closed again
     state.seq++;                       // an answer still on its way is out of date now
     clearTimeout(timer); clearTimeout(qtimer); clearTimeout(lateTimer);
-    state.provisional = false;
     state.settling = !state.suppressed && !state.serverPaused && hasDraft(readDraft());
     if (!state.settling) { state.pick = null; state.split = null; }
     render();
@@ -2664,7 +2674,7 @@
     state.seq++;      // a pick still on its way belongs to the old chat
     state.pick = null; state.msg = null; state.long = null; state.quiet = false; state.quietKey = null; state.convo = null; state.awaiting = null; state.notice = null;
     state.autoDone = false; state.suppressed = false; state.shownKey = null; state.prev = null; state.paused = false; state.serverPaused = false;
-    state.settling = false; state.provisional = false; state.closed = null; state.quick = null; state.split = null; state.copied = false; state.offer = null; state.infoOpen = false;
+    state.settling = false; state.closed = null; state.quick = null; state.split = null; state.copied = false; state.offer = null; state.infoOpen = false;
     clearTimeout(timer); clearTimeout(qtimer); clearTimeout(lateTimer); lateText = null;
     clearRating();
     render();

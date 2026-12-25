@@ -10,6 +10,7 @@ import contextlib
 import http.client
 import io
 import json
+import socket
 import sys
 import tempfile
 import threading
@@ -88,6 +89,37 @@ class V3Case(unittest.TestCase):
             headers["Origin"] = origin
         status, hdrs, payload = self.call("POST", path, body, headers, **kw)
         return status, hdrs, (json.loads(payload) if payload else None)
+
+
+class TestUnreadBody(V3Case):
+    """An answer sent without reading the body must still reach the client: closing with the body unread, or
+    before it arrives, makes Windows reset the connection (WinError 10053)."""
+
+    def raw_post(self, line, headers, length, body):
+        """Send the headers, then the body a moment later, as a busy PC does; return all the server sent."""
+        head = f"{line} HTTP/1.1\r\nHost: 127.0.0.1\r\n{headers}Content-Length: {length}\r\n\r\n"
+        with socket.create_connection(("127.0.0.1", self.port), timeout=10) as s:
+            s.sendall(head.encode("ascii"))
+            time.sleep(0.2)
+            s.sendall(body)
+            time.sleep(0.1)
+            return b"".join(iter(lambda: s.recv(65536), b""))
+
+    def test_the_answer_survives_a_body_that_arrives_late(self):
+        foreign = "Origin: https://claude.ai\r\n"
+        for line, headers, status in (("POST /route", foreign, 403), ("POST /api/chat", foreign, 403),
+                                      ("POST /free_brain", "", 403), ("POST /nope", "", 404),
+                                      ("PUT /route", "", 405), ("POST /api/resume", "", 200)):
+            with self.subTest(line=line):
+                reply = self.raw_post(line, headers, 2, b"{}")
+                self.assertTrue(reply.startswith(f"HTTP/1.0 {status} ".encode("ascii")), reply[:80])
+        self.assertEqual(self.plans, [])
+
+    def test_a_length_that_never_arrives_does_not_hold_the_answer(self):
+        start = time.monotonic()
+        reply = self.raw_post("POST /route", "Origin: https://claude.ai\r\n", 1000, b"{}")
+        self.assertTrue(reply.startswith(b"HTTP/1.0 403 "), reply[:80])
+        self.assertLess(time.monotonic() - start, 8)
 
 
 class TestRoute(V3Case):

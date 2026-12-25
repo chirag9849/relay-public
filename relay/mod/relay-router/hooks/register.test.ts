@@ -96,3 +96,33 @@ test('auto_mode_still_switches_down_when_it_saves', async ($, on) => {
   expect(seen.asks.length).toBe(0)
   expect(seen.models).toEqual(['sonnet/medium'])
 })
+
+async function leanTurn($: any, on: any, answered: string | undefined, effort: string | undefined) {
+  const seen = world(on, { model: 'sonnet', ts: Date.now() / 1000, task: 10, ask: false, lean: true,
+    options: { sonnet: { effort, lean: true } }, costs: { opus: 1.0, lean_sonnet: 0.01 } })
+  const asked: any[] = []
+  const usage = { input_tokens: 900, output_tokens: 20, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
+  on('model.complete', (_: any, e: any) => {
+    asked.push(e)
+    return { value: { isAnswered: true, text: 'Tuesday.', usage, ...(answered ? { model: answered } : {}) } } as any
+  })
+  await $.turn.start({ text: 'Which day comes after Monday', turnId: 't1' })
+  const s = $.turn.step({ turnId: 't1', index: 0, model: 'claude-opus-5-6', effort: 'medium' })
+  let model: string | undefined
+  for await (const c of s) if (c.kind === 'stop') model = c.usage.model
+  await s.result
+  expect(seen.models).toEqual([])                  // the lean call answered, the chat's model never ran
+  return { req: asked[0], model }
+}
+
+test('lean_answer_names_an_effort_and_leaves_room_to_think', async ($, on) => {
+  const { req, model } = await leanTurn($, on, undefined, undefined)
+  expect([req.model, req.effort, req.maxTokens]).toEqual(['sonnet', 'medium', 16000])
+  expect(model).toBe('claude-sonnet-5-6')
+})
+
+test('lean_answer_keeps_the_plans_effort_and_reports_the_model_that_answered', async ($, on) => {
+  const { req, model } = await leanTurn($, on, 'claude-sonnet-5-5', 'high')
+  expect(req.effort).toBe('high')
+  expect(model).toBe('claude-sonnet-5-5')
+})

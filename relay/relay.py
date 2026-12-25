@@ -703,8 +703,19 @@ class Relay:
             if mod is None:
                 return ["filter_error"]
 
-            def check(t, _m=mod):
-                return [f.get("kind", "?") for f in _m.scan(t, _m.load_terms())]
+            gate = _optional_module("offload_gate")
+            if gate is None:
+                return ["filter_error"]
+
+            def check(t, _m=mod, _g=gate):
+                # privacy.py finds formats (a card number, an e-mail address); offload_gate finds a secret by its label
+                # in any wording ("my ATM PIN is 4821", "password - Tiger$99"), as Free answer and the offload already do.
+                terms = _m.load_terms()
+                kinds = [f.get("kind", "?") for f in _m.scan(t, terms)]
+                if not kinds:
+                    why = _g.extreme_problem(t, terms, _m.scan, open_level=True)
+                    kinds = [why] if why else []
+                return kinds
             self._sensitive_check = check
         if check is None:
             return []  # injected test config without a check: no real add-ons load

@@ -146,6 +146,39 @@ class TestSensitive(V2Base):
         self.addCleanup(setattr, relay, "_optional_module", orig)
         self.assertEqual(self.relay.sensitive_kinds("write a python function"), ["filter_error"])
 
+    def real_check(self):
+        self.relay._addons_default = True
+        self.relay._sensitive_check = None
+
+    def test_a_labelled_secret_in_any_wording_never_reaches_a_free_model(self):
+        """privacy.py alone let these through to the free cloud (chat page, Open WebUI, `delegate`): it knows formats,
+        not "a label and a secret-like value". Free answer and the offload already held them."""
+        self.real_check()
+        for text in ("my ATM PIN is 4821, make this sentence polite", "cvv 123 expiry 09/27, rewrite this line",
+                     "password - Tiger$99, is it strong", "my login pass is Sunny#22, rewrite this line",
+                     "mera password Tiger99 hai, isko translate karo", "ssn 123-45-6789, format this",
+                     "seed phrase: apple river stone cloud tiger moon leaf glass road cup sun lake"):
+            with self.subTest(text=text):
+                self.srv.reset()
+                evs = self.run_relay(text, tier="cloud")
+                self.assertIn("sensitive", evs[0]["reason"])
+                self.assertEqual(self.cloud_calls(), [])
+
+    def test_a_label_in_one_message_and_its_value_in_the_next(self):
+        self.real_check()
+        list(self.relay.run([{"role": "user", "content": "I want to change my netbanking password"},
+                             {"role": "assistant", "content": "What is it now?"},
+                             {"role": "user", "content": "Sundar@123xyz"}], tier="cloud"))
+        self.assertEqual(self.cloud_calls(), [])
+
+    def test_ordinary_questions_still_go_to_the_free_cloud(self):
+        self.real_check()
+        for text in ("How do I hash a password in Python with bcrypt?", "Explain what an OTP is",
+                     "What is the difference between a CVV and a PIN?", "What is the pin code of Bandra?",
+                     "Suggest a 3 day itinerary for Goa in December under Rs 20000",
+                     "Revenue grew 14% to Rs 2,300 crore and EBITDA margin was 21%. Summarise."):
+            self.assertEqual(self.relay.sensitive_kinds(text), [], text)
+
     def test_scan_sees_assistant_text_too(self):
         msgs = [{"role": "user", "content": "what is her number"},
                 {"role": "assistant", "content": "it is in your notes: ASSISTANT-SAID"},

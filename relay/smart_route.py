@@ -365,6 +365,8 @@ def _request(o: dict, config: dict, system: list, user: str, max_tokens: int, ti
         last["usd"] = worst if cost is None else cost
         if payload.get("stop_reason") == "refusal":
             return _fail("refusal")
+        if payload.get("stop_reason") == "schema_enforcement_failed":   # Opus 5.6: a 200 whose JSON is not to be read
+            return _fail("bad_answer")
         text = _text_of(payload)
         if not text.strip():
             return _fail("empty")

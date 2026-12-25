@@ -43,18 +43,31 @@ class T(unittest.TestCase):
 
     def test_filter(self):
         self.assertEqual(cs.cloud_safe(USER), {"autoCompactWindow": 300000, "env": {
-            "MCP_TOOL_TIMEOUT": "600000", "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "300000",
+            "MCP_TOOL_TIMEOUT": "600000",
         "CLAUDE_CODE_SUBAGENT_MODEL": "sonnet"}})
 
     def test_creates_file(self):
         self.assertEqual(self.run_cs(), 0)
         d = json.loads(self.f.read_text())
         self.assertEqual(d["autoCompactWindow"], 300000)
-        self.assertEqual(d["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "300000")
+        self.assertNotIn("CLAUDE_CODE_AUTO_COMPACT_WINDOW", d["env"])      # it would block /autocompact (rule 242)
         self.assertEqual(set(d["hooks"]), {"UserPromptSubmit", "PreToolUse"})
         for n in cs.KIT_FILES:
             self.assertTrue((self.repo / ".claude" / "relay-cloud" / n).is_file())
         self.assertTrue(any("Commit and push" in o for o in self.out))
+
+    def test_an_older_repo_loses_the_window_variable_only(self):
+        self.f.parent.mkdir()
+        self.f.write_text(json.dumps({"env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "300000", "MINE": "1"}}))
+        self.run_cs()
+        env = json.loads(self.f.read_text())["env"]
+        self.assertNotIn("CLAUDE_CODE_AUTO_COMPACT_WINDOW", env)
+        self.assertEqual(env["MINE"], "1")
+        d = json.loads(self.f.read_text())
+        d["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = "500000"             # a size of its own stays
+        self.f.write_text(json.dumps(d))
+        self.run_cs()
+        self.assertEqual(json.loads(self.f.read_text())["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "500000")
 
     def test_merge_keeps_other_keys_and_warns(self):
         self.f.parent.mkdir()
@@ -92,7 +105,7 @@ class T(unittest.TestCase):
         route.write_text("KIT_VERSION = 0\n# old", encoding="utf-8")
         self.assertEqual(self.run_cs(check=True), 1)
         self.run_cs()
-        self.assertIn("KIT_VERSION = 1", route.read_text(encoding="utf-8"))
+        self.assertIn("KIT_VERSION = 2", route.read_text(encoding="utf-8"))
         route.write_text("KIT_VERSION = 9\n# newer", encoding="utf-8")
         self.assertEqual(self.run_cs(check=True), 0)
 
@@ -127,11 +140,15 @@ class T(unittest.TestCase):
     def test_setup_script_settings_merge(self):
         self.assertIn(chr(10).join(cs.settings_merge_lines()), cs.setup_script())
         made = json.loads(self._merge(None))
-        self.assertEqual(made, {"env": {"CLAUDE_CODE_SUBAGENT_MODEL": "sonnet"}})
+        self.assertEqual(made, {"env": {"CLAUDE_CODE_SUBAGENT_MODEL": "sonnet",
+                                        "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "300000"}})   # every model, rule 241
         kept = json.loads(self._merge(json.dumps({"modelSettings": {"a": 1}, "env": {"X": "1"}})))
-        self.assertEqual(kept, {"modelSettings": {"a": 1}, "env": {"X": "1", "CLAUDE_CODE_SUBAGENT_MODEL": "sonnet"}})
-        own = json.loads(self._merge(json.dumps({"env": {"CLAUDE_CODE_SUBAGENT_MODEL": "opus"}})))
+        self.assertEqual(kept, {"modelSettings": {"a": 1}, "env": {"X": "1", "CLAUDE_CODE_SUBAGENT_MODEL": "sonnet",
+                                                                   "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "300000"}})
+        own = json.loads(self._merge(json.dumps({"env": {"CLAUDE_CODE_SUBAGENT_MODEL": "opus",
+                                                              "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "500000"}})))
         self.assertEqual(own["env"]["CLAUDE_CODE_SUBAGENT_MODEL"], "opus")
+        self.assertEqual(own["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "500000")
         self.assertEqual(self._merge("{not json"), "{not json")                # a broken file is left alone
 
     def test_find_repos(self):
