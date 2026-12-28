@@ -18,11 +18,12 @@
   var PRESSES = 5;             // key presses in a row that open it
   var GAP_MS = 1500;           // a longer pause between two and it falls shut, count back to 0
   var GONE_MS = 20000;         // the extension is gone this long, not just loading its new version: take the glass away
+  var HINT_MS = 2600;
   var HINT = 'Slide up to stop, or press Esc ' + PRESSES + ' times';
   var POPUP = '[role="menu"],[role="listbox"],[role="dialog"],[role="alertdialog"],dialog[open]';     // Relay's own panels are dialogs
   var root = document.documentElement, hint = null;
   var off = false, open = false, startY = null, slid = false, shutTimer = null, hintTimer = null, pressTimer = null;
-  var dead = false, gone = 0, presses = 0, tookEsc = false, page = path();
+  var dead = false, gone = 0, presses = 0, tookEsc = false, page = path(), mouse = '';
 
   function path() { return (T && T.path) || location.pathname; }
   function seen(b) { return !!b && b.checkVisibility({ opacityProperty: true, visibilityProperty: true }); }
@@ -81,7 +82,7 @@
     state('shut');
     void b.offsetWidth;                    // so that the shake starts again
     state('shake');
-    say(HINT, b, 2600);
+    say(HINT, b, HINT_MS);
   }
 
   function take(e) { e.preventDefault(); e.stopImmediatePropagation(); }
@@ -111,12 +112,15 @@
     setOpen(p >= LET_GO);
   }
 
+  // The hint is for a mouse moved onto the glass, and goes by itself. One left lying where Send was is no hover: the glass came
+  // to it, and the hint stood there through the whole answer.
   function rest(e) {
-    var b = e.target && e.target.closest && e.target.closest(STOP);
+    var b = e.target && e.target.closest && e.target.closest(STOP), now = e.screenX + ',' + e.screenY, moved = now !== mouse;
+    if (e.type === 'pointermove') mouse = now;          // the last of the events one move sends
     if (!b || open || !glassed(b)) return;
     if (/over$|move$/.test(e.type)) e.stopImmediatePropagation();        // else the page's own tip, "Stop Esc", lies beside ours
-    if (presses || /move$|^mouse/.test(e.type)) return;
-    if (e.type === 'pointerover' || (e.type === 'focusin' && b.matches(':focus-visible'))) say(HINT, b); else quiet();
+    if (presses || /^mouse/.test(e.type)) return;
+    if (e.type === 'pointerout') quiet(); else if (moved) say(HINT, b, HINT_MS);
   }
 
   // Keys respect the glass too. Only Escape is acted on (claude.ai/code stops on it), and a held Enter on Stop is stopped
@@ -132,6 +136,7 @@
     if (e.key !== 'Escape') return;
     tookEsc = false;
     if (e.isComposing || e.defaultPrevented) return;
+    if (document.head.hasAttribute('data-mic-open')) return;        // the page's mark while he records: this Escape ends the recording, not the answer
     // Another text field (editing a sent message, renaming a chat) keeps its Escape.
     var field = e.target.closest?.('input,textarea,[contenteditable]:not([contenteditable="false"])');
     if (field && !field.closest('[data-testid="chat-input"],[data-testid="code-prompt-input"],[aria-label="Write your prompt to Claude"]')) return;
@@ -170,7 +175,7 @@
   }
 
   var HELD = ['pointerdown', 'mousedown', 'click'], SLID = ['pointermove', 'pointerup', 'pointercancel'];
-  var REST = ['pointerover', 'pointerout', 'pointermove', 'mouseover', 'mousemove', 'focusin', 'focusout'], KEYS = ['keydown', 'keyup'];
+  var REST = ['pointerover', 'pointerout', 'pointermove', 'mouseover', 'mousemove'], KEYS = ['keydown', 'keyup'];
   document.dispatchEvent(new CustomEvent('relay-hatch-retire'));
   document.querySelectorAll('#relay-hatch').forEach(function (e) { e.remove(); });       // 5.6 and older
   document.addEventListener('relay-hatch-retire', retire, { once: true });

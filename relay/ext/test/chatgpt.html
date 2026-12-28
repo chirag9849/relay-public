@@ -97,7 +97,7 @@
 
   // ---- the worker (background.js has its own test): one job for this tab, or none
   var TEXT = 'Rewrite the answer below.\nKeep the facts.\n\nThe answer:\n\n# Title\n\n1. One  \n2. Two \ud83d\ude00\n\n```python\nx = 1\n```\n';
-  var job = { state: 'waiting', at: Date.now(), message: TEXT }, asked = [], states = [], chats = [], results = [], copied = [];
+  var job = { state: 'waiting', at: Date.now(), message: TEXT }, asked = [], states = [], chats = [], results = [], copied = [], stored = true;
   var worker = { result: { ok: true, data: { where: 'claude' } } };
   Object.defineProperty(navigator, 'clipboard', { value: { writeText: function (t) { copied.push(t); return Promise.resolve(); } } });
   window.chrome = { runtime: { sendMessage: function (m, cb) {
@@ -105,8 +105,9 @@
     if (m.type === 'humanize_job') { asked.push(m.body); r = job ? { ok: true, data: JSON.parse(JSON.stringify(job)) } : { ok: false }; }
     if (m.type === 'humanize_state') {
       if (m.body.state !== 'sending' || job.state === 'waiting') { r = { ok: true }; states.push(m.body.state); if (m.body.state !== 'signin') job.state = m.body.state; }
+      stored = false; setTimeout(function () { stored = true; }, 5);
     }
-    if (m.type === 'humanize_chat') chats.push(m.body.path);
+    if (m.type === 'humanize_chat') { chats.push(m.body.path); if (!stored) chats.push('too early'); }     // both change the stored job
     if (m.type === 'humanize_result') { results.push(m.body.text); r = worker.result; }
     setTimeout(function () { cb(r); }, 5);
   } } };
@@ -180,6 +181,30 @@
     chrome.runtime.sendMessage = function (m, cb) { if (m.type === 'humanize_result') said.push(m.body.n); return pass(m, cb); };
     bars()[1].querySelector('button').click(); bars()[0].querySelector('button').click();
     check('each says which text it belongs to', await until(function () { return said.length === 2; }) && said.join() === '1,0', said.join());
+  };
+  // He asks ChatGPT for a change himself: that answer gets the buttons too, and "Use in Claude" takes the one he clicks.
+  S.gpt_own_prompt = async function () {
+    drawComposer(); await start();
+    await until(function () { return bars().length === 1; });
+    page.answer = '<p>Shorter.</p>';
+    turnFor('make it shorter', 100);
+    check('buttons under both answers', await until(function () { return bars().length === 2; }), bars().length);
+    press(bars()[1], 'Use in Claude');
+    check('the newest answer goes over', await until(function () { return results.length === 1; }) && results[0].indexOf('Shorter.') === 0, results[0]);
+  };
+  // A chat Relay sent a text to, opened again later from ChatGPT's list, without a page load.
+  S.gpt_opened_again = async function () {
+    var home = '/c/' + 'a'.repeat(36), other = '/c/' + 'b'.repeat(36), mine = { state: 'sent', message: '', path: home, old: ['old'] };
+    function show(p) { thread.innerHTML = ''; window.RELAY_TEST.path = p; job = p === home ? mine : null;
+      ['old', 'new'].forEach(function (k) { var t = turnFor(k, 1e6); t.setAttribute('data-turn-key', k); finishTurn(t); }); }
+    job = null; drawComposer(); await start(); await sleep(100);
+    show(home);
+    check('buttons under its answer, not under the older one', await until(function () { return bars().length === 1; }) && !!bars()[0].closest('[data-turn-key="new"]'), bars().length);
+    show(other); await sleep(300);
+    check('none in a chat of his own', !bars().length, bars().length);
+    show(home);
+    check('and back again', await until(function () { return bars().length === 1; }), bars().length);
+    check('nothing typed, sent or clicked', !page.sends.length && !boxText().trim() && !page.clicks.length && !line(), line());
   };
   S.gpt_same_chat_deleted = async function () {
     job.path = '/c/' + 'a'.repeat(36); window.RELAY_TEST.path = job.path;

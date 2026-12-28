@@ -111,6 +111,7 @@
     streaming: '[data-is-streaming="true"]',
     actions: '[data-testid="message-actions"]',
     replyDone: '[data-testid="message-actions"] [data-testid="action-bar-retry"]',
+    doc: '[data-testid="frame-card-open"]',      // the card of an artifact Claude made, seen live 29 Dec 2026
     // parts of a reply that are not it: the first four seen live (the fourth, 30 Nov 2026, is the thinking or tool line
     // above the answer and what it opens), the rest guesses at thinking and tool-use blocks
     notAnswer: '.sr-only,[data-find-omitted],[data-testid="message-actions"],[data-testid="turn-output-row"],[class~="group/status"],' +
@@ -1939,6 +1940,7 @@
   // (hzSweep) puts back what is missing instead of an observer. The one card (first click, a question, the human version)
   // sits at the end of the answer it belongs to. Nothing here takes the focus.
 
+  var DOC_WORDS = /\bartifacts?\b|\bpresentation\b|\bslides?\b|\bdeck\b|\.(?:pptx|docx|pdf|html?)\b/i;
   var HZ_TIP = 'Rewrite this answer with your own ChatGPT so it sounds human';
 
   function hzText(reply) { return L.domText(reply, SEL.notAnswer + ',:has(' + SEL.actions + ')'); }
@@ -1998,15 +2000,30 @@
     if (hz.busy) return;
     var text = hzText(reply), ref = { path: path(), n: firstMatches(SEL.replyMsg).indexOf(reply), print: hzPrint(text) };
     if (!text) { hzCard(ref, 'Humanize', 'There is no text in this answer to rewrite.', []); return; }
-    if (hz.seen) { hzCheck(text, ref); return; }
+    if (hz.seen) { hzStart(text, ref); return; }
     hzCard(ref, 'Humanize', 'Humanize opens ChatGPT in a new tab and asks it to make this answer sound more human. It uses your ' +
       'own ChatGPT account, free or paid. The text goes to OpenAI.', [
-      btn('Continue', function () { hzSave(true, false); hzCheck(text, ref); }),
+      btn('Continue', function () { hzSave(true, false); hzStart(text, ref); }),
       btn('Hide this button', function () {
         hzSave(true, true);
         hzCard(ref, 'Humanize', 'The button is hidden. To show it again later: type a message, open Info on the Relay box above ' +
           'the message box and press Show Humanize.', [btn('Show it again', function () { hzSave(true, false); hzClose(); })]);
       })]);
+  }
+
+  // Rule 267: a finished document has its words outside the chat, so Claude writes them out first. That answer starts with
+  // DOC_MARK and goes to ChatGPT like any other; ref.doc says that its human version belongs back in the document.
+  function hzStart(text, ref) {
+    var at = text.indexOf(L.DOC_MARK);
+    if (at >= 0 && at < 400) { ref.doc = true; hzCheck(text.slice(at + L.DOC_MARK.length).trim(), ref); return; }
+    if (!DOC_WORDS.test(text) && !qs(SEL.doc)) { hzCheck(text, ref); return; }
+    hzCard(ref, 'Humanize', 'This chat has a document in it. Humanize the whole document, or only this answer?', [
+      btn('Whole document', function () {
+        hzCard(ref, 'Humanize', (addToComposer(L.DOC_ASK) ? 'The request is in the message box. Send it' : (copyText(L.DOC_ASK),
+          'Relay could not write in the message box. The request is copied: paste it and send it')) + ', and when Claude has ' +
+          'written the text out, click Humanize under that answer.', []);
+      }),
+      btn('Only this answer', function () { hzCheck(text, ref); })]);
   }
 
   function hzCheck(text, ref) {
@@ -2028,10 +2045,16 @@
 
   // "Use in Claude" was pressed under a ChatGPT answer: its text, under the answer it came from.
   function hzResult(text, ref) {
+    function put() { return addToComposer(ref && ref.doc ? L.DOC_USE + text : text); }
+    // "Use in Claude" on a whole document is the click for the message box too, as long as its chat is still open here.
+    if (ref && ref.doc && ref.path === path() && put()) {
+      hzCard(ref, 'Human version', 'It is in the message box, with the request to change the document. Send it when you are ready.', []);
+      return;
+    }
     var cp = btn('Copy', function () {
       copyText(text).then(function (ok) { cp.textContent = ok ? 'Copied' : 'Could not copy'; });
     });
-    hzCard(ref, 'Human version', text, [btn('Put in message box', function () { if (addToComposer(text)) hzClose(); }), cp], true);
+    hzCard(ref, 'Human version', text, [btn('Put in message box', function () { if (put()) hzClose(); }), cp], true);
     if (hz.card) hz.card.scrollIntoView({ block: 'nearest' });
   }
 

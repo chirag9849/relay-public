@@ -6,6 +6,21 @@ run without a PIN.
 
 ## Unreleased
 
+## v0.4.10 - 2026-12-29 (Relay 5.8)
+- Humanize can do a whole document, presentation or page. Click Humanize in a chat that has one, choose "Whole document" and
+  send the request Relay puts in the box: Claude writes out all the text. Humanize that answer in your own ChatGPT, press "Use
+  in Claude", and send: Claude changes the document with it and keeps facts, numbers, links and layout as they were. In the
+  browser on Windows and Mac, and in the Claude app for Windows.
+- Not happy with ChatGPT's version? Ask for changes right there: every later answer gets "Use in Claude" and "Copy" too, also
+  when you open that ChatGPT chat again later. In the browser on Windows and Mac.
+- Humanize uses one ChatGPT tab for everything instead of a new one each time. A second tab opens only while Relay is still
+  typing in the first, and a tab you opened yourself is left alone.
+- In the Claude app for Windows the Humanize button now sits at Claude's last answer, no longer by the message box.
+- One Esc ends a voice recording again, in the browser and in the Claude app. Five presses are only for an Esc that would stop
+  Claude's work.
+- The line that says how to open the glass over Stop shows only when you move the mouse onto the glass, and goes by itself.
+  Before, it stayed for as long as the mouse lay where Send had been.
+
 ## v0.4.9 - 2026-12-29 (Relay 5.6)
 - The browser extension now works on every claude.ai page with a message box: chats, projects, and Claude Code on the web
   with its sessions and projects. Before, it knew a fixed list of addresses, and Claude Code was not on it.

@@ -1,9 +1,10 @@
 /*
  * Relay content script for chatgpt.com (rule 247, docs/2026-12-28-humanize-design.md).
  *
- * It does nothing unless the service worker has a job for this very tab: the person pressed "Humanize" on a Claude
- * answer. Then it types the ready-made message, presses send once (the worker gives that leave only once per job), and
- * puts "Use in Claude" and "Copy" under each finished answer. An answer is read only when one of those is pressed.
+ * It does nothing unless the service worker has a job for this very tab (the person pressed "Humanize" on a Claude
+ * answer) or the chat on show is one it sent a text to before. Then it types the ready-made message, presses send once
+ * (the worker gives that leave only once per job), and puts "Use in Claude" and "Copy" under each finished answer. An
+ * answer is read only when one of those is pressed.
  *
  * Rule 259: the address picks ChatGPT's cheap "Instant" setting (background.js). A model the person picks is theirs: it
  * is not read here.
@@ -44,6 +45,7 @@
   var CHAT = /^\/c\/[\w-]{20,64}$/;           // a chat's lasting address; for a moment it may have another
 
   var job = null, line = null, hideTimer = null;
+  var shown = '';                              // the chat the job was asked for; '' while a text is on its way to one
 
   function all(list, root) {
     for (var i = 0; i < list.length; i++) {
@@ -224,10 +226,16 @@
   }
 
   function sent() {
-    setState('sent');
+    shown = '';
+    var saved = setState('sent');
     job.message = '';
-    say('Sent. When the answer is ready, "Use in Claude" is under it.', { hide: true });
-    waitFor(function () { return CHAT.test(path()); }, SENT_MS).then(function (there) { if (there) send('humanize_chat', { path: path() }); });
+    say('Sent. "Use in Claude" comes under the answer. You can ask for changes here first: every new answer gets the button too.', { hide: true });
+    waitFor(function () { return CHAT.test(path()); }, SENT_MS).then(async function (there) {
+      if (!there) return;
+      shown = path();
+      await saved;                                     // both change the job: one after the other
+      send('humanize_chat', { path: shown });
+    });
   }
 
   // ------------------------------------------------------------------ under each finished answer
@@ -271,16 +279,26 @@
       : 'Relay could not reach the Claude tab. Press Copy under the answer and paste it into your Claude chat.', { hide: true });
   }
 
-  async function start() {
-    // The Relay server's address carries the job in its fragment; a sign-in page keeps it, encoded, in "next".
-    var id = /relay-humanize(?:=|%3D|%253D)([\w-]{20,64})/i.exec(location.href);
-    var r = await send('humanize_job', id ? { id: id[1] } : {});
-    if (!r.ok) return;                                 // no job for this tab: nothing else ever happens here
-    job = r.data;
+  async function ask(id) {
+    shown = path();
+    var r = await send('humanize_job', { id: id, path: shown });
+    job = r.ok ? r.data : null;
+    if (!job) { all(['.relay-gpt']).forEach(function (b) { b.remove(); }); return; }     // nothing happens in this chat
     job.path = job.path || '/';
     job.past = job.past || [];
     if (job.path === '/') job.old = job.old || [];
-    setInterval(sweep, POLL);
+  }
+
+  async function start() {
+    // The Relay server's address carries the job in its fragment; a sign-in page keeps it, encoded, in "next".
+    var id = /relay-humanize(?:=|%3D|%253D)([\w-]{20,64})/i.exec(location.href);
+    await ask(id && id[1]);
+    setInterval(function () {
+      if (job) sweep();
+      // ChatGPT goes from chat to chat without loading the page again.
+      if (CHAT.test(path()) && path() !== shown && (!job || (job.state === 'sent' && shown))) ask();
+    }, POLL);
+    if (!job) return;
     if (job.state === 'waiting') deliver();
     // Reloaded right after the click: never a second send.
     else if (job.state === 'sending') { if (await waitFor(arrived, SENT_MS)) sent(); else fail('Relay sends a text only once.'); }

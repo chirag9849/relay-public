@@ -95,6 +95,7 @@ public class HatchGlass : FrameworkElement
 public class StopHatch
 {
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT p);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
@@ -139,7 +140,8 @@ public class StopHatch
     Popup tip;                           // the hint: a window of its own, so that a click on it goes to the app
     TextBlock say;
     volatile string hint = "";
-    DispatcherTimer guard, shut;
+    DispatcherTimer guard, shut, mute;
+    POINT mouse;                         // where the mouse was last, on the screen
     bool shown, open, drag, over, dead;
     int startY, n;                       // n: presses so far
     readonly bool[] held = new bool[3];
@@ -148,6 +150,7 @@ public class StopHatch
     static System.Windows.Automation.Condition Called(string n) { return new PropertyCondition(AutomationElement.NameProperty, n); }
     static readonly System.Windows.Automation.Condition StopOrSend = new AndCondition(new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
         new OrCondition(Called(StopNames[0]), Called(StopNames[1]), Called("Send"), Called("Send message")));
+    static readonly System.Windows.Automation.Condition Recording = new OrCondition(Called("Stop dictation"), Called("Finish dictation"));      // the microphone button's name meanwhile
     const string Sign = "Claude is responding";      // the app's screen reader text while it answers
     AutomationElement sign;
     int signAt;                          // when to look for it next; 0: now
@@ -268,7 +271,8 @@ public class StopHatch
                 else if (unchecked(now - goodAt) > StaleMs) { at = Rect.Empty; noGlass = false; }
                 if (read) goodAt = now;
                 current = found;
-                if (!at.IsEmpty) want = KeysFor(b, p, found);
+                // While he records, Esc is the app's own: it ends the recording, not the answer.
+                if (!at.IsEmpty) want = card != null && card.FindFirst(TreeScope.Descendants, Recording) != null ? 0 : KeysFor(b, p, found);
                 Report(on.WaitOne(0) ? at : Rect.Empty, noGlass);
             }
             catch (Exception)
@@ -413,6 +417,8 @@ public class StopHatch
         guard.Tick += delegate { Follow(); };
         shut = new DispatcherTimer();
         shut.Tick += delegate { Close(); };
+        mute = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(2600) };
+        mute.Tick += delegate { Quiet(); };
         ui = Dispatcher.CurrentDispatcher;
     }
 
@@ -468,7 +474,7 @@ public class StopHatch
     void Rest()
     {
         if (drag) { drag = false; ReleaseCapture(); }
-        open = false; over = false; n = 0; press = null; shut.Stop(); ClickThrough(hwnd, bare); Quiet();
+        open = false; over = false; n = 0; press = null; shut.Stop(); ClickThrough(hwnd, bare); Quiet(); GetCursorPos(out mouse);
         foreach (DependencyProperty p in new DependencyProperty[] { HatchGlass.AngleProperty, HatchGlass.ShiftProperty, HatchGlass.GlowProperty }) glass.BeginAnimation(p, null);
         glass.Angle = 0;
     }
@@ -478,15 +484,15 @@ public class StopHatch
     void Turn(double to, int ms, IEasingFunction ease) { glass.BeginAnimation(HatchGlass.AngleProperty, new DoubleAnimation(to, Ms(ms)) { EasingFunction = ease }); }
 
     void ShutIn(int ms) { shut.Stop(); shut.Interval = TimeSpan.FromMilliseconds(ms); shut.Start(); }
-    void Say(string s) { say.Text = hint = s; tip.IsOpen = true; }
-    void Quiet() { hint = ""; tip.IsOpen = false; }
-    void Ways() { Say("Slide up to stop" + (held[0] ? ", or press " + Keys[0] + " " + Presses + " times" : "")); }
-    void Over(bool yes)      // the mouse came onto the glass or left it
+    void Say(string s) { mute.Stop(); say.Text = hint = s; tip.IsOpen = true; }
+    void Quiet() { mute.Stop(); hint = ""; tip.IsOpen = false; }
+    void Ways() { mute.Stop(); Say("Slide up to stop" + (held[0] ? ", or press " + Keys[0] + " " + Presses + " times" : "")); mute.Start(); }      // goes by itself, mouse or no mouse
+    void Over(bool yes)      // the mouse was moved on the glass or left it
     {
-        if (over == yes) return;
+        bool same = over == yes;
         over = yes;
         if (!shown || open || drag || n > 0) return;
-        Turn(yes ? 13 : 0, 200, null);
+        if (!same) Turn(yes ? 13 : 0, 200, null);
         if (yes) Ways(); else Quiet();
     }
 
@@ -501,7 +507,7 @@ public class StopHatch
     void Close()
     {
         shut.Stop(); open = false; n = 0; ClickThrough(hwnd, bare); glass.BeginAnimation(HatchGlass.GlowProperty, new DoubleAnimation(0, Ms(150)));
-        if (over) Ways(); else Quiet();
+        Quiet();
         Turn(0, 420, new BounceEase { Bounces = 2, Bounciness = 3.5, EasingMode = EasingMode.EaseOut });
     }
     void Refuse()
@@ -531,7 +537,12 @@ public class StopHatch
         double part = Math.Max(0, Math.Min(1, (startY - y) / (Full * k)));
         if ((msg == 0x0201 || msg == 0x0203) && shown && !open) { drag = over = true; n = 0; shut.Stop(); startY = y; SetCapture(h); }
         else if (msg == 0x0200 && drag) { glass.BeginAnimation(HatchGlass.AngleProperty, null); glass.Angle = part * HatchGlass.OpenAngle; }
-        else if (msg == 0x0200) Over(true);
+        else if (msg == 0x0200)      // Windows sends one too when the glass comes to a mouse left lying where Send was: that is no hover
+        {
+            RECT q; POINT was = mouse;
+            GetWindowRect(h, out q); mouse.X = q.L + unchecked((short)(long)lp); mouse.Y = q.T + y;
+            if (mouse.X != was.X || mouse.Y != was.Y) Over(true);
+        }
         else if (msg == 0x02A3 && (!tests || wp != IntPtr.Zero)) Over(false);      // WM_MOUSELEAVE; Windows sends one after each posted move, the tests mark theirs
         else if (msg == 0x0202 && drag)
         {

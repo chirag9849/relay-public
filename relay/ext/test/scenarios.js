@@ -1582,14 +1582,29 @@
     await mouse_to(2, 2);
     check('no hint by itself', await until(function () { return !hint(); }, 3000), hint());
     await mouse_to(214, 314);
-    check('resting on the glass shows the hint', await until(function () { return hint() === FULL_HINT; }), hint());
+    check('moving onto the glass shows the hint', await until(function () { return hint() === FULL_HINT; }), hint());
     var tip = document.getElementById('relay-hatch-hint'), box = tip.getBoundingClientRect();
     check('inside the window, above the glass, and it takes no pointer', box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= 292 && getComputedStyle(tip).pointerEvents === 'none', JSON.stringify(box));
     await mouse_to(2, 2);
     check('leaving hides it', await until(function () { return !hint(); }), hint());
+    await mouse_to(214, 314);
+    check('back on it shows it again', await until(function () { return hint() === FULL_HINT; }), hint());
+    check('it goes by itself, though the mouse stays', await until(function () { return !hint(); }, 3500), hint());
+    var shown = 0, eye = new MutationObserver(function () { if (hint()) shown++; });
+    eye.observe(document.body, { childList: true });
+    stop.style.left = '600px'; await sleep(200);
+    stop.style.left = '200px'; await sleep(400);
+    eye.disconnect();
+    check('Stop drawn under a mouse left lying there is no hover', !shown && stop.matches(':hover'), shown);
     composer().focus();
     stop.focus({ focusVisible: true });
-    check('keyboard focus shows it', hint() === FULL_HINT, hint());
+    check('keyboard focus alone shows nothing', !hint(), hint());
+    document.head.setAttribute('data-mic-open', '');
+    times(2, function () { check('while he records, Escape is the page\'s own', passes() && !says('of 5')); });
+    document.head.removeAttribute('data-mic-open');
+    var again = key('Escape');
+    check('recorded: it counts again', again.defaultPrevented && says('Esc 1 of 5'), hint());
+    await until(function () { return !hint(); }, 3000);
     times(5, function () { stop.click(); });
     check('an open glass says only what is next', isOpen() && hint() === 'Press once more to stop', hint());
     before = stops;
@@ -3329,6 +3344,57 @@
     hzBtn('Close').click();
     check('closed', !hzEl());
     check('empty text is refused', (human('  ', ref) || {}).ok === false && !hzEl());
+  };
+
+  // Rule 267: a document made in the chat goes to ChatGPT whole. Claude writes its text out first, on his send.
+  function hzSeen() {
+    TEST.storage.relayHumanize = { seen: true, hidden: false };
+    TEST.storageListeners.forEach(function (fn) { fn({ relayHumanize: {} }, 'local'); });
+    clearThread();
+  }
+  S.hz_doc_choice = async function () {
+    var L = window.RelayLogic;
+    hzSeen();
+    oldTurn('q', 'Tea is a drink.');
+    await until(function () { return hzButtons().length === 1; });
+    hzButtons()[0].click();
+    check('no document: no question', await until(function () { return (TEST.humanCalls || []).length === 1; }) && !hzEl());
+    await sleep(50);
+    hzReplies()[0].insertAdjacentHTML('afterbegin', '<span data-testid="frame-card-open" role="button"></span>');
+    hzButtons()[0].click();
+    check('an artifact card on the page: it asks which', !!hzBtn('Whole document') && !!hzBtn('Only this answer') && TEST.humanCalls.length === 1, hzEl() && hzEl().textContent);
+    hzBtn('Only this answer').click();
+    check('only this answer goes as before', await until(function () { return TEST.humanCalls.length === 2; }) &&
+      TEST.humanCalls[1].text === 'Tea is a drink.' && !TEST.humanCalls[1].answer.doc, JSON.stringify(TEST.humanCalls[1]));
+    clearThread();
+    oldTurn('q', 'The file rain.pptx is ready.');
+    await until(function () { return hzButtons().length === 1; });
+    hzButtons()[0].click();
+    hzBtn('Whole document').click();
+    check('the request is in the message box', await until(function () { return composer().textContent.indexOf('Write out all the text of the document') === 0; }) &&
+      composer().textContent.indexOf(L.DOC_MARK) > 0, composer().textContent);
+    check('and the card says to send it', hzEl().textContent.indexOf('Send it, and when Claude has written the text out') > 0, hzEl().textContent);
+    check('nothing sent, nothing to ChatGPT', stats().sends === 0 && stats().enterSeen === 0 && TEST.humanCalls.length === 2);
+  };
+
+  S.hz_doc_round = async function () {
+    var L = window.RelayLogic;
+    hzSeen();
+    hzAnswer('<p>' + L.DOC_MARK + '</p><p>[Slide 1]</p><p>Why tea shops moved, in slides</p>');
+    await until(function () { return hzButtons().length === 1; });
+    hzButtons()[0].click();
+    check('the full text goes at once, without its first line', await until(function () { return (TEST.humanCalls || []).length === 1; }) && !hzEl() &&
+      TEST.humanCalls[0].text === '[Slide 1]\n\nWhy tea shops moved, in slides', JSON.stringify(TEST.humanCalls));
+    var ref = TEST.humanCalls[0].answer, text = '[Slide 1]\n\nTea shops moved. Here is why.';
+    check('marked as a document', ref.doc === true, JSON.stringify(ref));
+    await sleep(50);
+    var other = { path: '/chat/other', n: 0, print: ref.print, doc: true };
+    check('another chat is open here: the box stays as it is', human(text, other).ok && composer().textContent === '' && !!hzBtn('Put in message box'));
+    hzBtn('Close').click();
+    check('taken', (human(text, ref) || {}).ok === true);
+    check('the box holds the request with the human text', await until(function () { return composer().textContent.indexOf('Below is a more human version') === 0; }) &&
+      composer().textContent.indexOf('Tea shops moved. Here is why.') > 0, composer().textContent);
+    check('never sent, and the card says so', stats().sends === 0 && stats().enterSeen === 0 && hzEl().textContent.indexOf('Send it when you are ready') > 0);
   };
 
   ['dock_default_place', 'dock_drag_and_reset', 'dock_panel_anchored'].forEach(function (n) {

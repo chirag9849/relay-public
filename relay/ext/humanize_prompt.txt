@@ -6,6 +6,7 @@ How it should read:
 - Plain words and active voice, with short and long sentences mixed.
 - The point comes first. Cut stock openers, closing summaries and offers of more help.
 - No "it's not X, it's Y", no groups of three out of habit, no em dashes, no puffed-up words such as delve, crucial, leverage, robust or seamless.
+- Keep labels in square brackets, such as [Slide 3], as they are, each on its own line.
 - Normal paragraphs. Keep headings, lists or bold only where a reader needs them, such as steps.
 - Leave a passage alone if it already sounds natural.
 

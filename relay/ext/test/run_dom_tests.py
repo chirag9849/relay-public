@@ -199,11 +199,11 @@ for _w, _h in ((1440, 900), (768, 1024), (375, 812)):
     SCENARIOS[f"chip_top_right {_w}"] = f"&w={_w}&h={_h}&strip=roomy"
 SCENARIOS["chip_place_from_other_tab"] = "&w=1440&h=900&strip=roomy"
 # Humanize (rule 247): on claude.ai (fixture.html), then on ChatGPT (chatgpt.html, every name that starts with gpt_).
-for _n in ("hz_button", "hz_text", "hz_first_click", "hz_secret", "hz_result", "hz_result 390",
+for _n in ("hz_button", "hz_text", "hz_first_click", "hz_secret", "hz_result", "hz_result 390", "hz_doc_choice", "hz_doc_round",
            "gpt_no_job", "gpt_types_and_sends", "gpt_long_text", "gpt_page_starts_slowly", "gpt_starter_page", "gpt_starter_late", "gpt_starter_between", "gpt_old_request", "gpt_same_chat", "gpt_same_chat_twice", "gpt_same_chat_deleted",
            "gpt_sign_in","gpt_sign_in_page", "gpt_draft",
            "gpt_no_typing", "gpt_not_taken", "gpt_reload_sent", "gpt_reload_not_sent", "gpt_use_in_claude", "gpt_use_no_tab",
-           "gpt_use_server", "gpt_old_marks", "gpt_line_fits 390"):
+           "gpt_use_server", "gpt_own_prompt", "gpt_opened_again", "gpt_old_marks", "gpt_line_fits 390"):
     SCENARIOS[_n] = "&w=390&h=800" if _n.endswith(" 390") else ""
 
 

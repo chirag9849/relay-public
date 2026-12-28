@@ -106,7 +106,8 @@ The table and "now" (rules 71, 75, 83; server v4.1 and v4.2; owner 28 Nov 2026)
   was last seen holding it. The server records it only against a message the Code hook logs within a few seconds, so a
   draft that was cleared records nothing.
 - Never types, never sends, never takes focus (WS_EX_NOACTIVATE, MA_NOACTIVATE), never blocks Enter. The only text it ever
-  writes into the box is `split.how`, after his click on "Add to my message", and a Humanize result, after "Put in message box".
+  writes into the box is `split.how`, after his click on "Add to my message", and Humanize's result or whole-document request, after
+  "Put in message box" or "Whole document".
 
 Pasted blocks and attached files (rule 76)
 - At the moment of the `/route` call it reads thumbnails around the composer (up to `attach_above_px` above it, in its column)
@@ -188,9 +189,11 @@ Hidden start for daily use: run the `powershell.exe ... -WindowStyle Hidden -Fil
 
 ## Humanize (28 Dec 2026; docs/2026-12-28-humanize-design.md)
 
-- "Humanize" on the chip, also with an empty message box, while the chat's last message is a finished answer of Claude's
-  (no Stop button, no "Claude is responding"). In the Code tab, or scrolled up, a Copy button on the page is enough. Looked at every
-  3 s, less often when the page is slow to read (`Update-HumanButton`).
+- "Humanize" is a small button of its own at Claude's last answer, right of the last item in the row under it (Copy and so on), and
+  never on the chip. It shows once the answer is finished (no Stop button, no "Claude is responding"). The row is looked for every
+  3 s, less often when the page is slow to read (`Find-AnswerBar`: the ToolBar with a Copy button; a code block's Copy is in none). Every
+  tick reads only its place (`Update-HumanButton`). The button goes away while the page scrolls, when the row is off the page or
+  under the message box or the chip, when another program is in front, and while Relay is paused.
 - A click reads the whole last answer (`Read-LastAnswer`, the reader of `ChatCapture.ps1`, also with `capture_chat` off; nothing
   is saved or posted to `/chat_turn`). If a part is missing, unfolded or unclear nothing is sent: the panel asks him to press Copy under
   the answer and for 2 minutes takes the next copy made in the Claude app by itself (`Test-ClaudeCopied`; a copy made in another program is
@@ -202,8 +205,13 @@ Hidden start for daily use: run the `powershell.exe ... -WindowStyle Hidden -Fil
   nothing back after 2 minutes: the panel says so and what to do.
 - The result shows as "Human version" with Copy and "Put in message box" (keeps the draft, never sends). The panel is a
   never-activating window: beside the message box while Claude is in front, otherwise in the screen's bottom right corner.
+- A whole document: when the last answer mentions an artifact, presentation, slides, a deck or a .pptx, .docx, .pdf or .html
+  file (`Test-HasDocument`), the panel first asks "Whole document" or "Only this answer". "Whole document" (also offered when the
+  answer cannot be read) puts `$DocAsk` in the message box and never sends it (copied instead if the box refuses). An answer or
+  copied text with `$DocMark` ("Full text for Humanize:") in its first 400 characters goes without the mark and without a
+  question, and "Put in message box" then puts `$DocUse` before the human version. The three texts are the same as in `ext/logic.js`.
 - The first click explains it and asks. "Hide this button" and Info > "Show Humanize" / "Hide Humanize" are kept in
-  `deskhelper_humanize.json` next to the rated file. Info also has "Open Humanize" when the button is not there.
+  `deskhelper_humanize.json` next to the rated file.
 - Texts are never logged or put in the state file.
 - Code tab (`Read-FeedAnswer`): the app's last message, with what Claude wrote between its tool calls but not the tools' lines, output or
   cards. The app keeps only the parts near the screen, so the start of a long answer is often missing: then the Copy way above.
@@ -211,14 +219,16 @@ Hidden start for daily use: run the `powershell.exe ... -WindowStyle Hidden -Fil
 ## The glass over Stop (rule 262, 29 Dec 2026; `StopHatch.ps1`, the website's twin is `ext/stopguard.js`)
 
 - While the app shows its Stop button beside the message box, a small glass hatch lies over it (6 px more on each side). A click on it
-  only shakes it. The mouse on it shows "Slide up to stop, or press Esc 5 times" until it leaves (without the Esc part while Esc is not held). Dragged up 34 px it is fully open; let go past 55% it stays open, else it
+  only shakes it. A mouse moved onto it shows "Slide up to stop, or press Esc 5 times" until it leaves, 2.6 s at most (without the Esc part while Esc is not held). Dragged up 34 px it is fully open; let go past 55% it stays open, else it
   falls shut. Open: every click goes to the app. It falls shut after 5 s (`-HatchOpenMs`) and goes with the Stop button.
 - The keyboard: while the glass is there it holds Esc, the app's own stop key (`RegisterHotKey`; no key is watched or logged). Five presses,
   each within 1.5 s of the last, lift it open ("Esc 2 of 5"); one more presses Stop. A held key counts once. Enter and Space count the same way
   while Stop itself has the keyboard. The press that stops also shuts the glass, so one Esc too many cannot stop the next answer. Esc is held on any other button of the page too, but not in a menu, list, dialog or another text field,
   which use it themselves, not while the draft ends in a "/" or "@" word, not with a keyboard language that composes words (Chinese, Japanese,
   Korean, Vietnamese, Indian ones), and not in another program.
-- With a draft in the box, or while he dictates, the app shows Send instead of Stop, but Esc still stops Claude. While its text "Claude is responding" is on the page
+- While he records his voice (the microphone button is called "Stop dictation"), Esc is not held: one press ends the recording, and
+  Claude's own code keeps that Esc away from the answer.
+- With a draft in the box the app shows Send instead of Stop, but Esc still stops Claude. While its text "Claude is responding" is on the page
   the same five presses count, with the hint and no glass; then Esc is let go for 5 s and the next press is the app's own.
 - It presses Stop only for that last key, never takes the focus and asks nothing of the server.
 - Once there it goes only on proof: the answer ended, Send took Stop's place, another program's window lies on Stop, Claude's window is
@@ -285,6 +295,6 @@ missing or fails to parse, the helper logs that and runs without it. It is in th
   a file a Group of class `group/tile`. All in `$capDefaults`, and config can change them. The desktop app itself was not
   read in the Chat tab: `Probe-ChatCapture.ps1` (read only; counts, kinds and text lengths, no text) shows what it has.
 - Tests: `standin.ps1 -Chat [-Url ...]` shows that shape (`chat.txt`: `user`, `claude`, `begin`, `append`, `block`, `status`,
-  `statusopen`, `file`, `stop on|off`, `url`, `private on|off`; `cmd.txt` `done` adds Copy and Retry), `driver.ps1 -Action
+  `statusopen`, `file`, `stop on|off`, `url`, `private on|off`, `bar`, `scroll top|end`; `cmd.txt` `done` adds Copy and Retry), `driver.ps1 -Action
   chatparts` reads what a reader finds, and `ChatCaptureTests` in `test_deskhelper.py` cover it. The stand-in window stays
   fully see-through, click-through and no-activate, with a test.

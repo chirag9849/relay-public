@@ -80,28 +80,37 @@ in the box, you press send, then click **Use this summary**.
 ## The glass over Stop (rule 262)
 
 - While Claude answers, a small glass hatch lies on the Stop button (`stopguard.js`). A click on it only shakes it. Slide it
-  up, then press Stop; it falls shut after 5 seconds. Turn it off or on in the box's Info. Resting the mouse on it says
-  how.
+  up, then press Stop; it falls shut after 5 seconds. Turn it off or on in the box's Info. Moving the mouse onto it says
+  how; the line goes when the mouse leaves, or after 2.6 seconds.
 - Keys: Escape five times in a row (under 1.5 s apart) lifts it step by step and opens it; a sixth Escape presses Stop.
   Enter or Space on Stop counts the same way. A held key counts once. One press on the open Stop shuts the glass again.
   While Relay is paused there is no glass. Escape is left alone in other text fields, inside menus, lists and
   dialogs, while a menu or dialog is open, while typing with an input method, and when there is no glass (except below).
 - With a draft waiting, the page shows Send where Stop was. While Claude is still answering, the five Escapes are still
   held and only the hint shows; the sixth reaches the page.
+- While you record your voice, one Escape ends the recording, as if Relay were not there (`data-mic-open`, the page's own mark on
+  its `<head>`). It does not end the answer.
 
 ## Humanize (rule 247)
 
-- Every finished Claude answer has a small **Humanize** button in its action row. A click opens ChatGPT in a new tab next
+- Every finished Claude answer has a small **Humanize** button in its action row. A click opens ChatGPT in a tab next
   to this one, types the request in `humanize_prompt.txt` with the answer under it, and sends it once. It uses your own
   ChatGPT account, free or paid; no key. The first click explains this and offers "Hide this button"; the button can be
   hidden or shown again under **Info** on the chip.
 - An answer that seems to hold a password, a key or a card number is not sent before you say so.
 - In that ChatGPT tab each finished answer gets **Use in Claude** (it is copied, the Claude tab comes back and shows it in a
   "Human version" card under the answer it came from) and **Copy**. Nothing is typed into the Claude message box unless
-  you press "Put in message box", and that never sends.
+  you press "Put in message box", and that never sends. You can also ask ChatGPT for changes there first: every later answer
+  gets the two buttons too, so you pick the version you like. They come back when you open that ChatGPT chat again later.
 - One ChatGPT chat per Claude chat: every answer of a Claude chat goes to the same ChatGPT chat, also weeks later, and a new one
   starts after ten texts or when you deleted the old one. "Use in Claude" closes the tab if Relay opened it; a tab you opened
   yourself stays open.
+- One ChatGPT tab for all of them: the tab Relay opened goes to the right ChatGPT chat for the next text. A second one opens only
+  while Relay is still typing in the first. A tab you opened, or went on to a chat of your own in, is left alone.
+- A whole document, deck or page (rule 267): when the chat holds one, Relay asks "Whole document" or "Only this answer". The first
+  puts a request in the message box; you send it, and Claude writes all the text out under the line "Full text for Humanize:".
+  Humanize under that answer sends it to ChatGPT, and "Use in Claude" puts the human version in the message box with the request
+  to change the document. Claude decides how: facts, numbers, links and layout stay. Relay never sends in Claude.
 - If you are signed out, sign in: Relay waits up to 10 minutes and carries on. If ChatGPT does not take the text, it is put
   on the clipboard and the line at the top says to press Ctrl+V, then Enter (Cmd+V on a Mac).
 - `humanize.js` runs on chatgpt.com but does nothing in a tab without a Relay job. The job is in `chrome.storage.session`

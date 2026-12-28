@@ -112,7 +112,8 @@ const CHATGPT_URL = 'https://chatgpt.com/?model=instant';
 // humanize.py has the same line for the message the server hands out.
 const MODEL_ADVICE = /^[\s*_>]*(?:Relay:?\s*)?(?:Claude )?(?:Haiku|Sonnet|Opus)\b[^\n]{0,200}(?:model picker|would do this well)[^\n]{0,80}\n+(?=\S)/;
 // Each Claude chat keeps its own ChatGPT chat, so that the list there stays short: {<its address>: {c: '/c/...', n: texts so
-// far}} in storage.local, the last used last. After GPT_TEXTS a new one is started: a long chat gets slow and mixes texts up.
+// far, job: whose text the last one was, and the answers that were there before it}} in storage.local, the last used last.
+// After GPT_TEXTS a new one is started: a long chat gets slow and mixes texts up.
 const GPT_CHATS = 'relayGptChats', GPT_CHAT = /^\/c\/[\w-]{20,64}$/, GPT_TEXTS = 10, GPT_KEEP = 1000;
 let humanizeOpening = Promise.resolve();     // the new tab may ask for its job before it is stored
 
@@ -134,8 +135,7 @@ async function humanizeOpen(tab, body) {
   const job = await humanizeJob({ from: tab.id, answer: body.answer, chat: chat }, text);
   const open = (async () => {
     if (await humanizeAgain(job)) return;
-    const url = job.path ? 'https://chatgpt.com' + job.path : CHATGPT_URL;
-    const made = await chrome.tabs.create({ url: url, index: tab.index + 1, windowId: tab.windowId, openerTabId: tab.id });
+    const made = await chrome.tabs.create({ url: gptUrl(job), index: tab.index + 1, windowId: tab.windowId, openerTabId: tab.id });
     await saveJob(made.id, Object.assign(job, { mine: true }));      // Relay opened this tab, so Relay closes it (gptDone)
   })();
   humanizeOpening = open.catch(() => {});
@@ -145,39 +145,62 @@ async function humanizeOpen(tab, body) {
 
 async function gptChats() { return (await chrome.storage.local.get(GPT_CHATS))[GPT_CHATS] || {}; }
 
-// Finds the ChatGPT chat of this job's Claude chat (job.path). True when a tab shows it already: that tab does the job.
+const gptUrl = (job) => (job.path ? 'https://chatgpt.com' + job.path : CHATGPT_URL);
+
+// The tab Relay opened for an earlier text, once that text is sent. Not when he went on to a chat of his own in it.
+async function relayTab() {
+  for (const t of await chrome.tabs.query({ url: 'https://chatgpt.com/*' })) {
+    const j = await readJob(t.id);
+    if (j && j.mine && j.state === 'sent' && j.path && new URL(t.url).pathname === j.path) return t;
+  }
+  return null;
+}
+
+// Finds the ChatGPT chat of this job's Claude chat (job.path), and a tab for it, so that they never pile up: the one that
+// shows this chat, else the one Relay opened before. True when there is one: that tab does the job.
 async function humanizeAgain(job) {
   const link = job.chat && (await gptChats())[job.chat];
-  if (!link || link.n >= GPT_TEXTS) return false;
-  const there = (await chrome.tabs.query({ url: 'https://chatgpt.com' + link.c + '*' }))[0];
-  const last = there && await readJob(there.id);
-  if (last && ['waiting', 'sending'].indexOf(last.state) >= 0) return false;      // still typing the text before this one
-  job.path = link.c;
-  if (!there) return false;
-  job.mine = !!(last && last.mine);
+  let there = null, last = null;
+  if (link && link.n < GPT_TEXTS) {
+    there = (await chrome.tabs.query({ url: 'https://chatgpt.com' + link.c + '*' }))[0];
+    last = there && await readJob(there.id);
+    if (last && ['waiting', 'sending'].indexOf(last.state) >= 0) there = null;      // still typing the text before this one
+    else job.path = link.c;
+  }
+  const same = !!there;
   // Its earlier answers can still be taken over: where each belongs, and the turns that were there before it.
-  if (last) job.past = (last.past || []).concat(last.old && last.state === 'sent' ? { id: last.id, from: last.from, answer: last.answer, old: last.old, used: last.used } : []);
+  const before = (same && last) || (job.path && link.job);
+  if (before) job.past = (before.past || []).concat(before.old && (before === link.job || before.state === 'sent') ? { id: before.id, from: before.from, answer: before.answer, chat: before.chat, old: before.old, used: before === link.job || before.used } : []);
+  there = there || await relayTab();
+  if (!there) return false;
+  job.mine = same ? !!(last && last.mine) : true;
   await saveJob(there.id, job);
-  await chrome.tabs.update(there.id, { active: true });
+  await chrome.tabs.update(there.id, same ? { active: true } : { active: true, url: gptUrl(job) });
   await chrome.windows.update(there.windowId, { focused: true });
-  await chrome.tabs.reload(there.id);          // humanize.js starts again and asks for its job
+  if (same) await chrome.tabs.reload(there.id);          // humanize.js starts again and asks for its job
   return true;
 }
 
 // The text was sent in this ChatGPT chat: the next one from the same Claude chat goes there too.
 async function humanizeChat(tab, path) {
   const job = await readJob(tab.id);
-  if (!job || !job.chat || !GPT_CHAT.test(path || '')) return { ok: false };
+  if (!job || !GPT_CHAT.test(path || '')) return { ok: false };
+  job.path = path;                              // he may open another chat in this tab
+  await saveJob(tab.id, job);
+  if (!job.chat) return { ok: false };
   const all = await gptChats(), old = all[job.chat];
   delete all[job.chat];
-  all[job.chat] = { c: path, n: old && old.c === path ? old.n + 1 : 1 };
+  const kept = (j) => ({ id: j.id, answer: j.answer, chat: job.chat, old: j.old });       // no tab id: it means nothing later
+  all[job.chat] = { c: path, n: old && old.c === path ? old.n + 1 : 1,
+    job: Object.assign(kept(job), { past: (job.past || []).map((p) => Object.assign(kept(p), { used: true })) }) };      // used: it keeps no tab open
   Object.keys(all).slice(0, -GPT_KEEP).forEach((k) => delete all[k]);
   await chrome.storage.local.set({ [GPT_CHATS]: all });
   return { ok: true };
 }
 
-// What this ChatGPT tab has to do, if anything. `id`: the fragment of an address the Relay server made.
-async function humanizeAsk(tab, id) {
+// What this ChatGPT tab has to do, if anything. `id`: the fragment of an address the Relay server made. `path`: the chat it
+// shows. One that Relay sent a text to, opened again later, gets the buttons under its answers back.
+async function humanizeAsk(tab, id, path) {
   await humanizeOpening;
   let job = await readJob(tab.id);
   if (HUMANIZE_ID.test(id || '') && (!job || job.id !== id)) {
@@ -188,8 +211,17 @@ async function humanizeAsk(tab, id) {
     if (!moved) await saveJob(tab.id, job);
     await postJson('/humanize/state', { id: id, state: 'picked' }, EVENT_LIMIT_MS, MEMORY_HEADERS);
     if (moved) await chrome.tabs.remove(tab.id);
-    else if (job.path) await chrome.tabs.update(tab.id, { url: 'https://chatgpt.com' + job.path });
+    else if (job.path) await chrome.tabs.update(tab.id, { url: gptUrl(job) });
     if (moved || job.path) return { ok: false };            // it goes on in that chat's own page
+  }
+  if (job && job.state === 'sent' && !job.path) {             // the page was loaded again before it told its chat
+    await humanizeChat(tab, path);
+    job = await readJob(tab.id);
+  }
+  if (GPT_CHAT.test(path || '') && (!job || (job.state === 'sent' && job.path !== path))) {
+    const link = Object.values(await gptChats()).find((l) => l.c === path && l.job);
+    job = link ? Object.assign({ state: 'sent', message: '', path: path, mine: !!(job && job.mine) }, link.job) : null;
+    if (job) await saveJob(tab.id, job);
   }
   return job ? { ok: true, data: { state: job.state, at: job.at, message: job.message, path: job.path || '/', old: job.old, past: (job.past || []).map((p) => p.old) } } : { ok: false };
 }
@@ -228,6 +260,7 @@ async function humanizeResult(tab, body) {
     return { ok: true, data: { where: 'server' } };
   }
   try {
+    if (!one.from) one.from = (await chrome.tabs.query({ url: 'https://claude.ai' + one.chat + '*' }))[0].id;     // a chat opened again later
     const r = await chrome.tabs.sendMessage(one.from, { type: 'relay_human', text: text, answer: one.answer });
     if (!r || !r.ok) return { ok: false };
     await gptDone(tab, job, one, 0);
@@ -323,7 +356,7 @@ async function handle(msg, sender) {
     const tab = sender.tab, body = msg.body || {};
     if (!tab) return { ok: false };
     if (msg.type === 'humanize_open') return humanizeOpen(tab, body);
-    if (msg.type === 'humanize_job') return humanizeAsk(tab, body.id);
+    if (msg.type === 'humanize_job') return humanizeAsk(tab, body.id, body.path);
     if (msg.type === 'humanize_state') return humanizeState(tab, body.state, body.old);
     if (msg.type === 'humanize_chat') return humanizeChat(tab, body.path);
     if (msg.type === 'humanize_result') return humanizeResult(tab, body);

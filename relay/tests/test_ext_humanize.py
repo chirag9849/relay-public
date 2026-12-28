@@ -18,7 +18,7 @@ const fs = require('fs'), vm = require('vm'), path = require('path');
 const src = fs.readFileSync(path.join(process.argv[2], 'background.js'), 'utf8');
 const prompt = fs.readFileSync(path.join(process.argv[2], 'humanize_prompt.txt'), 'utf8').replace(/\r\n/g, '\n');
 const session = {}, local = {}, posts = [], tabMsgs = [], focused = [];
-let removed = null, claudeThere = true, slowTabs = 0, openChat = null, appChat = '';
+let removed = null, claudeThere = true, slowTabs = 0, openChat = null, appChat = '', claudeTab = 0, openTabs = [];
 const noop = { addListener() {} };
 const ID = 'a'.repeat(32);
 function worker() {                       // a fresh worker with nothing in memory, as after 30 idle seconds
@@ -41,7 +41,7 @@ function worker() {                       // a fresh worker with nothing in memo
                             set: async (v) => { Object.assign(session, JSON.parse(JSON.stringify(v))); }, remove: async (k) => { delete session[k]; } } },
       alarms: { create() {}, onAlarm: noop }, scripting: {},
       windows: { update: async (id) => { focused.push('window ' + id); } },
-      tabs: { query: async (q) => (openChat && q.url === 'https://chatgpt.com' + openChat + '*' ? [{ id: 50, windowId: 3 }] : []), reload: async (id) => { focused.push('reload ' + id); }, remove: async (id) => { focused.push('remove ' + id); }, onRemoved: { addListener: (f) => { removed = f; } },
+      tabs: { query: async (q) => (q.url === 'https://chatgpt.com/*' ? openTabs : openChat && q.url === 'https://chatgpt.com' + openChat + '*' ? [{ id: 50, windowId: 3 }] : claudeTab && q.url === 'https://claude.ai/chat/' + 'c'.repeat(36) + '*' ? [{ id: claudeTab }] : []), reload: async (id) => { focused.push('reload ' + id); }, remove: async (id) => { focused.push('remove ' + id); }, onRemoved: { addListener: (f) => { removed = f; } },
               create: async (o) => { made.push(o); await new Promise((r) => setTimeout(r, slowTabs)); return { id: 50 }; },
               update: async (id, o) => { focused.push('tab ' + id + (o.url ? ' ' + o.url : '')); return { windowId: 3 }; },
               sendMessage: async (id, m) => { if (!claudeThere) throw new Error('gone'); tabMsgs.push([id, m]); return { ok: true }; } },
@@ -138,6 +138,17 @@ const made = [];
   out.push(['after ten texts a new chat', made.length === n + 1 && url() === 'https://chatgpt.com/?model=instant']);
   await sentIn(B);
   out.push(['which takes its place', links()[from.path].c === B && links()[from.path].n === 1, links()]);
+  // opened again later in any tab, with everything in the session gone
+  r = await ask('humanize_job', { path: B }, { id: 70 });
+  out.push(['a linked chat opened again has its job back', r.ok && r.data.state === 'sent' && r.data.old.join() === 'k' && r.data.message === '', r]);
+  claudeTab = 9; tabMsgs.length = 0; focused.length = 0;
+  r = await ask('humanize_result', { text: 'Later.', n: 0 }, { id: 70 }); await soon();
+  out.push(['its answer goes to the tab with that Claude chat, and his tab stays', r.ok && tabMsgs[0][0] === 9 && tabMsgs[0][1].text === 'Later.' && focused.indexOf('remove 70') < 0, [r, tabMsgs, focused]]);
+  out.push(['a chat of his own has none', (await ask('humanize_job', { path: '/c/' + 'e'.repeat(36) }, { id: 70 })).ok === false && (await ask('humanize_job', { path: '/c/' + 'e'.repeat(36) }, { id: 71 })).ok === false]);
+  claudeTab = 0;
+  await ask('humanize_job', { path: B }, { id: 72 });
+  out.push(['no tab with that Claude chat: it stays on the clipboard', (await ask('humanize_result', { text: 'Later.' }, { id: 72 })).ok === false]);
+  removed(70); removed(72);
   await open('/new'); await sentIn(A);
   out.push(['a chat without an address is never linked', !links()['/new'] && url() === 'https://chatgpt.com/?model=instant']);
   // the Claude app: the tab it opened goes to the linked chat, or makes way for the tab that shows it
@@ -147,6 +158,39 @@ const made = [];
   delete session['humanize:60']; delete session['humanize:50']; openChat = B; focused.length = 0;
   await ask('humanize_job', { id: ID }, { id: 60 });
   out.push(['the app: an open one is used, the new tab closed', focused.join() === 'tab 50,window 3,reload 50,remove 60' && session['humanize:50'].id === ID, focused]);
+  // one tab for all of Relay's texts
+  openChat = null; appChat = ''; focused.length = 0; n = made.length;
+  session['humanize:50'] = { mine: true, state: 'sent', path: A, old: [] };
+  const at = (p) => { openTabs = [{ id: 40, windowId: 1, url: 'https://chatgpt.com/' }, { id: 50, windowId: 3, url: 'https://chatgpt.com' + p }]; };
+  at(A);
+  await open('/chat/' + 'f'.repeat(36));
+  out.push(['another Claude chat: the same tab, a new ChatGPT chat', made.length === n && focused.join() === 'tab 50 https://chatgpt.com/?model=instant,window 3' && session['humanize:50'].state === 'waiting' && session['humanize:50'].mine && !session['humanize:50'].past, [focused, session]]);
+  await open('/chat/' + 'g'.repeat(36));
+  out.push(['still typing there: one more tab', made.length === n + 1]);
+  await sentIn(A); at(B);
+  await open('/chat/' + 'f'.repeat(36));
+  out.push(['he went on to a chat of his own in it: left alone', made.length === n + 2]);
+  session['humanize:50'] = { mine: false, state: 'sent', path: A }; at(A);
+  await open('/chat/' + 'h'.repeat(36));
+  out.push(['a tab he opened himself is never taken', made.length === n + 3]);
+  session['humanize:50'] = { mine: true, state: 'sent', path: A }; focused.length = 0;
+  await ask('humanize_job', { id: ID }, { id: 61 });
+  out.push(['the app: the same tab too, the new one closes', focused.join() === 'tab 50 https://chatgpt.com/?model=instant,window 3,remove 61' && session['humanize:50'].id === ID, focused]);
+  // the one tab went to another Claude chat and comes back: the first text's answer can still be taken over
+  local.relayGptChats = {}; openChat = null; focused.length = 0;
+  const F = '/chat/' + 'i'.repeat(36);
+  session['humanize:50'] = { mine: true, state: 'sent', path: B }; at(B);
+  await open(F); await sentIn(A);
+  session['humanize:50'] = { mine: true, state: 'sent', path: B };
+  await open(F);
+  r = await ask('humanize_job', {}, gpt);
+  out.push(['back in its chat: the older text is known', r.data.path === A && JSON.stringify(r.data.past) === '[["k"]]' && links()[F].job.from === undefined, [r, links()]]);
+  await sentIn(A);
+  out.push(['and stays known for later', links()[F].job.past.length === 1 && !('from' in links()[F].job.past[0]), links()]);
+  // loaded again before it told its address
+  session['humanize:50'] = { mine: true, state: 'sent', chat: F, old: [] };
+  r = await ask('humanize_job', { path: B }, gpt);
+  out.push(['loaded again right after sending: still its chat', r.ok && r.data.path === B && links()[F].c === B, [r, links()]]);
   removed(50); removed(51);
   await new Promise((x) => setTimeout(x, 5));
   out.push(['gone with the tab', !Object.keys(session).some((k) => k.startsWith('humanize:')), Object.keys(session)]);
@@ -166,7 +210,7 @@ class HumanizeWorker(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         out = json.loads(r.stdout.strip().splitlines()[-1])
         self.assertEqual([row for row in out if not row[1]], [])
-        self.assertEqual(len(out), 38)
+        self.assertEqual(len(out), 50)
 
 
 class HumanizeFiles(unittest.TestCase):
@@ -183,6 +227,18 @@ class HumanizeFiles(unittest.TestCase):
         for name in ("humanize.js", "humanize_prompt.txt"):
             self.assertIn(f"'{name}'", prints[:prints.index("]")])
             self.assertIn(f'"{name}"', zipped)
+
+
+@unittest.skipUnless(NODE, "needs node")
+class WholeDocumentTests(unittest.TestCase):
+    def test_the_claude_app_says_the_same_as_the_browser(self):
+        """Rule 267: the extension reads an answer the app asked for, and the other way round."""
+        js = "const L=require(%s);console.log(JSON.stringify([L.DOC_MARK,L.DOC_ASK,L.DOC_USE]))" % json.dumps(str(EXT / "logic.js"))
+        mark, ask, use = json.loads(subprocess.run([NODE, "-e", js], capture_output=True, text=True, encoding="utf-8", check=True).stdout)
+        self.assertIn(mark, ask)
+        ps = (EXT.parent / "deskhelper" / "DeskHelper.ps1").read_text(encoding="utf-8-sig")
+        said = dict(re.findall(r"(?m)^\$(Doc\w+) = '(.*)'(?: \+ .*)?$", ps))
+        self.assertEqual((said["DocMark"], said["DocAsk"], said["DocUse"] + "\n\nText:\n\n"), (mark, ask, use))
 
 
 if __name__ == "__main__":

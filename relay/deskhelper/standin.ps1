@@ -15,7 +15,8 @@ Chat capture stand-in (-Chat, tests of ChatCapture.ps1; the shape ChatCapture.ps
   "<n> <verb> <text>" (n changes with every command): user <text> / claude <text> (a whole message), begin (an empty reply
   and the Stop button), append <text> (one more paragraph in the last reply: it streams), block <name> (a button named
   like a thinking or tool block inside the last reply), status <text> / statusopen <text> (the thinking line, folded or
-  unfolded, at the top of the last reply), file <name> (a file tile in the last message), stop on|off (the Stop button), url <address>, private on|off (a
+  unfolded, at the top of the last reply), file <name> (a file tile in the last message), bar (the row of buttons at the end of the
+  last reply, scrolled into view), scroll top|end, stop on|off (the Stop button), url <address>, private on|off (a
   button named "Incognito chat"). cmd.txt "done" still adds Copy and Retry below the messages. Nothing is ever typed.
 Run with: powershell -STA -File standin.ps1 -Dir <dir> [-Missing Sonnet] [-Flat] [-KeepOpen] [-NoActivate] [-Invisible]
           [-Fable (the menu also has Fable)] [-OnFable (and the chat starts on it)]
@@ -213,6 +214,8 @@ public class StandIn
     static TextBox box;
     static ExpBtn modelBtn, moreBtn, effortBtn;
     static StackPanel menu, morePanel, effortPanel, conv;
+    static ScrollViewer sv;
+    static KindPanel bar;
     static string lastCmd = "";
     static string model = "Opus 5.5", effort = "High";
     static int keys = 0, clicks = 0, deact = 0;
@@ -250,6 +253,22 @@ public class StandIn
         msgs.Add(m);
         for (int i = 0; i < msgs.Count; i++) msgs[i].NameText = "Message " + (i + 1) + " of " + msgs.Count;
         return m;
+    }
+
+    // The row under a finished answer.
+    static KindPanel Bar()
+    {
+        bar = new KindPanel(AutomationControlType.ToolBar, ""); SetName(bar, "Message actions"); bar.Orientation = Orientation.Horizontal;
+        foreach (string n in new string[] { "Copy", "Give positive feedback", "Give negative feedback", "Retry" }) bar.Children.Add(Btn(n));
+        return bar;
+    }
+
+    static string BarRect()      // up to its last button
+    {
+        if (bar == null || !bar.IsVisible) return "";
+        FrameworkElement last = (FrameworkElement)bar.Children[bar.Children.Count - 1];
+        Point a = bar.PointToScreen(new Point(0, 0)), b = last.PointToScreen(new Point(last.ActualWidth, last.ActualHeight));
+        return (int)a.X + "," + (int)a.Y + "," + (int)(b.X - a.X) + "," + (int)(b.Y - a.Y);
     }
 
     static void StatusLine(string text, bool open)
@@ -296,13 +315,19 @@ public class StandIn
             list.Children.Add(Part("relative", Part("group/message-row flex", Part("group/status flex", Btn("Ran a command"), Tb("TOOL LINE")))));
             list.Children.Add(Part("", Tb("A CARD")));
             list.Children.Add(Part("relative", Part("group/message-row flex", Row(Tb("See "), Btn("notes.txt"), Tb(" for the rest.")))));
-            KindPanel bar = new KindPanel(AutomationControlType.ToolBar, ""); bar.Children.Add(Btn("Copy")); list.Children.Add(bar);
+            list.Children.Add(Bar());
             conv.Children.Clear(); conv.Children.Add(feed);
         }
         else if (verb == "block") { if (lastReply != null) lastReply.Children.Add(Btn(arg)); }
         else if (verb == "status") { if (lastReply != null) StatusLine(arg, false); }
         else if (verb == "statusopen") { if (lastReply != null) StatusLine(arg, true); }
         else if (verb == "file") { ChatMsg f = new ChatMsg(); f.ClassText = "group/tile relative"; f.Children.Add(Tb(arg)); msgs[msgs.Count - 1].Children.Add(f); }
+        else if (verb == "bar")
+        {
+            if (bar != null && bar.Parent == lastReply) lastReply.Children.Remove(bar);
+            lastReply.Children.Add(Bar()); sv.ScrollToEnd();
+        }
+        else if (verb == "scroll") { if (arg == "top") sv.ScrollToTop(); else sv.ScrollToEnd(); }
         else if (verb == "stop") Shown(stopBtn, arg != "off");
         else if (verb == "url") { if (doc != null) doc.Url = arg; }
         else if (verb == "private") Shown(incognitoBtn, arg == "on");
@@ -399,7 +424,7 @@ public class StandIn
             root.Children.Add(bar);
         }
 
-        ScrollViewer sv = new ScrollViewer(); sv.Height = Chat ? 380 : 200;
+        sv = new ScrollViewer(); sv.Height = Chat ? 380 : 200;
         conv = new StackPanel(); sv.Content = conv;
         TextBlock greet = new TextBlock(); greet.Text = "Good evening"; conv.Children.Add(greet);
         for (int i = 0; i < messages; i++)
@@ -455,9 +480,10 @@ public class StandIn
         };
         Button boxStop = NewStop();
         TextBlock busySign = Tb("Claude is responding");
+        Button dictation = Btn("Dictate"); dictation.Width = 28;
         if (Stop)
         {
-            Button dictation = Btn("Stop dictation"); dictation.Width = 28; row.Children.Add(dictation);
+            row.Children.Add(dictation);
             row.Children.Add(boxStop);
             conv.Children.Add(Btn("Stop all")); conv.Children.Add(Btn("Stop this task"));
         }
@@ -542,6 +568,7 @@ public class StandIn
                         string verb = c.Substring(c.LastIndexOf(' ') + 1);
                         if (verb == "send") { box.Text = ""; }
                         else if (verb.StartsWith("focus")) Focus = verb.Substring(5);
+                        else if (verb == "record" || verb == "recorded") SetName(dictation, verb == "record" ? "Stop dictation" : "Dictate");
                         else if (verb == "stopother") SetName(boxStop, "Stop dictation");
                         else if (verb == "busy") { busySign.Text = "Claude is responding"; conv.Children.Insert(0, busySign); }
                         else if (verb == "idle") { busySign.Text = ""; conv.Children.Remove(busySign); }
@@ -599,6 +626,7 @@ public class StandIn
                     ",\"stop\":" + ((chatBar != null && chatBar.Children.Contains(stopBtn)) ? "true" : "false") +
                     ",\"draft\":" + Json(box.Text) + ",\"menu_open\":" + (menu.Visibility == Visibility.Visible ? "true" : "false") +
                     ",\"box\":[" + (int)ba.X + "," + (int)ba.Y + "," + (int)bz.X + "," + (int)bz.Y + "]" +
+                    ",\"bar\":[" + BarRect() + "]" +
                     ",\"composer\":[" + (int)p.X + "," + (int)p.Y + "," + (int)box.ActualWidth + "," + (int)box.ActualHeight + "]}";
                 if (json != lastJson)
                 {
