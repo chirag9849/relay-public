@@ -467,14 +467,8 @@ export const register: Register = (on, options) => {
     const result = await next(e)
     if (e.agentId !== undefined) return result
     await markTurn($)
-    const t = turns.get(e.turnId)
     turns.delete(e.turnId)
     decided.delete(e.turnId)
-    // Rule 109 (28 Nov 2026): no rating question. Relay's judge checks answers itself; he only says when he
-    // did not like one, by sending "bad" (route_hook records it for the last task, weight 2). No answer = fine.
-    if (t && t.choice.task) {
-      try { $.ui.status(`Relay: didn't like this answer? Send "bad"`) } catch { /* the hint is optional */ }
-    }
     return result
   })
 }

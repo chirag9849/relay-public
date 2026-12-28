@@ -26,6 +26,12 @@ Endpoints:
                    also while paused; the words and results are never logged (chatsearch_bridge.py). Only the
                    extension (its Origin) or a local helper sending "X-Relay-Client: deskhelper" (or "extension"),
                    never a request marked Sec-Fetch-Site cross-site / same-site without the extension's Origin.
+  Humanize (humanize.py, rule 247: text for ChatGPT, memory only, the ids are never logged):
+  POST /humanize/job {text} -> {id, url, message}; GET /humanize/result?id= -> {state, text, n}: the desk helper.
+  GET  /humanize/job?id= -> {text}; POST /humanize/state {id, state}; POST /humanize/result {id, text}: the extension.
+  GET  /api/update -> {installed, newest, whats_new, can_update, page, updating} (update_notice.py): the Relay
+       page or the extension, gated as GET /api/pause.
+  POST /api/update  install it, as the Relay window's Update button does: the Relay page only.
   The three v3 endpoints answer only requests from 127.0.0.1 whose Origin is absent (a local helper) or is
   chrome-extension://<config extension.ext_id> (the Brave extension); any other Origin gets 403. CORS headers
   are sent for that one origin only.
@@ -48,7 +54,7 @@ import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import activation
 import pause as pause_mod
@@ -90,14 +96,19 @@ V3_PATHS = {"/route": "_route", "/handover": "_handover", "/event": "_event",
             "/turn_done": "_turn_done", "/chat_turn": "_chat_turn", "/sent": "_sent", "/api/picker": "_picker_post",
             "/profile_check": "_profile_check_post", "/ext_hello": "_ext_hello_post",
             "/free_answer": "_free_answer",       # rule 237: refused while paused (not in PAUSED_OK)
-            "/free_brain": "_free_brain"}         # rule 238: the free brain's decision; refused while paused too
-V3_GET_PATHS = {"/draft": "_draft_get", "/api/pause": "_pause_get", "/rating_due": "_rating_due",
+            "/free_brain": "_free_brain",         # rule 238: the free brain's decision; refused while paused too
+            "/humanize/job": "_humanize_job_post", "/humanize/state": "_humanize_state",     # rule 247
+            "/humanize/result": "_humanize_result_post",
+            "/api/update": "_update_post"}
+V3_GET_PATHS = {"/api/update": "_update_get",     # the gate of /api/pause: the Relay page or the extension
+                "/draft": "_draft_get", "/api/pause": "_pause_get", "/rating_due": "_rating_due",
                 "/api/picker": "_picker_get", "/api/profile_text": "_profile_text_get",   # v4: same origin rule as the POSTs
-                "/memory/status": "_memory_status", "/memory/search": "_memory_search"}   # J22: Relay Memory from the chip
+                "/memory/status": "_memory_status", "/memory/search": "_memory_search",   # J22: Relay Memory from the chip
+                "/humanize/job": "_humanize_job_get", "/humanize/result": "_humanize_result_get"}
 MEMORY_MISSING = {"ok": False, "why": "not_installed"}       # no chatsearch_bridge.py here (a friend pack)
-# The search words never reach a log line: everything after "?" up to the request line's " HTTP/" or its closing
+# The search words (and Humanize job ids) never reach a log line: everything after "?" up to the request line's " HTTP/" or its closing
 # quote is hidden, apostrophes and quotes inside the words included (the J22 review: it stopped at an apostrophe).
-_MEMORY_QUERY = re.compile(r"(/memory/[A-Za-z_]*)\?.*?(?=\sHTTP/|\"\s|\"$|$)")
+_MEMORY_QUERY = re.compile(r"(/(?:memory|humanize)/[A-Za-z_]*)\?.*?(?=\sHTTP/|\"\s|\"$|$)")
 # Who may ask /memory/*: the extension (its Origin) or a local helper that says who it is in this header. A website
 # cannot send a custom header to another site without a preflight, and the preflight is refused for every Origin
 # but the extension's, so a page can no longer start a search or Chat Search's page with a plain GET (an <img>,
@@ -107,7 +118,8 @@ MEMORY_CLIENTS = {"extension", "deskhelper", "code-tab"}   # code-tab: the Code 
 CROSS_SITE = {"cross-site", "same-site"}
 CHAT_TURN_MAX_BODY = 512 * 1024     # one finished Chat tab turn
 # While paused these POSTs still get their own quiet answer; every other one is refused (rule 202).
-PAUSED_OK = {"/route", "/api/pause", "/api/resume", "/draft", "/sent", "/turn_done", "/chat_turn", "/ext_hello"}
+PAUSED_OK = {"/route", "/api/pause", "/api/resume", "/draft", "/sent", "/turn_done", "/chat_turn", "/ext_hello",
+             "/api/update"}             # his own click, as the Relay window's Update button, which pause does not stop
 DRAFT_SECONDS = 120                  # a draft expires after this long (memory only, never written anywhere)
 DRAFT_MAX_CHARS = 20000
 DEFAULT_INR_PER_USD = 88
@@ -449,7 +461,8 @@ class RelayHandler(BaseHTTPRequestHandler):
 
     def _v3_origin(self) -> str | None:
         """The accepted Origin for a v3 request ('' when it has none), or None when it must be refused:
-        the peer must be 127.0.0.1, the Host a loopback name, and the Origin absent or exactly the extension's."""
+        the peer must be 127.0.0.1, the Host a loopback name, and the Origin absent or exactly the extension's.
+        /api/update also takes the Relay page: exactly this server's own address, never another loopback port."""
         peer = (self.client_address or ("",))[0]
         if peer not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
             return None
@@ -460,6 +473,11 @@ class RelayHandler(BaseHTTPRequestHandler):
             return ""
         ext_id = (self.server.get_ext_id() or "").strip()
         if ext_id and origin == f"chrome-extension://{ext_id}":
+            return origin
+        port = self.server.server_address[1]
+        path = urlsplit(self.path).path
+        if (path == "/api/update"
+                and origin in (f"http://127.0.0.1:{port}", f"http://localhost:{port}")):
             return origin
         return None
 
@@ -821,10 +839,111 @@ class RelayHandler(BaseHTTPRequestHandler):
         if not b:
             self._send_json(200, dict(MEMORY_MISSING))
             return
-        from urllib.parse import parse_qs
         qs = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
         q, limit = (qs.get("q") or [""])[0], (qs.get("limit") or [""])[0]
         self._send_json(200, b.page_search(q, limit if limit else b.LIMIT_DEFAULT))
+
+    # ---- Humanize (rule 247): the text goes to ChatGPT in a browser tab. Jobs live in memory only (humanize.py).
+
+    def _caller_ok(self, *allowed) -> bool:
+        """After _v3_origin, so an Origin here is the extension's or this server's own page. With no Origin: a local
+        helper naming itself in X-Relay-Client. Otherwise 403."""
+        origin = self.headers.get("Origin")
+        ext_id = (self.server.get_ext_id() or "").strip()
+        client = (self.headers.get(MEMORY_CLIENT_HEADER) or "").strip().lower()
+        site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if origin is not None:
+            caller = "extension" if ext_id and origin == f"chrome-extension://{ext_id}" else "page"
+        elif site not in CROSS_SITE and client in ("extension", "deskhelper"):
+            caller = client
+        else:
+            caller = ""
+        if caller in allowed:
+            return True
+        self._error(403, "this request is not allowed")
+        return False
+
+    def _humanize_body(self, limit=None) -> dict:
+        """The JSON body; with `limit`, its "text" must be a non-empty string of at most that many characters."""
+        import humanize
+        body = self._read_json_body()
+        if not isinstance(body, dict):
+            raise BadRequest("the body must be a JSON object")
+        if limit:
+            status = humanize.size_problem(body.get("text"), limit)
+            if status:
+                raise BadRequest(f"the text must be 1 to {limit:,} characters", status)
+        return body
+
+    def _query_id(self) -> str:
+        return (parse_qs(urlsplit(self.path).query).get("id") or [""])[0]
+
+    def _humanize_job_post(self):
+        if not self._caller_ok("deskhelper"):
+            return
+        import humanize
+        text = humanize.clean(self._humanize_body(humanize.MAX_CHARS)["text"])
+        try:
+            message = humanize.message(text)
+        except OSError:
+            self._error(500, "the Humanize request file is missing; update or reinstall Relay")
+            return
+        job_id = self.server.humanize_jobs().add(text)
+        self._send_json(200, {"id": job_id, "url": f"https://chatgpt.com/?model=instant#relay-humanize={job_id}",
+                              "message": message})
+
+    def _humanize_job_get(self):
+        if not self._caller_ok("extension"):
+            return
+        text = self.server.humanize_jobs().text(self._query_id())
+        if text is None:
+            self._error(404, "this request has expired or was already sent")
+        else:
+            self._send_json(200, {"text": text})
+
+    def _humanize_state(self):
+        if not self._caller_ok("extension"):
+            return
+        import humanize
+        body = self._humanize_body()
+        if body.get("state") not in humanize.STATES:
+            raise BadRequest(f"state must be one of: {', '.join(humanize.STATES)}")
+        self._humanize_done(self.server.humanize_jobs().set_state(body.get("id"), body["state"]))
+
+    def _humanize_result_post(self):
+        if not self._caller_ok("extension"):
+            return
+        import humanize
+        body = self._humanize_body(humanize.MAX_RESULT_CHARS)
+        self._humanize_done(self.server.humanize_jobs().set_result(body.get("id"), body["text"]))
+
+    def _humanize_done(self, found: bool):
+        if found:
+            self._send_json(200, {"ok": True})
+        else:
+            self._error(404, "this request has expired")
+
+    def _humanize_result_get(self):
+        if not self._caller_ok("deskhelper"):
+            return
+        got = self.server.humanize_jobs().result(self._query_id())
+        if got is None:
+            self._error(404, "this request has expired")
+        else:
+            self._send_json(200, got)
+
+    # ---- a new version (update_notice.py): the strip on the Relay page and the extension's line
+
+    def _update_get(self):
+        self._send_json(200, self.server.update_info())
+
+    def _update_post(self):
+        if not self._caller_ok("page"):
+            return
+        if self.server.start_update():
+            self._send_json(200, {"ok": True})
+        else:
+            self._error(409, "there is nothing to update from here")
 
     # ---- routes
 
@@ -1148,6 +1267,9 @@ class RelayHTTPServer(ThreadingHTTPServer):
         self._draft_lock = threading.Lock()
         self.effort_ratings = None       # v4.1: None = read data/effort_ratings.json; tests inject a dict
         self._code_rating = None
+        self.update_folder = None        # None = the folder Relay runs from; tests point it at a made-up copy
+        self.update_popen = None         # None = subprocess.Popen
+        self._update_run = None          # the updater started from the page
         self.free_answer = None          # rule 237: a free_answer.Answerer; None = made on first use (tests inject)
         self._free_lock = threading.Lock()
         super().__init__(address, RelayHandler)
@@ -1311,6 +1433,38 @@ class RelayHTTPServer(ThreadingHTTPServer):
 
     # ---- Relay v3 pieces (tests replace plan_fn, handover_fn, ext_id and data_dir)
 
+    def update_info(self) -> dict:
+        try:
+            import update_notice
+            out = update_notice.info(self.update_folder, self.data_dir)
+        except Exception:       # a copy without the file, or a broken one: nothing to say
+            out = {"installed": "", "newest": "", "whats_new": [], "can_update": False, "page": "", "updating": False}
+        if self._update_run is not None and self._update_run.poll() is None:
+            out["updating"] = True
+        return out
+
+    def start_update(self) -> bool:
+        """True when the updater runs now (started here, or already running)."""
+        with self._free_lock:
+            got = self.update_info()
+            if got["updating"]:
+                return True
+            if not got["can_update"]:
+                return False
+            import subprocess
+            import update_notice
+            try:
+                self._update_run = update_notice.start_update(self.update_folder, self.data_dir,
+                                                              popen=self.update_popen or subprocess.Popen)
+            except OSError:
+                return False
+            return True
+
+    def humanize_jobs(self):
+        import humanize      # lazy, as the other add-ons: a copy without the file still serves everything else
+        return (self.__dict__.get("_humanize")           # setdefault is atomic: two first calls share one store
+                or self.__dict__.setdefault("_humanize", humanize.Jobs(clock=lambda: self.clock())))
+
     def get_ext_id(self) -> str:
         if self.ext_id is not None:
             return self.ext_id
@@ -1377,8 +1531,7 @@ class RelayHTTPServer(ThreadingHTTPServer):
                 return 0
             import msg_stats
             import turn_cost
-            got = (followup.session_of(req.get("typed", req.get("text")) or "", self.data_dir)
-                   or followup.draft_session(self.data_dir))
+            got = followup.chat_of(req, self.data_dir)
             path = msg_stats.find_transcript(got[0], msg_stats.PROJECTS) if got else None
             return turn_cost.read_usage(str(path), self.clock())["context"] if path else 0
         except Exception:
@@ -1715,11 +1868,7 @@ class RelayHTTPServer(ThreadingHTTPServer):
         with judge._SHOWN_LOCK:
             rows = judge._shown_rows(self.data_dir)
             rows.append({"k": key, "pick": pick, "surface": "code", "ts": ts, "sent": True})
-            path = Path(self.data_dir) / judge.SHOWN_NAME
-            tmp = path.with_suffix(".tmp")
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp.write_text(json.dumps(rows[-judge.SHOWN_MAX:]), encoding="utf-8")
-            os.replace(tmp, path)
+            judge._write_shown(self.data_dir, rows)
             self.sent_seq += 1
             self.sent_keys[key] = self.sent_seq
 
@@ -1841,6 +1990,28 @@ def start_keep_settings(data_dir, every_s: float = 300):
     return t
 
 
+def start_update_notices(data_dir, first_s: float = 20, every_s: float = 120):
+    """"A new Relay is ready" and "Relay is updated" as system notifications (update_notice.py): shortly after the
+    server starts, then every two minutes (it reads a few files). Test runs never start it."""
+    if os.environ.get("RELAY_NO_SHARED") or os.environ.get("RELAY_NO_SMART"):
+        return None
+
+    def loop():
+        time.sleep(first_s)
+        while True:
+            try:
+                if not _stopped(data_dir):
+                    import update_notice
+                    update_notice.tick(data=data_dir)
+            except Exception:
+                pass
+            time.sleep(every_s)
+
+    t = threading.Thread(target=loop, name="relay-update-notice", daemon=True)
+    t.start()
+    return t
+
+
 def _memory_bridge():
     """chatsearch_bridge, or None where it is not shipped (a friend pack) or cannot load."""
     try:
@@ -1936,7 +2107,13 @@ def main(argv=None, relay_factory=None) -> int:
     start_claude_mem(DATA_DIR)
     start_keep_settings(DATA_DIR)
     start_chatsearch(DATA_DIR)
+    start_update_notices(DATA_DIR)
     start_picker_shadow(httpd, DATA_DIR)
+    try:
+        import free_model_update
+        free_model_update.start()         # monthly: is there a better free model? Its own thread
+    except Exception:
+        pass
     try:
         import icon_refresh
         icon_refresh.start(DATA_DIR)      # 13 Dec 2026: the shortcuts show the current icon after an update (Windows only)

@@ -31,7 +31,7 @@ DIR_NAME = "terminal"
 NAMES = {"haiku": "Haiku", "sonnet": "Sonnet", "opus": "Opus", "fable": "Fable"}
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 KEEP_S = 30 * 86400            # old session files are removed after 30 days
-# A typed dislike: the mod's hint says 'Send "bad"' (rule 109). "relay bad" and "didn't like it" count too.
+# A typed dislike (rule 109): "bad"; "relay bad" and "didn't like it" count too.
 DISLIKE_RE = re.compile(r"^\s*(?:/?relay\s*[:,]?\s*)?(?:bad|dislike|(?:i\s+)?did\s*n[o']?t\s+like\s+(?:it|this|that)"
                         r"(?:\s+answer)?)\s*[.!]*\s*$", re.I)
 

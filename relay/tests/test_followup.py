@@ -142,6 +142,26 @@ class Pick(Base):
         self.assertEqual(c["turns"][-1]["him"], "thanks, and the header")
 
 
+class ReadOnce(Base):
+    """28 Dec 2026: one pick for a Code chat looked for the chat three times and read 12 MB of it each time."""
+
+    def test_an_unchanged_chat_is_not_read_again(self):
+        first = F.read_case(self.chat, TEXT, 3)
+        with mock.patch.object(F, "_events", side_effect=AssertionError("read again")):
+            self.assertEqual(F.read_case(self.chat, TEXT, 3), first)
+        with self.chat.open("a", encoding="utf-8") as f:
+            f.write("\n" + json.dumps({"type": "user", "message": {"content": "and a footer"}}, separators=(",", ":")) + "\n")
+        self.assertEqual(F.read_case(self.chat, TEXT, 3)["turns"][-1]["him"], "and a footer")
+
+    def test_the_chat_of_a_request_is_looked_up_once(self):
+        self.app_chat("b", "s1", 2000)
+        req = dict(DRAFT)
+        with mock.patch.object(F, "focused_chat", wraps=F.focused_chat) as asked:
+            self.assertEqual(F.chat_of(req, Path(self.tmp.name))[0], "s1")
+            F.chat_of({**req, "chat_tokens": 5}, Path(self.tmp.name))
+        self.assertEqual(asked.call_count, 1)
+
+
 class Draft(Base):
     """The chip asks before he sends, so no task is logged: the chat he focused last in the app is the chat."""
 
@@ -160,6 +180,14 @@ class Draft(Base):
         self.assertEqual(self.ask("opus"), (None, "no_chat"))                   # the hook only trusts its own log
         self.assertEqual(self.ask("opus", req={**DRAFT, "chat_tokens": 20}), (None, "no_chat"))   # a new chat's screen
         self.assertEqual(self.sent, [])
+
+    def test_a_chat_deleted_while_listing_is_skipped(self):
+        self.app_chat("b", "s1", 2000)
+        gone = mock.Mock(**{"stat.side_effect": FileNotFoundError})
+        gone.name = "local_gone.json"
+        listed = F._listed
+        with mock.patch.object(F, "_listed", lambda folder: [gone, *listed(folder)]):
+            self.assertEqual(F.focused_chat(), "s1")
 
     def test_sending_the_draft_does_not_pay_again(self):
         self.app_chat("b", "s1", 2000)

@@ -63,6 +63,7 @@ SCENARIOS = {
     "fail_label_stuck": "&stuck=1",
     "more_models": "&moreOnly=Sonnet",
     "paused_no_picker": "&nopicker=1",
+    "paused_slow_page": "&nopicker=1",
     "enter_untouched": "",
     "server_down_local": "",
     "stuck_midchat_local": "&model=Sonnet",
@@ -82,12 +83,10 @@ SCENARIOS = {
     "paused_hides": "",
     "draft_posted_once": "",
     "incognito_no_route_no_draft": "",
-    "dislike_shown_and_sent": "",
-    "dislike_closed_sends_nothing": "",
-    "dislike_every_reply": "",
-    "dislike_expires": "",
-    "dislike_ignores_testing_period": "",
-    "dislike_hidden_when_paused": "",
+    "incognito_no_picker": "&nopicker=1",
+    "no_dislike_line": "",
+    "update_line": "",
+    "update_line_none": "",
     # v4.1 and v4.2
     "spinner_and_settle": "",
     "settle_from_storage": "",
@@ -101,6 +100,7 @@ SCENARIOS = {
     "free_side_panel": "",
     "free_brain": "",        # rule 237 addition: the free brain's word
     "free_brain_absent": "",
+    "free_waits_for_the_word": "",
     "grid_effort_only_change": "&model=Sonnet&effort=Medium",
     "grid_after_auto_switch": "",
     "grid_when_already_on_rec": "",
@@ -111,6 +111,8 @@ SCENARIOS = {
     "attachments_pasted_and_files": "",
     "attachments_lines_only_and_failsoft": "",
     "attachments_none": "",
+    "draft_without_input_event": "",
+    "stop_hatch": "",
     "attachments_restart_settle": "",
     "thumb_selector_override": "",
     "split_card": "",
@@ -185,19 +187,16 @@ for _w in (1280, 700, 521, 520, 375, 320):
 for _w, _f in ((1280, "1.6"), (521, "1"), (375, "1.3")):
     SCENARIOS[f"text_fits {_w} x{_f} short"] = f"&w={_w}&h=420&font={_f}"
 
-# 29 Nov 2026: the dislike line stays centred under the box and clear of the model name and disclaimer; the chip sits at
-# the box's top right. Existing chat (box at the bottom) and new chat (box mid page), three widths.
+# 29 Nov 2026: the chip sits at the box's top right, three widths.
 for _w, _h in ((1440, 900), (768, 1024), (375, 812)):
-    for _pos in ("bottom", "mid"):
-        SCENARIOS[f"rate_place {_w} {_pos}"] = f"&w={_w}&h={_h}&pos={_pos}&strip=roomy"
-    SCENARIOS[f"chip_top_right {_w}"] = f"&w={_w}&h={_h}&pos=bottom&strip=roomy"
-SCENARIOS["rate_place 1440 none"] = "&w=1440&h=900&pos=bottom&strip=none"
-SCENARIOS["rate_beside_notice 1440"] = "&w=1440&h=900&pos=bottom&strip=chat"
-SCENARIOS["rate_beside_notice 900"] = "&w=900&h=800&pos=bottom&strip=chat"
-SCENARIOS["rate_hidden_without_gap"] = "&w=1440&h=900&strip=full"
-SCENARIOS["rate_follows_box_growth"] = "&w=1440&h=900&strip=roomy"
-SCENARIOS["chip_drag_and_dislike_stay_apart"] = "&w=1440&h=900&strip=roomy"
+    SCENARIOS[f"chip_top_right {_w}"] = f"&w={_w}&h={_h}&strip=roomy"
 SCENARIOS["chip_place_from_other_tab"] = "&w=1440&h=900&strip=roomy"
+# Humanize (rule 247): on claude.ai (fixture.html), then on ChatGPT (chatgpt.html, every name that starts with gpt_).
+for _n in ("hz_button", "hz_text", "hz_first_click", "hz_secret", "hz_result", "hz_result 390",
+           "gpt_no_job", "gpt_types_and_sends", "gpt_long_text", "gpt_page_starts_slowly", "gpt_sign_in","gpt_sign_in_page", "gpt_draft",
+           "gpt_no_typing", "gpt_not_taken", "gpt_reload_sent", "gpt_reload_not_sent", "gpt_use_in_claude", "gpt_use_no_tab",
+           "gpt_use_server", "gpt_old_marks", "gpt_line_fits 390"):
+    SCENARIOS[_n] = "&w=390&h=800" if _n.endswith(" 390") else ""
 
 
 # ---------------------------------------------------------------- a tiny WebSocket client (stdlib only)
@@ -354,20 +353,21 @@ def stop_browser(proc: subprocess.Popen | None, work: Path) -> None:
 
 def build_site(dest: Path) -> None:
     """Copy exactly the shipped files plus the fixture, and the real policy as policy.js."""
-    for name in ("engine.js", "logic.js", "content.js", "chip.css"):
+    for name in ("engine.js", "logic.js", "content.js", "stopguard.js", "humanize.js", "humanize_prompt.txt", "chip.css"):
         shutil.copy2(EXT / name, dest / name)
-    for name in ("fixture.html", "scenarios.js"):
+    for name in ("fixture.html", "chatgpt.html", "scenarios.js"):
         shutil.copy2(HERE / name, dest / name)
     policy = json.loads((EXT / "policy.json").read_text(encoding="utf-8"))
     (dest / "policy.js").write_text("window.TEST_POLICY = " + json.dumps(policy) + ";\n", encoding="utf-8")
-    # the fixture does not link the stylesheet itself; link it like the manifest would
-    html = (dest / "fixture.html").read_text(encoding="utf-8")
-    html = html.replace("</head>", '<link rel="stylesheet" href="chip.css">\n</head>', 1)
-    (dest / "fixture.html").write_text(html, encoding="utf-8")
+    # the pages do not link the stylesheet themselves; link it like the manifest would
+    for name in ("fixture.html", "chatgpt.html"):
+        html = (dest / name).read_text(encoding="utf-8")
+        html = html.replace("</head>", '<link rel="stylesheet" href="chip.css">\n</head>', 1)
+        (dest / name).write_text(html, encoding="utf-8")
 
 
 def run_one(port: int, site: Path, name: str, extra: str, timeout: float = 45.0) -> dict:
-    url = (site / "fixture.html").as_uri() + "?scenario=" + quote(name.split()[0]) + extra
+    url = (site / ("chatgpt.html" if name.startswith("gpt_") else "fixture.html")).as_uri() + "?scenario=" + quote(name.split()[0]) + extra
     size = parse_qs(extra)
     first = "about:blank" if "w" in size else url
     target = http_json(f"http://127.0.0.1:{port}/json/new?{quote(first, safe='')}", method="PUT")
@@ -379,7 +379,8 @@ def run_one(port: int, site: Path, name: str, extra: str, timeout: float = 45.0)
                                                            "deviceScaleFactor": 1, "mobile": False})
             ws.call("Page.navigate", {"url": url})
         end = time.time() + timeout
-        expr = ("(function(){var p=document.getElementById('result');return p?p.textContent:'';})()")
+        expr = ("(function(){var p=document.getElementById('result');return p?p.textContent:"
+                "window.__mouse?'MOUSE '+window.__mouse.join(' '):'';})()")
         while time.time() < end:
             r = ws.call("Runtime.evaluate", {"expression": expr, "returnByValue": True})
             val = (r.get("result", {}).get("result", {}) or {}).get("value") or ""
@@ -388,6 +389,10 @@ def run_one(port: int, site: Path, name: str, extra: str, timeout: float = 45.0)
                     return json.loads(val[len("RESULT "):])
                 except ValueError:
                     return {"scenario": name, "pass": False, "error": "unreadable result", "checks": []}
+            if val.startswith("MOUSE "):   # a real mouse move for a scenario that tests :hover
+                x, y = map(float, val.split()[1:])
+                ws.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y})
+                ws.call("Runtime.evaluate", {"expression": "window.__mouse=null"})
             time.sleep(0.25)
         return {"scenario": name, "pass": False, "error": "no result in the page", "checks": []}
     except Exception as e:  # noqa: BLE001 - any driver failure is a failed scenario, not a crash

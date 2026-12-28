@@ -4,6 +4,22 @@ Versions (v0.x.y) are this repository's releases; "Relay 4.x" and "Relay 5.0" ar
 that mention Update Relay, activation or Relay Kit are about copies installed from an invite; the public installers
 run without a PIN.
 
+## Unreleased
+
+## v0.4.7 - 2026-12-29 (Relay 5.4)
+- Humanize: one click under a Claude answer and your own ChatGPT rewrites it so it sounds human. No key and nothing to
+  set up. It asks for ChatGPT's quick model by default; you can pick any other yourself. The browser extension now also
+  has access to chatgpt.com and uses it only when you click Humanize.
+- A glass cover over Claude's Stop button, on claude.ai and in the Claude app for Windows, so that a slip cannot end an
+  answer. Slide it up, then press Stop; or press Esc five times and once more. You can turn it off in the box's Info.
+- The choice box now also comes for text you did not type: dictated, pasted or attached.
+- Relay's server uses about half the memory and less of the processor.
+- Free models now use one provider, Groq, set up step by step: Relay opens the sign-up page, takes the key you copy,
+  tests it and switches free models on. Gemini, OpenRouter, Cerebras and Cloudflare are no longer used; saved keys are
+  not deleted. If you used one of those before, add a free Groq key to keep free models.
+- Relay tells you when a new version is ready.
+- The same savings numbers on every page, and a shorter download page.
+
 ## v0.4.6 - 2026-12-25 (Relay 5.3)
 - Windows: an easy setup file, `Relay-Setup.exe`. Download it, double-click it and follow the window. The zip with
   `Install-Relay.cmd` stays as the second way.

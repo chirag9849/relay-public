@@ -69,6 +69,7 @@ const sleep = () => new Promise((r) => setImmediate(r));
 class FilesChangedReload(unittest.TestCase):
     def run_in(self, tmp, edit=None):
         for f in ("background.js", "manifest.json", "engine.js", "logic.js", "content.js", "chip.css",
+                  "humanize.js", "humanize_prompt.txt", "stopguard.js",
                   "icon16.png", "icon32.png", "icon48.png", "icon128.png"):
             shutil.copy(EXT / f, tmp / f)
         (tmp / "harness.js").write_text(HARNESS, encoding="utf-8")

@@ -20,7 +20,7 @@ param(
     [string]$Json = '',
     [switch]$TestKey,
     [ValidateSet('', 'key', 'activation', 'extension', 'profile', 'freekey')][string]$Only = '',
-    [ValidateSet('', 'groq', 'gemini', 'openrouter')][string]$Provider = ''   # with -Only freekey: the key for this free-model provider (the Relay window passes it in RELAY_FREE_KEY_IN, never on a command line)
+    [ValidateSet('', 'groq')][string]$Provider = ''   # with -Only freekey: the key for this free-model provider (the Relay window passes it in RELAY_FREE_KEY_IN, never on a command line)
 )
 
 $ErrorActionPreference = 'Stop'
@@ -80,10 +80,10 @@ if (-not (Test-Path -LiteralPath (Join-Path $Target 'server.py'))) {
 }
 $State = Read-State
 if ($Only -eq 'freekey') {
-    # Add or change one free-model key (Groq, Gemini or OpenRouter): one tiny free call, then the user variable the provider reads.
+    # Add or change the free-model key (Groq): one tiny free call, then the user variable the provider reads.
     # Exit code: 0 saved (or kept), 2 no such provider, 3 the provider refused the key, 4 it could not be tested, 5 nothing given.
     $pv = @($FreeProviders | Where-Object { $_.Id -eq $Provider })[0]
-    if (-not $pv) { Warn 'Give -Provider groq, gemini or openrouter.'; exit 2 }
+    if (-not $pv) { Warn 'Give -Provider groq.'; exit 2 }
     $fromWindow = [string]$env:RELAY_FREE_KEY_IN
     Remove-Item -LiteralPath 'Env:RELAY_FREE_KEY_IN' -ErrorAction SilentlyContinue
     if (-not $fromWindow) {

@@ -28,30 +28,23 @@ Files
 What it does
 - Polls every 700 ms. UI Automation work only happens while the front window belongs to process `claude` and either tab is
   showing: the radio "Claude" selected is the Chat tab (`surface` "desktop"), not selected is the Code tab (`surface` "code";
-  same Edit box "Write your prompt to Claude" and the same "Model: ..." button). Otherwise a tick is a few microseconds.
-- Reads the draft (Value pattern).
+  same Edit box "Write your prompt to Claude" and the same "Model: ..." button). Otherwise it looks every 1.4 s, about 2 ms a time.
+- Searches read only the page that holds the message box (`$script:page`), not a page open in the pane beside it (28 Dec 2026: that
+  page had 4,145 of the window's 4,207 texts and cost 3.5 s before every `/route`). The app's menus are looked for in the whole window.
+- Reads the draft (Value pattern). A draft is 3 characters or more, or an attached file without any words; adding or removing a
+  file counts as a change (`Get-FileSig`: the "Remove ..." buttons beside the box, looked at every 1.5 s, less often on a slow page).
 
 Waiting for the finished prompt (rule 70)
 - While the draft changes the chip shows a small spinner ("Relay is waiting for you to stop typing") and calls nothing.
   Only when the draft has stayed the same for `settle_ms` (config, default 2000; `-SettleMs` overrides) it calls
   `POST /route` once. Typing again goes back to the spinner and drops the old picks. `POST /draft` is sent only for a settled draft.
 - Loading words (rule 97): just before that full call the words change to "Relay is working out the pick" (a first-paint table
-  stays under them). A silent retry after a failed call shows nothing.
+  stays under them). No answer in 6 s: the words stay and it asks again, twice at most (`Request-Again`, the same way as for a late
+  Opus). After that, or when the server is down, it tries every 5 s and shows nothing until an answer comes; a changed draft starts fresh.
 
 Moving the chip (rule 97)
 - Drag it by its background or any text (not a button); it stays on the screen, and the place is kept as an offset from the
   message box in `deskhelper_place.json` next to the rated file (`-PlaceFile`). Double-click a text or the background to reset it.
-
-The dislike line (owner, 29 Nov 2026)
-- Its own one-line window (`Get-PillSpot` is the placement maths), never part of the chip, never dragged, never activating. It
-  shows and hides with the app exactly like the chip, and the thanks after a click shows in it too.
-- Always centred on the message box, never wider than it: first in the strip with the model name, otherwise in the nearest
-  free gap below the box inside the app's window. Where the question does not fit it shrinks to its two buttons, then to
-  a thumbs-down icon. Where nothing fits it is hidden; it never lies on a control, text or picture, nor on the chip. The one
-  exception is the "Claude is AI and can make mistakes" notice, which it may cover (`cover_ok_rx`; owner, 29 Nov 2026).
-- What is there is read through UI Automation when the box, model button or window moves, otherwise every 1.5 s. Text,
-  pictures, list items and message buttons that come before the box in the page are not counted (chat text scrolls underneath).
-- NOT VERIFIED LIVE: the real app's controls around the box (tested on the stand-in's `-Strip` only).
 
 Sizes (owner, 28 Nov 2026: no text out of bounds)
 - Every size comes from the measured text or grows with the Windows scaling. A long line wraps and its row gets taller;
@@ -107,13 +100,13 @@ The table and "now" (rules 71, 75, 83; server v4.1 and v4.2; owner 28 Nov 2026)
 - Brand-new chat (Chat tab only) and `conf >= 0.85`: it switches by itself (once; Undo stops it for that draft; `-NoAuto` or
   `"auto_switch": false` turns it off). The Code tab never switches by itself.
 - Events (best effort) to `POST /event` with the keys the server keeps (`event`, `value`, `model`, `effort`, `surface`):
-  shown, switched, undone, failed, long_chat, dislike, rating (old events may still exist). No message text is sent in events.
+  shown, switched, undone, failed, long_chat (the server still accepts the old dislike and rating events; nothing sends them since 28 Dec 2026). No message text is sent in events.
 - Code tab sends: when the box empties it posts `/sent {surface: "code", text, pick, ago_ms}` to the local server only:
   the message that was in the box, the pick that was on the chip (`"none"` when none had appeared) and how long ago the box
   was last seen holding it. The server records it only against a message the Code hook logs within a few seconds, so a
   draft that was cleared records nothing.
 - Never types, never sends, never takes focus (WS_EX_NOACTIVATE, MA_NOACTIVATE), never blocks Enter. The only text it ever
-  writes into the box is `split.how`, and only after his click on "Add to my message".
+  writes into the box is `split.how`, after his click on "Add to my message", and a Humanize result, after "Put in message box".
 
 Pasted blocks and attached files (rule 76)
 - At the moment of the `/route` call it reads thumbnails around the composer (up to `attach_above_px` above it, in its column)
@@ -121,7 +114,7 @@ Pasted blocks and attached files (rule 76)
   `bytes`, up to 50) and `attachments` (thumbnail count). Names longer than 120 characters are shortened in the middle and keep
   their extension.
 - What it looks for (all regexes in config, case-insensitive): one Button per thumbnail named like `Remove ...` (`attach_remove_rx`,
-  gives the count); a name containing a file name with an extension (`attach_file_rx`, a leading `Remove ` or `Open ` is
+  gives the count; without one nothing is attached, whatever file names the chat shows); a name containing a file name with an extension (`attach_file_rx`, a leading `Remove ` or `Open ` is
   stripped by `attach_strip_rx`) with a size text such as `2.0 MB` close below it; a pasted block starting with `Pasted`
   (`pasted_rx`) with its preview text below it and a `120 lines` or `3,400 characters` text (`pasted_count_rx`; lines are
   counted as 60 characters each when no character count is shown).
@@ -144,26 +137,12 @@ Heartbeat
 - Every 10 s (`-AliveMs`) it writes `..\data\deskhelper_alive.json` (`pid`, `ts`, `tab`; path from `-AliveFile` or config
   `alive_file`). The Relay hook reads its age (under 30 s) to know the chip is running. Tests always pass a temp path.
 
-Code tab rating
-- While the Code tab is in front it reads `GET /rating_due` every 3 s. `/rating_due` answers after every Code tab reply, and
-  may include a numeric `task`. When `due` is true the dislike line shows "Didn't like this answer?" with an
-  "I didn't like it" button and x. A click posts `/event` with event "dislike", value "bad", the model, the effort, `surface`
-  "code", and `task` only when `/rating_due` gave a numeric task. It then shows "Thanks, Relay will use this" for about
-  2 seconds. Closing it or leaving it alone sends nothing.
-
-Cost, paused, draft and rating in the Chat tab (v4)
+Cost, paused and draft in the Chat tab (v4)
 - Missing effort, confidence or cost is left out. Rows wrap onto a new line instead of growing past 640 px (840 px with the table).
-- `/route` with `paused: true`: nothing shown, no `/draft`, no rating.
+- `/route` with `paused: true`: nothing shown, no `/draft`.
 - `POST /draft {text, surface, model, effort, chat_tokens}` once per distinct settled draft of 40+ characters, fire and forget.
-- Chat rating: when the draft box goes from text to empty (a message was sent) the helper remembers the model, then looks
-  every 1.5 s for new reply-done buttons (`reply_done_buttons`: Copy, Retry, Give positive feedback). Two looks in a row with
-  more of them than before means the reply finished; the dislike line then shows after every reply, with no
-  once-per-chat limit. It is not shown while `GET /api/pause` says paused. A click posts `/event` with event "dislike", value
-  "bad", the model, the effort, surface "desktop" and `ago_ms` (how long the row had been up, so the server can find that
-  turn), then shows "Thanks, Relay will use this" for about 2 seconds. Closing it
-  or leaving it alone sends nothing. Unverified live: a code block's Copy button could look like a finished reply.
 - A tick that fails (a UI Automation element went away) no longer hides the chip; three failed ticks in a row do. Before, one
-  bad tick rebuilt the chip and a click landing at that moment was lost (the cause of the flaky rating test).
+  bad tick rebuilt the chip and a click landing at that moment was lost.
 - Tests: the stand-in reads `cmd.txt` ("1 send", "2 stream", "3 done") to fake a sent message and a finished reply, `-Attach`,
   `-Paste` for thumbnails and `-ReadOnlyBox` for a box that refuses text.
 
@@ -200,6 +179,45 @@ Hidden start for daily use: run the `powershell.exe ... -WindowStyle Hidden -Fil
   again, twice at most. Only a failed full call shows the stand-in, and then it is final. `-QuickMs 0` turns the stand-in off.
 - Look: the same SUI colours as the extension chip (black panel, blue heat map, dim small lines, a gold edge on the pick).
 
+## Free answer row (Chat tab, rule 237; one small row or none since 28 Dec 2026)
+
+- Shown only when a free model can do the message: the button "Free answer" and "A free model can do this. Saves your Claude
+  usage." beside it. Otherwise (it cannot, private text, free models off, paused) there is no row and no dimmed button.
+- It waits for `POST /free_brain`, so it never appears and goes away again. If that route is missing or fails, the offer in the
+  `/route` reply stands. An open Free answer panel is not closed by this.
+
+## Humanize (28 Dec 2026; docs/2026-12-28-humanize-design.md)
+
+- "Humanize" on the chip, also with an empty message box, while the chat's last message is a finished answer of Claude's
+  (no Stop button). Looked at every 3 s, less often when the page is slow to read (`Update-HumanButton`).
+- A click reads the whole last answer (`Read-LastAnswer`, the reader of `ChatCapture.ps1`, also with `capture_chat` off; nothing
+  is saved or posted to `/chat_turn`). If a part is missing, unfolded or unclear nothing is sent, and the panel offers "Use copied
+  text", which works on any text. Passwords, keys and card numbers ask first (`Test-Secret`, the shapes of `ext/logic.js`).
+- `POST /humanize/job`, then the default browser opens the address, only if it starts with `https://chatgpt.com/`. Then
+  `GET /humanize/result` every 1.5 s until the panel is closed, a 404, five failures in a row or 30 minutes. Still waiting after
+  12 s (no extension in that browser): the request goes on the clipboard and the panel says to press Ctrl+V in ChatGPT. Sent, but
+  nothing back after 2 minutes: the panel says so and what to do.
+- The result shows as "Human version" with Copy and "Put in message box" (keeps the draft, never sends). The panel is a
+  never-activating window: beside the message box while Claude is in front, otherwise in the screen's bottom right corner.
+- The first click explains it and asks. "Hide this button" and Info > "Show Humanize" / "Hide Humanize" are kept in
+  `deskhelper_humanize.json` next to the rated file. Info also has "Open Humanize" when the button is not there.
+- Texts are never logged or put in the state file.
+- Code tab: its messages carry no "Message N of M" rows (read live 28 Dec 2026), so there is no button there; Info >
+  "Open Humanize" with "Use copied text" is the way.
+
+## The glass over Stop (rule 262, 29 Dec 2026; `StopHatch.ps1`, the website's twin is `ext/stopguard.js`)
+
+- While the app shows its Stop button beside the message box, a small glass hatch lies over it (6 px more on each side). A click on it
+  only shakes it. The mouse on it shows "Slide up to stop, or press Esc 5 times" until it leaves (without the Esc part while Esc is not held). Dragged up 34 px it is fully open; let go past 55% it stays open, else it
+  falls shut. Open: every click goes to the app. It falls shut after 5 s (`-HatchOpenMs`) and goes with the Stop button.
+- The keyboard: while the glass is there it holds Esc, the app's own stop key (`RegisterHotKey`; no key is watched or logged). Five presses,
+  each within 1.5 s of the last, lift it open ("Esc 2 of 5"); one more presses Stop. A held key counts once. Enter and Space count the same way
+  while Stop itself has the keyboard. Anywhere else in Claude, such as a menu or a dialog, and in every other program, Esc is not held.
+- It presses Stop only for that last key, never takes the focus and asks nothing of the server. No glass when Claude is not in front, another program's
+  window is on top, Relay is paused, the button's place could not be read for 1.5 s, or anything fails: Stop then works as always.
+- Two threads of its own: one finds the button in the message box's own card (1 to 3 ms) and re-reads only its place while it is there, one draws.
+- Info > "Uncover Stop" / "Cover Stop", kept in `deskhelper_hatch.json` next to the rated file.
+
 ## Relay Memory: search past chats from the app (Dec 2026)
 
 - The helper asks `GET /memory/status` on the Relay server when the app first comes to the front, then at most once a
@@ -210,8 +228,7 @@ Hidden start for daily use: run the `powershell.exe ... -WindowStyle Hidden -Fil
   server may start the page, up to 6 s, then asks it, up to 2.5 s).
 - Installed (13 Dec 2026): a small round **search button** with a magnifier (drawn with GDI+, no picture file; tooltip
   "Search my chats (Alt+M)") is its own never-activating window at a fixed place in the top bar of the Claude window,
-  180 px (scaled) in from the right edge, 10 px down, while the app is in front. It is no longer a line of the chip, so
-  there is no chip with only a button any more. Dragging is optional (an offset from the app window's top left is kept
+  180 px (scaled) in from the right edge, 10 px down, while the app is in front. It is no longer a line of the chip. Dragging is optional (an offset from the app window's top left is kept
   in `deskhelper_dock.json` next to `deskhelper_place.json`); a double-click puts it back. A press opens the search
   window, a second press closes it. Tests (`-InvisibleChip`) make it fully see-through (rule 106). Windows only: the
   PowerShell was not run when it was written.

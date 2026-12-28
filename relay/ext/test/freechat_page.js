@@ -117,9 +117,8 @@ async function stored(browser) {
   check('it carries the question, the draft and the follow-up', to && to.body.text.indexOf('Rewrite this more politely') === 0 &&
     to.body.text.indexOf('Free model (latest):\nPlease send the report by tomorrow.') > 0 && /now compare the three contracts$/.test(to.body.text), JSON.stringify(to));
 
-  // Not good on one answer, then Copy copies the latest.
-  await page.locator('.fc-ai button', { hasText: 'Not good' }).first().click();
-  check('Not good sends a verdict for that answer only', await until(page, () => T.calls.some((c) => c.body.op === 'verdict' && c.body.id === 7 && c.body.verdict === 'not_good')));
+  // No buttons on the answers themselves (owner, 28 Dec 2026); Copy copies the latest.
+  check('no Not good button', (await page.locator('.fc-ai button').count()) === 0);
   await page.click('#fc-copy');
   check('Copy copies the latest answer', await until(page, () => T.copied[0] === 'Please send the report by tomorrow.'), JSON.stringify(await page.evaluate(() => T.copied)));
 

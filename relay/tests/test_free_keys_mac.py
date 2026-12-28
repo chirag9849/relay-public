@@ -1,5 +1,5 @@
-"""Free-model keys on a Mac (free_keys.py, `relay key --provider`) and the Gemini model choice for a friend's new key
-(offload_catalog.pick / offload.refresh_catalog walking past a closed model). 13 Dec 2026.
+"""The free models key on a Mac (free_keys.py, `relay key --provider groq`), 13 Dec 2026; Groq only with a guided
+sign-up since 28 Dec 2026 (rule 250).
 
 No network except 127.0.0.1 fakes, no Keychain (the `security` runner is a fake), fake keys built at run time.
 Run from relay/: python -m unittest tests.test_free_keys_mac -v"""
@@ -23,12 +23,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import free_keys  # noqa: E402
-import offload  # noqa: E402
-import offload_catalog as oc  # noqa: E402
-from tests import test_offload_catalog as T  # noqa: E402
 
 GROQ = "gsk_" + "g" * 24
-GEM = "AIza" + "x" * 30
+GEM = "AIza" + "x" * 30              # an older Gemini key: no longer a key Relay takes
 
 
 class FakeSecurity:
@@ -80,9 +77,7 @@ def opener_for(code):
 
 class TestKey(unittest.TestCase):
     def test_each_provider_is_tested_on_its_own_address_with_a_bearer_header(self):
-        for pid, host in (("groq", "api.groq.com/openai/v1/models"),
-                          ("gemini", "generativelanguage.googleapis.com/v1beta/openai/models"),
-                          ("openrouter", "openrouter.ai/api/v1/auth/key")):
+        for pid, host in (("groq", "api.groq.com/openai/v1/models"),):
             op = opener_for(200)
             self.assertEqual(free_keys.test_key(pid, GROQ, opener=op), "ok")
             self.assertIn(host, op.seen[0][0])
@@ -95,10 +90,9 @@ class TestKey(unittest.TestCase):
         self.assertEqual(free_keys.test_key("nope", GROQ, opener=opener_for(200)), "unknown")
 
     def test_key_shape_keeps_quotes_spaces_and_newlines_out_of_the_security_command(self):
-        for bad in ("", "short", 'a" b' + "x" * 10, "has space " + "x" * 10, "line\nbreak" + "x" * 10, "q'uote" + "x" * 10):
+        for bad in ("", "short", GEM, "gsk_short", "my key " + GROQ, GROQ + "\n", GROQ + '"', "gsk_" + "g" * 400, 'a" b' + "x" * 10, "has space " + "x" * 10, "line\nbreak" + "x" * 10, "q'uote" + "x" * 10):
             self.assertFalse(free_keys.looks_like_key(bad), repr(bad))
         self.assertTrue(free_keys.looks_like_key(GROQ))
-        self.assertTrue(free_keys.looks_like_key(GEM))
 
 
 class Store(unittest.TestCase):
@@ -109,12 +103,6 @@ class Store(unittest.TestCase):
         for args, _stdin in sec.calls:
             self.assertNotIn(GROQ, " ".join(args))
         self.assertIn(GROQ, sec.calls[0][1])
-
-    def test_each_provider_has_its_own_account_name(self):
-        sec = FakeSecurity()
-        free_keys.store("gemini", GEM, run=sec)
-        free_keys.store("openrouter", "sk-or-" + "o" * 20, run=sec)
-        self.assertEqual({a for (_s, a) in sec.items}, {"GEMINI_API_KEY", "OPENROUTER_API_KEY"})
 
     def test_a_keychain_that_does_not_hold_it_is_a_failure(self):
         self.assertFalse(free_keys.store("groq", GROQ, run=FakeSecurity(fail_store=True)))
@@ -160,10 +148,10 @@ class Entry(unittest.TestCase):
 
     def test_busy_offline_and_unknown_save_nothing(self):
         for kind in ("busy", "offline", "unknown"):
-            res, stored, said = self.go("gemini", [GEM], [kind], answers=["s"])
+            res, stored, said = self.go("groq", [GROQ], [kind], answers=["s"])
             self.assertEqual((res, stored), ("bad", []), kind)
             self.assertIn("NOT saved", said)
-            self.assertNotIn(GEM, said)
+            self.assertNotIn(GROQ, said)
 
     def test_a_key_that_could_not_be_tested_can_be_tried_again(self):
         """13 Dec 2026: a failed test offers retry or skip (the same key is tested again on Return)."""
@@ -184,6 +172,73 @@ class Entry(unittest.TestCase):
         self.assertEqual((n, stored), (1, [("groq", GROQ)]))
 
 
+class FakeMac:
+    """open, pbpaste and pbcopy: the clipboard shows one text after the other, then stays on the last one."""
+
+    def __init__(self, *clips):
+        self.clips, self.opened, self.cleared, self.reads = list(clips), [], 0, 0
+
+    def __call__(self, args, input=None, **kw):
+        if args[0] == "open":
+            self.opened.append(args[1])
+        elif args[0] == "pbcopy":
+            self.cleared, self.clips = self.cleared + 1, [input]
+        elif args[0] == "pbpaste":
+            self.reads += 1
+            return SimpleNamespace(returncode=0, stdout=self.clips.pop(0) if len(self.clips) > 1 else self.clips[0], stderr="")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+
+class Guided(unittest.TestCase):
+    SECRET = "my diary: nobody may read this"
+
+    def go(self, mac, kinds=("ok",), stop=lambda: False, saver=None):
+        lines, tested, stored, kinds, t = [], [], [], list(kinds), {"now": 0.0}
+        res = free_keys.guided("groq", say=lines.append, run=mac, stop=stop, clock=lambda: t["now"],
+                               sleep=lambda s: t.update(now=t["now"] + s),
+                               tester=lambda p, k: tested.append(k) or kinds.pop(0),
+                               saver=saver or (lambda p, k: stored.append((p, k)) or True))
+        return res, "\n".join(lines), tested, stored
+
+    def test_a_copied_key_is_tested_saved_and_wiped_from_the_clipboard(self):
+        mac = FakeMac(self.SECRET, "gsk_no", GROQ, GROQ)
+        res, said, tested, stored = self.go(mac)
+        self.assertEqual((res, tested, stored), ("ok", [GROQ], [("groq", GROQ)]))      # the diary was never tested
+        self.assertEqual((mac.opened, mac.cleared), (["https://console.groq.com/keys"], 1))
+        self.assertNotIn(GROQ, said)
+        self.assertNotIn(self.SECRET, said)
+
+    def test_the_clipboard_is_left_alone_when_it_holds_something_else_by_then(self):
+        mac = FakeMac(GROQ, self.SECRET)
+        self.assertEqual(self.go(mac)[0], "ok")
+        self.assertEqual(mac.cleared, 0)
+
+    def test_a_refused_key_is_not_tested_twice_and_a_new_one_is(self):
+        res, said, tested, stored = self.go(FakeMac(GROQ, GROQ, GROQ + "2"), kinds=("refused", "ok"))
+        self.assertEqual((res, tested, stored), ("ok", [GROQ, GROQ + "2"], [("groq", GROQ + "2")]))
+        self.assertIn(free_keys.GUIDE["refused"], said)
+
+    def test_offline_tries_again_and_says_it_once(self):
+        res, said, tested, _ = self.go(FakeMac(GROQ), kinds=("offline", "offline", "ok"))
+        self.assertEqual((res, len(tested), said.count(free_keys.GUIDE["offline"])), ("ok", 3, 1))
+
+    def test_ten_minutes_and_return_end_it(self):
+        mac = FakeMac(self.SECRET)
+        self.assertEqual(self.go(mac)[0], "timeout")
+        self.assertLessEqual(mac.reads, 601)
+        self.assertEqual(self.go(FakeMac(self.SECRET), stop=lambda: True)[0], "stopped")
+
+    def test_a_key_that_cannot_be_saved(self):
+        self.assertEqual(self.go(FakeMac(GROQ), saver=lambda p, k: False)[0], "bad")
+
+    def test_return_leads_to_pasting_by_hand(self):
+        lines = []
+        res = free_keys.sign_up("groq", say=lines.append, guide=lambda pid, say: "stopped", ask=lambda _p: GROQ,
+                                tester=lambda p, k: "ok", saver=lambda p, k: True, saved=lambda p: False)
+        self.assertEqual(res, "ok")
+        self.assertEqual(free_keys.sign_up("groq", say=lines.append, guide=lambda pid, say: "timeout"), "skipped")
+
+
 class Install(unittest.TestCase):
     def run_it(self, free="", owner=False, can_ask=True, yes=True, keys=1, apply=None):
         lines, applied = [], []
@@ -192,22 +247,14 @@ class Install(unittest.TestCase):
                               apply=apply or (lambda d, o: applied.append((d, o)) or ["free models: switched on"]))
         return "\n".join(lines), applied
 
-    def test_the_words_are_the_windows_words_and_the_google_line_is_there(self):
+    def test_the_words(self):
         said, _ = self.run_it()
         self.assertIn("Free models (optional)", said)
-        self.assertIn("can be answered free by Groq or Gemini", said)
+        self.assertIn("can be answered free by Groq instead of Claude", said)
         self.assertIn("Private or sensitive text never leaves this computer", said)
-        self.assertIn("console.groq.com, no card", said)
+        self.assertIn("console.groq.com (no card)", said)
         self.assertIn("Or skip this step.", said)
-        # the Gemini key prompt carries the Google line once, as on Windows; the install asks for Groq and Gemini only
-        lines, asked = [], []
-        free_keys.enter_keys(True, say=lines.append, ask=lambda p: asked.append(p) or "", answer=lambda _p: "s",
-                             saved=lambda p: False)
-        self.assertEqual(lines.count(free_keys.GOOGLE_NOTE), 1)
-        self.assertIn("Google's free Gemini tier may use the text sent to it", free_keys.GOOGLE_NOTE)
-        self.assertIn("Groq does not train on it", free_keys.GOOGLE_NOTE)
-        self.assertEqual(len(asked), 2)
-        self.assertFalse(any("OpenRouter" in a for a in asked))
+        self.assertIn(free_keys.GUIDE["done"], said)
 
     def test_yes_with_a_working_key_switches_it_on(self):
         said, applied = self.run_it(yes=True)
@@ -270,21 +317,36 @@ class Add(unittest.TestCase):
         self.assertEqual(free_keys.run_add("groq", say=lines.append, platform="win32"), 1)
         self.assertIn("Free models card", " ".join(lines))
 
-    def test_a_saved_key_offers_the_switch_only_when_off(self):
-        for on, answer, expect_calls in ((False, "y", 1), (False, "", 0), (True, "y", 0)):
-            lines, calls = [], []
-            rc = free_keys.run_add("gemini", ask=lambda _p: GEM, answer=lambda _p: answer, say=lines.append,
-                                   platform="darwin", tester=lambda p, k: "ok", saver=lambda p, k: True,
-                                   saved=lambda p: False, is_on=lambda: on,
-                                   switch_on=lambda: calls.append(1) or ["free models: switched on"])
-            self.assertEqual((rc, len(calls)), (0, expect_calls), (on, answer))
-            self.assertIn(free_keys.GOOGLE_NOTE, lines)
-            self.assertNotIn(GEM, "\n".join(lines))
+    def add(self, pid="groq", platform="darwin", on=False, answer="", **kw):
+        lines, calls = [], []
+        rc = free_keys.run_add(pid, answer=lambda _p: answer, say=lines.append, platform=platform, is_on=lambda: on,
+                               switch_on=lambda: calls.append(1) or ["free models: switched on"], **kw)
+        return rc, len(calls), "\n".join(lines)
+
+    def test_a_new_key_switches_free_models_on_and_says_done(self):
+        for on, calls in ((False, 1), (True, 0)):
+            rc, n, said = self.add(on=on, guide=lambda pid, say: "ok")
+            self.assertEqual((rc, n), (0, calls))
+            self.assertIn(free_keys.GUIDE["done"], said)
+
+    def test_a_kept_key_offers_the_switch_only_when_off(self):
+        for on, answer, calls in ((False, "y", 1), (False, "", 0), (True, "y", 0)):
+            rc, n, said = self.add(on=on, answer=answer, guide=lambda pid, say: "stopped", ask=lambda _p: "",
+                                   saved=lambda p: True)
+            self.assertEqual((rc, n), (0, calls), (on, answer))
+
+    def test_an_older_provider_changes_nothing_and_says_why(self):
+        for pid in ("gemini", "openrouter"):
+            for platform in ("darwin", "win32"):
+                rc, n, said = self.add(pid, platform, guide=lambda *a, **k: 1 / 0)
+                self.assertEqual((rc, n), (1, 0))
+                self.assertIn("only Groq", said)
 
     def test_a_refused_key_changes_nothing(self):
         lines = []
         rc = free_keys.run_add("groq", ask=lambda _p: GROQ, answer=lambda _p: "s", say=lines.append,
-                               platform="darwin", tester=lambda p, k: "refused", saver=lambda p, k: 1 / 0,
+                               platform="darwin", guide=lambda pid, say: "stopped",
+                               tester=lambda p, k: "refused", saver=lambda p, k: 1 / 0,
                                saved=lambda p: False)
         self.assertEqual(rc, 1)
 
@@ -323,11 +385,10 @@ class Scripts(unittest.TestCase):
     def test_the_app_has_the_menu_item_and_the_files_it_opens(self):
         app = (self.MAC / "RelayApp.applescript").read_text(encoding="utf-8")
         self.assertIn('"Free model key"', app)
-        self.assertIn("Google may use the text sent to it", app)
         self.assertIn('"Free models on/off"', app)
         self.assertIn("free \" & act", app)
         sh = (self.MAC / "install.sh").read_text(encoding="utf-8")
-        self.assertIn("for fp in groq gemini openrouter", sh)
+        self.assertRegex(sh, r"for fp in groq\b")
         self.assertIn("Free Key", sh)
         self.assertIn('"$TARGET/bin/relay" key --provider $fp', sh)
 
@@ -345,72 +406,6 @@ class Scripts(unittest.TestCase):
         # His own config says "loose" (the pack build forces strict); the public copy's config already says "strict".
         level = "loose" if offload_plan.OWNER_BUILD else "strict"
         self.assertEqual((off["enabled"], off["privacy"], off["reach"]), (False, level, "narrow"))
-
-
-# ---------------------------------------------------------------- the Gemini model for a new key
-
-GEMINI_LIST = {"models": [
-    {"name": "models/gemini-3.9-flash", "inputTokenLimit": 1048576},        # listed, but closed to new users
-    {"name": "models/gemini-3.8-flash", "inputTokenLimit": 1048576},
-    {"name": "models/gemini-3.5-flash", "inputTokenLimit": 1048576},
-    {"name": "models/gemini-3.5-flash-lite", "inputTokenLimit": 1048576},
-    {"name": "models/gemini-2.5-flash", "inputTokenLimit": 1048576},
-]}
-
-
-class GeminiNewKey(T._Env):
-    def setUp(self):
-        super().setUp()
-        self.keys = {"GEMINI_API_KEY": "fake-gem-KEY-0000"}
-
-    def cfg2(self):
-        cfg = self.cfg("gemini", "gemini-lite")
-        return cfg
-
-    def test_a_listed_but_closed_model_is_skipped_and_the_next_one_is_used(self):
-        T.STATE["models"] = {"gemini": (200, GEMINI_LIST), "gemini-lite": (200, GEMINI_LIST)}
-        T.STATE["chat"]["gemini-3.9-flash"] = (404, "")        # "no longer available to new users"
-        lines = self.refresh(self.cfg2())
-        self.assertIn("gemini: 5 listed, using gemini-3.8-flash", lines)
-        smoked = [h[2] for h in T.STATE["hits"] if h[0] == "POST"]
-        self.assertEqual(smoked[:2], ["gemini-3.9-flash", "gemini-3.8-flash"])
-        o = offload.Offloader(self.cfg2(), usage=self.usage, key_lookup=self.keys.get,
-                              store=offload.Store(self.dir / "offload.db"))
-        ids = [m["id"] for _p, m, _k in o.candidates()]
-        self.assertNotIn("gemini-3.9-flash", ids)
-        self.assertEqual(ids[0], "gemini-3.8-flash")
-
-    def test_the_walk_is_bounded(self):
-        T.STATE["models"] = {"gemini": (200, {"models": [{"name": f"models/gemini-3.{n}-flash", "inputTokenLimit": 1048576}
-                                                          for n in range(1, 20)]})}
-        for n in range(1, 20):
-            T.STATE["chat"][f"gemini-3.{n}-flash"] = (404, "")
-        self.refresh(self.cfg("gemini"))
-        smoked = [h for h in T.STATE["hits"] if h[0] == "POST"]
-        self.assertEqual(len(smoked), oc.max_models(T.shipped("gemini")["catalog"]) + oc.SMOKE_EXTRA)
-        o = offload.Offloader(self.cfg("gemini"), usage=self.usage, key_lookup=self.keys.get,
-                              store=offload.Store(self.dir / "offload.db"))
-        self.assertEqual([m["id"] for _p, m, _k in o.candidates()], ["gemini-3.8-flash"])   # only the pinned one is left
-
-    def test_a_404_at_call_time_falls_to_the_next_model_and_blocks_only_that_one(self):
-        # no catalog yet (a friend's first task): the pinned model is closed to this key, the Flash-Lite one answers
-        T.STATE["chat"]["gemini-3.8-flash"] = (404, "")
-        T.STATE["chat"]["gemini-3.5-flash-lite"] = (200, '[{"fruit": "apple", "qty": 3}]')
-        o = offload.Offloader(self.cfg("gemini", "gemini-lite", catalog=False), usage=self.usage, key_lookup=self.keys.get,
-                              store=offload.Store(self.dir / "offload.db"))
-        res = o.run({"task": T.TASK})
-        self.assertTrue(res["offloaded"], res)
-        self.assertEqual(res["model"], "gemini-3.5-flash-lite")
-        self.assertIsNotNone(self.usage.blocked_reason("gemini", "gemini-3.8-flash"))
-        self.assertIsNone(self.usage.blocked_reason("gemini", "*"))         # the key is fine, only the model is closed
-
-    def test_every_gemini_model_closed_leaves_the_task_to_claude(self):
-        T.STATE["chat"]["gemini-3.8-flash"] = (404, "")
-        T.STATE["chat"]["gemini-3.5-flash-lite"] = (404, "")
-        o = offload.Offloader(self.cfg("gemini", "gemini-lite", catalog=False), usage=self.usage, key_lookup=self.keys.get,
-                              store=offload.Store(self.dir / "offload.db"))
-        res = o.run({"task": T.TASK})
-        self.assertFalse(res["offloaded"])
 
 
 if __name__ == "__main__":

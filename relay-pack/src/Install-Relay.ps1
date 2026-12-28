@@ -225,6 +225,8 @@ function Show-Final([bool]$Early, [string]$Why, [string]$Fix = '') {
             Say 'The Claude app is not open, so there is nothing to restart: Relay loads when you open it.'
         }
         Say 'Claude Code chats that are already open pick up Relay from your next message; no new chat is needed.'
+        if ($RelayPartsNow['browser'] -or $RelayPartsNow['desk']) { Say 'Humanize: click it under a Claude answer and your own ChatGPT makes it sound human.' }
+        if ($RelayPartsNow['browser']) { Say 'The extension may open claude.ai and chatgpt.com. chatgpt.com is used only when you click Humanize.' }
         Say 'To pause Relay: see README.txt. To remove it:'
         Say ('  powershell -ExecutionPolicy Bypass -File "' + (Join-Path $Target 'Uninstall-Relay.ps1') + '"')
         Write-Host ''
@@ -504,7 +506,7 @@ try {
         else { Result 'no working free key, so it stays off. Add a key any time in the Relay window.' }
     } elseif ($State.free -and -not $fromUpdater) {
         # a yes from a setup that stopped before it could switch them on (this run is an "update", so it does not ask again)
-        $script:FreeKeyNames = @($State.free -split ',')
+        $script:FreeKeyNames = @($State.free -split ',' | Where-Object { $_ -eq 'groq' })
         $fm = @{ Choice = 'yes'; Keys = @($script:FreeKeyNames).Count }
     }
 
@@ -531,6 +533,7 @@ try {
     $keepIfPresent = @('config.json', 'deskhelper\config.json')
     $freshConfig = -not (Test-Path -LiteralPath (Join-Path $Target 'config.json'))
     New-Item -ItemType Directory -Force -Path $Target | Out-Null
+    if ($isUpdate) { Write-UpdateSeen $Target }      # before the new files go in: pack_version.json still names the old build
     if (-not $isUpdate) {
         # Saved before the first file is copied: once config.json is there, a setup run again is an "update", which asks
         # neither question and would install every part.
@@ -594,10 +597,10 @@ try {
             $fmRc = $LASTEXITCODE
             foreach ($l in @($out)) { Say $l }
             if ($fmRc -ne 0) { Warn 'Free models could not be switched on. Open the Relay window and press the Free models button, or run the setup again.' }
-            else { $State.free = '' }
+            else { $State.free = ''; Say 'Done. Free models are on.' }
         } catch { Warn 'Free models could not be switched on. Open the Relay window and press the Free models button.' }
     } elseif ($fm.Choice -eq 'yes') {
-        Say 'No working free key was given, so free models stay off. Add a key any time in the Relay window ("Add or change a key").'
+        Say 'No working free key was given, so free models stay off. Add a key any time in the Relay window (Free models, Set it up).'
     }
     # Last of all: the stamp the updater compares. Only now does this copy count as the new version.
     $stamp = Join-Path $source 'pack_version.json'

@@ -75,7 +75,7 @@ repeat
 		on error msg
 			set st_ to "Relay could not read the free models state (" & msg & ")."
 		end try
-		set answer_ to button returned of (display dialog st_ & return & return & "Simple messages and small side tasks can be answered free by Groq or Gemini. Private or sensitive text never leaves this computer. Google's free Gemini tier may use the text sent to it to improve its products; Groq does not train on it." with title "Free models" buttons {"Close", "Turn off", "Turn on"} default button "Close")
+		set answer_ to button returned of (display dialog st_ & return & return & "Simple messages and small side tasks can be answered free by Groq. Private or sensitive text never leaves this computer. Groq does not train on what it gets." with title "Free models" buttons {"Close", "Turn off", "Turn on"} default button "Close")
 		if answer_ is not "Close" then
 			set act_ to "on"
 			if answer_ is "Turn off" then set act_ to "off"
@@ -87,17 +87,13 @@ repeat
 			display dialog res with title "Free models" buttons {"OK"} default button "OK"
 		end if
 	else if choice is "Free model key" then
-		-- free models (Groq, Gemini, OpenRouter): the key is typed in Terminal (bin/Free Key <name>.command
-		-- runs 'relay key --provider <name>'): tested with one tiny free call, saved in the Keychain, used at once
-		set provs_ to choose from list {"Groq (free, no card)", "Google Gemini (free tier; Google may use the text sent to it to improve its products)", "OpenRouter (free models only)"} with title "Free model key" with prompt "Which free AI model service is the key for? Simple messages and small side tasks can then be answered free. Switch it on after: Free models on/off." OK button name "Next" cancel button name "Cancel"
-		if provs_ is not false then
-			set pname_ to "groq"
-			if (item 1 of provs_) starts with "Google" then set pname_ to "gemini"
-			if (item 1 of provs_) starts with "OpenRouter" then set pname_ to "openrouter"
+		-- free models, one provider (28 Dec 2026): Terminal runs 'relay key --provider groq', which opens the sign-up page,
+		-- shows the steps, takes the copied key, tests it and saves it in the Keychain (free_keys.py). Optional.
+		if button returned of (display dialog "Free, with no card. Simple tasks go to Groq instead of Claude, which saves your Claude usage." & return & "Groq does not train on what it gets." with title "Free model key" buttons {"Skip", "Set it up"} default button "Set it up") is "Set it up" then
 			try
-				do shell script "/usr/bin/open -a Terminal " & quoted form of (relayDir & "/bin/Free Key " & pname_ & ".command")
+				do shell script "/usr/bin/open -a Terminal " & quoted form of (relayDir & "/bin/Free Key groq.command")
 			on error msg
-				display dialog "Relay could not open Terminal (" & msg & "). Open Terminal and type:" & return & return & (quoted form of (relayDir & "/bin/relay")) & " key --provider " & pname_ with title "Free model key" buttons {"OK"} default button "OK" with icon caution
+				display dialog "Relay could not open Terminal (" & msg & "). Open Terminal and type:" & return & return & (quoted form of (relayDir & "/bin/relay")) & " key --provider groq" with title "Free model key" buttons {"OK"} default button "OK" with icon caution
 			end try
 		end if
 	else if choice is "Browsers" then

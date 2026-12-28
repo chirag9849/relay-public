@@ -60,6 +60,8 @@ public static class DrvNative {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
     [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr h, EnumProc p, IntPtr l);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+    [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+    [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
     public static IntPtr[] Children(IntPtr top) {
         var list = new System.Collections.Generic.List<IntPtr>();
         EnumChildWindows(top, delegate(IntPtr h, IntPtr l) { list.Add(h); return true; }, IntPtr.Zero);
@@ -102,6 +104,13 @@ if ($Action -eq 'foreground') {
     [uint32]$p = 0
     [void][DrvNative]::GetWindowThreadProcessId([DrvNative]::GetForegroundWindow(), [ref]$p)
     ('{"pid": ' + $p + '}'); exit 0
+}
+if ($Action -eq 'at') {
+    # -Name "<x>,<y>": the title of the window a click at that screen point would go to
+    [void][DrvNative]::SetProcessDPIAware()
+    $n = @($Name.Split(',') | ForEach-Object { [int]$_ })
+    $pt = New-Object DrvNative+POINT; $pt.X = $n[0]; $pt.Y = $n[1]
+    @{ title = [DrvNative]::Text([DrvNative]::WindowFromPoint($pt)) } | ConvertTo-Json -Compress; exit 0
 }
 if ($Action -eq 'stall') {
     $A = [System.Windows.Automation.AutomationElement]; $S = [System.Windows.Automation.TreeScope]; $P = [System.Windows.Automation.PropertyCondition]
@@ -155,7 +164,7 @@ if ($Action -eq 'post') {
     $ok = [DrvNative]::PostMessage($top, [uint32]$n[0], [IntPtr]$n[1], [IntPtr]::Zero)
     ('{"posted": ' + $(if ($ok) { 'true' } else { 'false' }) + '}'); exit 0
 }
-if (@('colors', 'paint', 'ink', 'rect', 'shot') -contains $Action) {
+if (@('colors', 'paint', 'ink', 'rect', 'shot', 'slide') -contains $Action) {
     [void][DrvNative]::SetProcessDPIAware()      # the helper is DPI aware too: same pixels
     Add-Type -AssemblyName System.Drawing, System.Windows.Forms
 }
@@ -165,6 +174,18 @@ $w = $AE::RootElement.FindFirst([System.Windows.Automation.TreeScope]::Children,
 if (-not $w -or $w.Current.IsOffscreen) {
     if ($Action -eq 'exists') { '{"exists": false}'; exit 0 }
     '{"error": "window not found"}'; exit 2
+}
+if ($Action -eq 'slide') {
+    # -Name "<x>,<y>,<dy>,<1: let go>": presses the window at that screen point, moves dy up or down, lets go there. Posted messages only.
+    $n = @($Name.Split(',') | ForEach-Object { [int]$_ })
+    $hwnd = [IntPtr]$w.Current.NativeWindowHandle
+    $r = New-Object DrvNative+RECT
+    [void][DrvNative]::GetWindowRect($hwnd, [ref]$r)
+    $x = $n[0] - $r.L; $y = $n[1] - $r.T
+    [void][DrvNative]::PostMessage($hwnd, 0x0201, [IntPtr]1, [DrvNative]::Point($x, $y))
+    if ($n[2]) { [void][DrvNative]::PostMessage($hwnd, 0x0200, [IntPtr]1, [DrvNative]::Point($x, ($y + $n[2]))) }
+    if ($n[3]) { [void][DrvNative]::PostMessage($hwnd, 0x0202, [IntPtr]0, [DrvNative]::Point($x, ($y + $n[2]))) }
+    '{"posted": true}'; exit 0
 }
 if (@('drag', 'dragform', 'dragstart', 'dragend', 'doubleclick') -contains $Action) {
     $hwnd = [IntPtr]$w.Current.NativeWindowHandle

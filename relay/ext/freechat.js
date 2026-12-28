@@ -125,13 +125,6 @@
         item.appendChild(el('div', t.text, 'fc-text'));
         var meta = el('div', null, 'fc-meta');
         meta.appendChild(el('span', (t.by || 'A free model') + (t.model ? ' (' + t.model + ')' : ''), 'fc-model'));
-        if (t.id !== null && t.id !== undefined) {
-          var bad = el('button', t.verdict === 'not_good' ? 'Noted' : 'Not good');
-          bad.type = 'button';
-          bad.disabled = t.verdict === 'not_good';
-          bad.addEventListener('click', function () { notGood(thread, t); });
-          meta.appendChild(bad);
-        }
         item.appendChild(meta);
       }
       list.appendChild(item);
@@ -185,14 +178,6 @@
       keep(thread);
       render();
     });
-  }
-
-  function notGood(thread, turn) {
-    if (turn.verdict === 'not_good') return;
-    turn.verdict = 'not_good';
-    send('free_answer', { op: 'verdict', id: turn.id, verdict: 'not_good' });
-    keep(thread);
-    render();
   }
 
   function copyText(text) {

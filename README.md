@@ -8,6 +8,10 @@ It is for people who use Claude Code a lot and want to stop running the most exp
 "Effort" is how long Claude thinks before it answers (low, medium, high and above). A smaller model or a lower effort
 costs less.
 
+**Humanize.** One click under a Claude answer opens ChatGPT in a new browser tab, types a ready request to make that
+answer sound human, and sends it. You read the result there, ask for changes if you like, and click "Use in Claude" to
+bring it back. It uses your own ChatGPT account, free or paid: no API key and nothing to set up.
+
 ![The Relay chip: every Claude model at every effort, with Relay's pick outlined in gold](assets/relay-chip.png)
 
 The chip from `relay/ext`, drawn on the repo's own test page (a stand-in for claude.ai, with a made-up message). Each
@@ -55,13 +59,13 @@ shows you step by step how to get one.
   question per message to pick the model. A monthly cap stops it at about Rs 300 (about US$3.40); you can change the cap in
   `relay/config.json` under `api_budget`. Without a key Relay still works, using its built-in rules only. The Windows
   installer asks for a key and tests it (the zip's README.txt calls the key required); from source you can leave it out.
-- Optional: Ollama (https://ollama.com) for free local answers, and free API keys from Groq, OpenRouter or Google AI
-  Studio for the free cloud tier.
+- Optional: Ollama (https://ollama.com) for free local answers, and a free API key from Groq for the free cloud tier.
 
 ## What it sends, and to whom
 
-- Your messages go only to the services you already use: Anthropic (with your key) and, if you add their keys, the free
-  cloud providers. The offload uses free models only; it never calls a paid model.
+- Your messages go only to the services you already use: Anthropic (with your key) and, if you add its key, the free
+  provider Groq. The offload uses free models only; it never calls a paid model.
+- Humanize, only when you click it, sends the text you chose to your own ChatGPT account (OpenAI).
 - Text that looks sensitive (ID numbers, card or bank numbers, keys, phone numbers, addresses, health details) is never
   sent to the free cloud providers.
 - The check (`relay/privacy.py`) is tuned for Indian formats and is a pattern check, not a guarantee: for example, a US
@@ -147,7 +151,8 @@ In `cmd` on Windows (on Linux use `python3`, `$HOME` and `/` paths), from the fo
 ## Browser extension (claude.ai)
 
 The extension in `relay/ext/` shows Relay's pick next to the message box on claude.ai and, only when you click, switches
-the page's own model picker. It never sends a message. It needs the Relay server running (step 5 or an installer).
+the page's own model picker. It never sends a message to Claude. It needs the Relay server running (step 5 or an installer).
+It may also open chatgpt.com, and uses it only when you click Humanize: there it types the request and sends it.
 In Chrome, Edge or Brave: open `chrome://extensions`, switch on Developer mode, choose "Load unpacked" and pick the
 `relay/ext` folder.
 
@@ -158,8 +163,8 @@ In Chrome, Edge or Brave: open `chrome://extensions`, switch on Developer mode, 
 - Terminal commands: `relay status`, `relay doctor`, `relay ask "..."`, `relay stop` (stops Ollama so the graphics card
   is free). The `relay` command exists after the macOS installer or the Windows zip; from a plain clone use
   `python3 relay/relay.py status` and so on.
-- Free cloud keys (Groq, OpenRouter, Google AI Studio) are optional. `relay status` says where to save each one on your
-  system: a Windows user variable, the macOS Keychain, or an `export` line on Linux.
+- A free Groq key is optional. `relay status` says where to save it on your system: a Windows user variable, the macOS
+  Keychain, or an `export` line on Linux.
 - Rate an answer with one word (best, good, ok, bad, worst) and Relay learns from it.
 
 ## claude-mem
@@ -221,26 +226,17 @@ No text of a task or an answer is stored. The usage databases, the logs and `rel
 the provider and model, token counts, time taken, the verdict, the error kind and the HTTP status. Keys are masked in
 every form.
 
-Providers, tried in this order, each with its own daily limit. All are free; nothing paid is ever called:
-
-1. Groq (free tier; does not train on what you send).
-2. Cloudflare Workers AI (free plan; does not train on what you send).
-3. Google AI Studio, Gemini Flash and Flash-Lite (free tier). Google may use what the free tier is sent to improve its
-   products.
-4. OpenRouter's free models (ids ending in `:free`, for example DeepSeek's). The host of a free model may log what it
-   is sent.
-
-A task marked private goes only to Groq and Cloudflare. Daily limits hold across threads and processes. A "retry after"
-wait from a provider is capped at one day. Free allowances change often; the limits are in the `offload` section of
+One provider: Groq (free tier; does not train on what you send). Nothing paid is ever called. Its free limits are
+small: on the main model, 100 requests a day and 8,000 tokens a minute. Daily limits hold across threads and processes.
+A "retry after" wait is capped at one day. Free allowances change often; the limits are in the `offload` section of
 `relay/config.json`. A provider or model marked `paid`, with a monthly fee or with a price is refused before any call.
 
-The newest free models, with no app update (`offload.catalog`, on by default). Once a day at most, Relay reads each
-provider's model list and keeps the result in `data/offload_catalog.json`. Each provider's `catalog` block says which
-models may be used: an `allow` list (the model families, best first), a `deny` list, and for OpenRouter a price check
-(every price 0 and an id ending in `:free`). Among the allowed ones the newest version and the biggest size win. A model
-seen for the first time gets one tiny free test call before it is used. The pinned `models` always come after it, so
-when a new model fails, is rate-limited or disappears, the next one is tried. `relay offload refresh` reads the lists
-now.
+The newest free models, with no app update (`offload.catalog`, on by default). Once a day at most, Relay reads Groq's
+model list and keeps the result in `data/offload_catalog.json`. The provider's `catalog` block says which models may be
+used: an `allow` list (the model families, best first) and a `deny` list. Among the allowed ones the newest version and
+the biggest size win. A model seen for the first time gets one tiny free test call before it is used. The pinned
+`models` always come after it, so when a new model fails, is rate-limited or disappears, the next one is tried.
+`relay offload refresh` reads the list now.
 
 The answer check (`offload.answer_check`, on by default). For conversion, extraction, summaries, translation, rewrites,
 error explanations and docstrings, an answer that brings in a number, a link, an email address or a name that is not in
@@ -251,11 +247,11 @@ Claude does the task. Nothing is paid and nothing fails silently.
 
 To switch it on:
 
-1. Save at least one key. `relay keys` lists them and says where each goes on your system: `GROQ_API_KEY`,
-   `CLOUDFLARE_API_TOKEN` with `CLOUDFLARE_ACCOUNT_ID`, `GEMINI_API_KEY` and `OPENROUTER_API_KEY`. Use free-tier keys
-   only: Relay calls only free models, but a key on a paid (billed) plan could still be charged by that provider.
+1. Save a free Groq key (`GROQ_API_KEY`). The Relay window's Free models card, or `relay key --provider groq` on a
+   Mac, guides you. Use a free-tier key only: Relay calls only free models, but a key on a paid (billed) plan could
+   still be charged.
 2. Run `relay offload on`. `relay offload off` stops it again.
-3. Run `relay offload test`. It sends one tiny made-up task to each provider with a key and shows what came back.
+3. Run `relay offload test`. It sends one tiny made-up task to Groq and shows what came back.
 4. Restart Claude Code so the `offload` tool appears.
 
 To see the saving: `relay offload` (calls, verdicts and estimated Claude output saved, per kind and provider),

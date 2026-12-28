@@ -1,6 +1,6 @@
 """Free brain (rule 238, 13 Dec 2026): one decision, used by every surface, on what may go to a free model.
 
-The owner, 13 Dec 2026: Relay should send to free models (Groq, Gemini, OpenRouter free, Cerebras; never a paid one)
+The owner, 13 Dec 2026: Relay should send to free models (only Groq since 28 Dec 2026; never a paid one)
 whatever it safely can, in the claude.ai chat, the desktop app's Chat tab and the Code tab. A replay on his PC found
 0 of 228 messages eligible for the Free answer button (rule 237): 211 were Code tab, which it never covered, and the
 chats were refused for attachments, follow-ups, reasoning and the web.
@@ -22,8 +22,8 @@ Widened from rule 237, with the reasons:
   - a follow-up may go free when its earlier turns are supplied and none of them is private (the free model then
     sees what Claude would see);
   - a text attachment whose text is supplied is inlined (files=[{"name", "text"}]); a file with no text stays Claude;
-  - step-by-step reasoning, stable facts, brainstorming and small code questions may go free (gpt-oss-120b and the
-    Gemini flash models reason well; the study in eval/free_reach_study.py checks each kind);
+  - step-by-step reasoning, stable facts, brainstorming and small code questions may go free (gpt-oss-120b
+    reasons well; the study in eval/free_reach_study.py checks each kind);
   - Code tab: "free" for a standalone question, "part" for a job with a self-contained piece.
 Never: private or sensitive text, secrets, anything needing his files or tools as a whole, web-required asks (no
 free provider here searches the web; settings web_free stays false).

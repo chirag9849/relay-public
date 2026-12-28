@@ -57,7 +57,7 @@ const MESSAGES_CRON = "*/15 * * * *";
 const MSG_TOP = ["version", "epoch", "messages"];
 // How each picker (7p, 10p, 17p) did on that PC: whole numbers only (relay/picker_stats.py). Optional in /v1/sync.
 const PICKERS = ["7p", "10p", "17p"];
-const PICKER_FIELDS = ["n", "asked", "failed", "haiku", "sonnet", "opus", "weaker", "same", "stronger", "disliked", "right",
+const PICKER_FIELDS = ["n", "asked", "failed", "haiku", "sonnet", "opus", "weaker", "same", "stronger", "right",
   "wrong", "paise"];
 const MAX_PICKER_N = 1_000_000;
 // What the two pickers that were off would have chosen, per picker that was on ("7p>10p"): whole numbers only. Optional in /v1/sync.
@@ -126,6 +126,7 @@ export function validateBatch(body, todayUtc) {
     if (pickers === null || typeof pickers !== "object" || Array.isArray(pickers)) return bad("pickers");
     for (const [k, p] of Object.entries(pickers)) {
       if (!PICKERS.includes(k) || p === null || typeof p !== "object" || Array.isArray(p)) return bad("pickers");
+      delete p.disliked;      // copies from before 28 Dec 2026 still send it: taken, not kept
       if (Object.keys(p).length !== PICKER_FIELDS.length) return bad("pickers");
       for (const f of PICKER_FIELDS) if (!isInt(p[f]) || p[f] < 0 || p[f] > MAX_PICKER_N) return bad("pickers");
     }

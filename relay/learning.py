@@ -11,6 +11,7 @@ Only an excerpt (300 characters) and a sha256 of each prompt are stored, never t
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as _dt
 import hashlib
 import os
@@ -799,6 +800,9 @@ def _words(category: str) -> str:
 
 # --------------------------------------------------------------------------- store
 
+_own = threading.local()        # Learning.kept_open's connection, in the thread that opened it
+
+
 class Learning:
     """Outcome store and recommender. Opens and closes the SQLite file on every call (WAL, short
     busy timeout), so the hook, the MCP server and the web server can all write to one file."""
@@ -848,16 +852,29 @@ class Learning:
         con.execute("PRAGMA busy_timeout=5000")
         return con
 
+    @contextlib.contextmanager
+    def kept_open(self):
+        """One connection for all calls of this thread inside the block: a stats pass opened the file 843 times,
+        2.6 s of it (28 Dec 2026). Each call still commits on its own."""
+        con = _own.con = self._connect()
+        _own.path = self.path
+        try:
+            yield
+        finally:
+            _own.path = None
+            con.close()
+
     def _exec(self, sql: str, args: tuple = (), fetch: bool = False, lastid: bool = False):
         with self._lock:
-            con = self._connect()
+            kept = getattr(_own, "path", None) == self.path
+            con = _own.con if kept else self._connect()
             try:
-                cur = con.execute(sql, args)
-                out = cur.fetchall() if fetch else (cur.lastrowid if lastid else None)
-                con.commit()
-                return out
+                with con:                # commits, or takes back what failed
+                    cur = con.execute(sql, args)
+                    return cur.fetchall() if fetch else (cur.lastrowid if lastid else None)
             finally:
-                con.close()
+                if not kept:
+                    con.close()
 
     # ---- writing
 

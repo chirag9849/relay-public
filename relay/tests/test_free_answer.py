@@ -220,6 +220,13 @@ class AnswererTest(AnswererCase):
         self.assertTrue(got["ok"], got)
         self.assertNotEqual(got["provider"], "Provider A")
 
+    def test_too_much_for_the_free_minute_limit_says_so_and_asks_no_one(self):
+        for p in self.cfg["offload"]["providers"]:
+            for m in p["models"]:
+                m["tokens_per_minute"] = 100
+        self.assertEqual(self.fa.answer({"text": self.DRAFT, "first": True})["code"], "too_long")
+        self.assertEqual(self.caller.calls, [])
+
     def test_all_failed_and_no_key(self):
         self.caller.fail = {"pa", "pb", "pc"}
         self.assertEqual(self.fa.answer({"text": self.DRAFT, "first": True})["code"], "all_failed")

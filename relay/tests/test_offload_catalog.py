@@ -1,4 +1,5 @@
-"""The newest free models without an app update (offload_catalog.py and offload.refresh_catalog, 4 Dec 2026).
+"""The newest free models without an app update (offload_catalog.py, 4 Dec 2026; Groq only and once a month since
+28 Dec 2026, rule 250; the monthly check itself: test_free_model_update.py).
 
 Fake HTTP servers on 127.0.0.1 only, made-up model ids, a temp data folder, fake keys. No network, nothing paid."""
 from __future__ import annotations
@@ -76,20 +77,19 @@ GROQ_LIST = {"object": "list", "data": [
     {"id": "meta-llama/llama-4-tiny", "context_window": 8000, "active": True},                 # context too small
 ]}
 
-OPENROUTER_LIST = {"data": [
+PRICED_LIST = {"data": [                               # the "price_zero" rule, for a provider that names prices
     {"id": "deepseek/deepseek-v5:free", "context_length": 163840, "created": 50,
      "pricing": {"prompt": "0", "completion": "0", "request": "0"}},
     {"id": "deepseek/deepseek-v5", "context_length": 163840, "created": 50,          # the paid twin: no :free
      "pricing": {"prompt": "0", "completion": "0"}},
     {"id": "deepseek/deepseek-v6:free", "context_length": 163840, "created": 60,     # priced: never free
      "pricing": {"prompt": "0.0000003", "completion": "0"}},
-    {"id": "deepseek/deepseek-r3-distill-70b:free", "context_length": 64000,        # deny: distill
-     "pricing": {"prompt": "0", "completion": "0"}},
     {"id": "google/gemma-5-12b-it:free", "context_length": 32000, "expiration_date": "2026-12-10",
      "pricing": {"prompt": "0", "completion": "0"}},                                  # going away: skipped
     {"id": "nvidia/nemotron-4-nano-30b:free", "context_length": 128000,
      "pricing": {"prompt": "0", "completion": "0"}},
 ]}
+PINNED = [m["id"] for m in next(p for p in SHIPPED["offload"]["providers"] if p["name"] == "groq")["models"]]
 
 
 def shipped(name: str) -> dict:
@@ -97,53 +97,86 @@ def shipped(name: str) -> dict:
 
 
 class Pure(unittest.TestCase):
-    def test_shipped_groq_rule_picks_the_newest_biggest_and_a_fast_one(self):
-        picks = oc.pick(GROQ_LIST["data"], shipped("groq")["catalog"])
-        self.assertEqual([m["id"] for m in picks], ["openai/gpt-oss-240b", "openai/gpt-oss-20b"])
-        self.assertEqual(picks[0]["strength"], "strong")
-        self.assertEqual(picks[1]["speed"], "fast")
-        self.assertTrue(all(m["daily_limit"] == 1000 for m in picks))
+    def test_only_groq_is_shipped(self):
+        self.assertEqual([p["name"] for p in SHIPPED["offload"]["providers"]], ["groq"])
+        self.assertTrue(all(p["name"] == "groq" for p in SHIPPED.get("cloud") or []))
+        self.assertEqual(PINNED[:2], ["openai/gpt-oss-120b", "openai/gpt-oss-20b"])
 
-    def test_shipped_openrouter_rule_takes_only_free_ids_with_zero_prices(self):
-        ids = [e["id"] for e in oc.candidates(OPENROUTER_LIST["data"], shipped("openrouter")["catalog"])]
+    def test_the_shipped_rule_leaves_out_everything_that_is_not_a_chat_model(self):
+        cat = shipped("groq")["catalog"]
+        self.assertEqual([e["id"] for e in oc.candidates(GROQ_LIST["data"], cat)],
+                         ["openai/gpt-oss-240b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"])
+        odd = [{"id": i, "context_window": 131072, "active": True} for i in
+               ("groq/compound", "groq/compound-mini", "canopylabs/orpheus-v1-english", "playai-tts", "whisper-large-v3",
+                "meta-llama/llama-guard-4-12b", "meta-llama/llama-prompt-guard-2-86m", "openai/gpt-oss-300b-preview")]
+        self.assertEqual(oc.candidates(odd, cat), [])
+
+    def test_the_price_rule_takes_only_free_ids_with_zero_prices(self):
+        ids = [e["id"] for e in oc.candidates(PRICED_LIST["data"], {"free": "price_zero", "allow": ["^deepseek/", "."]})]
         self.assertEqual(ids, ["deepseek/deepseek-v5:free", "nvidia/nemotron-4-nano-30b:free"])
 
-    def test_shipped_gemini_rules(self):
-        listing = [{"name": "models/gemini-3.8-flash", "inputTokenLimit": 1048576},
-                   {"name": "models/gemini-3.9-flash-preview", "inputTokenLimit": 1048576},
-                   {"name": "models/gemini-3.8-flash-image", "inputTokenLimit": 1048576},
-                   {"name": "models/gemini-3.6-flash-lite", "inputTokenLimit": 1048576},
-                   {"name": "models/gemini-4-carbon", "inputTokenLimit": 1048576},      # paid codename: never
-                   {"name": "models/gemini-3.8-pro", "inputTokenLimit": 1048576}]
-        rows = [{**r, "id": r["name"]} for r in listing]
-        self.assertEqual([m["id"] for m in oc.pick(rows, shipped("gemini")["catalog"])], ["gemini-3.9-flash-preview"])
-        self.assertEqual([m["id"] for m in oc.pick(rows, shipped("gemini-lite")["catalog"])], ["gemini-3.6-flash-lite"])
-
     def test_no_allow_list_picks_nothing_and_broken_patterns_name_nothing(self):
-        self.assertEqual(oc.pick(GROQ_LIST["data"], {"allow": []}), [])
-        self.assertEqual(oc.pick(GROQ_LIST["data"], {"allow": ["(unclosed"]}), [])
+        self.assertEqual(oc.candidates(GROQ_LIST["data"], {"allow": []}), [])
+        self.assertEqual(oc.candidates(GROQ_LIST["data"], {"allow": ["(unclosed"]}), [])
 
     def test_odd_ids_are_skipped(self):
         rows = [{"id": "openai/gpt-oss-120b; rm -rf"}, {"id": "x" * 300}, {"id": None}, "not a dict"]
         self.assertEqual(oc.candidates(rows, {"allow": ["."]}), [])
 
-    def test_models_for_puts_smoked_picks_first_then_pinned(self):
-        prov = shipped("groq")
-        cache = {"providers": {"groq": {"picked": [{"id": "openai/gpt-oss-240b"}, {"id": "openai/gpt-oss-20b"},
-                                                    {"id": "priced", "price_in": 1}],
-                                        "smoke": {"openai/gpt-oss-240b": {"ok": True}, "priced": {"ok": True},
-                                                  "openai/gpt-oss-20b": {"ok": False, "ts": 0}}}}}
-        ids = [m["id"] for m in oc.models_for(prov, cache)]
-        self.assertEqual(ids, ["openai/gpt-oss-240b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"])
-        self.assertEqual([m["id"] for m in oc.models_for(prov, cache, use_catalog=False)],
-                         ["openai/gpt-oss-120b", "openai/gpt-oss-20b"])
-        self.assertEqual([m["id"] for m in oc.models_for(prov, None)], ["openai/gpt-oss-120b", "openai/gpt-oss-20b"])
+    def test_family_and_version(self):
+        self.assertEqual(oc.family("qwen/qwen3.8-27b"), oc.family("qwen/qwen4-32b"))
+        self.assertEqual(oc.family("openai/gpt-oss-120b"), oc.family("openai/gpt-oss-2-120b"))
+        self.assertNotEqual(oc.family("openai/gpt-oss-120b"), oc.family("qwen/qwen4-32b"))
+        self.assertGreater(oc.version("qwen/qwen4-32b"), oc.version("qwen/qwen3.8-27b"))
 
-    def test_due_once_a_day(self):
-        cache = {"providers": {"groq": {"tried": 1000.0}}}
-        self.assertFalse(oc.due(cache, "groq", 1000.0 + 3600))
+    def test_challengers(self):
+        prov = shipped("groq")
+        rows = [{"id": i, "context_window": 131072, "created": c} for i, c in
+                (("openai/gpt-oss-120b", 10), ("openai/gpt-oss-20b", 10), ("qwen/qwen3.8-27b", 12),
+                 ("qwen/qwen4-32b", 5), ("newlab/chat-1-200b", 20), ("oldlab/chat-1-200b", 3))]
+        got = {e["id"]: (e["why"], e["against"]) for e in oc.challengers(rows, prov["catalog"], prov["models"])}
+        self.assertEqual(got, {"qwen/qwen4-32b": ("family", "qwen/qwen3.8-27b"),        # a higher version
+                               "newlab/chat-1-200b": ("new", "openai/gpt-oss-120b")})    # came out later
+        self.assertEqual([e["id"] for e in oc.challengers(rows, prov["catalog"], prov["models"], {"qwen/qwen4-32b"})],
+                         ["newlab/chat-1-200b"])
+
+    def test_models_for_puts_chosen_ones_first_then_pinned_without_the_gone(self):
+        prov = shipped("groq")
+        row = {"picked": [{"id": "openai/gpt-oss-240b"}, {"id": "openai/gpt-oss-20b"}, {"id": "priced", "price_in": 1},
+                          {"id": "never/tested"}],
+               "smoke": {"openai/gpt-oss-240b": {"ok": True}, "priced": {"ok": True}}}
+        cache = {"providers": {"groq": row}}
+        rest = [m for m in PINNED if m != "openai/gpt-oss-20b"]
+        self.assertEqual([m["id"] for m in oc.models_for(prov, cache)],
+                         ["openai/gpt-oss-240b", "openai/gpt-oss-20b"] + rest)
+        self.assertEqual([m["id"] for m in oc.models_for(prov, cache, use_catalog=False)], PINNED)
+        self.assertEqual([m["id"] for m in oc.models_for(prov, None)], PINNED)
+        row["gone"] = {"openai/gpt-oss-240b": 1}
+        self.assertEqual([m["id"] for m in oc.models_for(prov, cache)][0], "openai/gpt-oss-20b")
+        row["gone"] = {i: 1 for i in PINNED + ["openai/gpt-oss-240b"]}
+        self.assertTrue(oc.models_for(prov, cache))             # all gone: tried, not left with nothing
+
+    def test_real_limits_win_over_the_written_ones(self):
+        prov = shipped("groq")
+        with tempfile.TemporaryDirectory() as d:
+            path = oc.cache_path(Path(d))
+            head = {"x-ratelimit-limit-requests": "1000", "x-ratelimit-limit-tokens": "6000"}
+            oc.note_limits(path, prov, PINNED[0], head)
+            stamp = path.stat().st_mtime_ns
+            oc.note_limits(path, prov, PINNED[0], head)               # the same again: nothing is written
+            oc.note_limits(path, prov, PINNED[0], {"x-ratelimit-limit-tokens": "junk"})
+            self.assertEqual(path.stat().st_mtime_ns, stamp)
+            first, second = oc.models_for(prov, oc.load(path))[:2]
+        self.assertEqual((first["daily_limit"], first["tokens_per_minute"]), (1000, 6000))
+        self.assertEqual(second["daily_limit"], prov["models"][1]["daily_limit"])
+
+    def test_due_once_a_month_and_the_next_day_after_a_failure(self):
+        cache = {"providers": {"groq": {"next": 1000.0 + oc.REFRESH_S}}}
+        self.assertFalse(oc.due(cache, "groq", 1000.0 + 86_400))
         self.assertTrue(oc.due(cache, "groq", 1000.0 + oc.REFRESH_S))
-        self.assertTrue(oc.due(cache, "gemini", 0))
+        self.assertTrue(oc.due({"providers": {"groq": {"tried": 5.0}}}, "groq", 6.0))    # a row from the daily reading
+        self.assertTrue(oc.due(cache, "other", 0))
+        self.assertTrue(oc.due({"providers": {"groq": {"next": 10 ** 12}}}, "groq", 1000.0))   # the clock was wrong
 
 
 class _Env(unittest.TestCase):
@@ -173,7 +206,7 @@ class _Env(unittest.TestCase):
         self.bg = bg.start()
         self.addCleanup(bg.stop)
         self.usage = relay_core.Usage(self.dir / "usage.db")
-        self.keys = {"GROQ_API_KEY": "fake-groq-KEY-000", "OPENROUTER_API_KEY": "fake-or-KEY-000"}
+        self.keys = {"GROQ_API_KEY": "fake-groq-KEY-000"}
 
     def cfg(self, *names, **over):
         provs = []
@@ -193,92 +226,20 @@ class _Env(unittest.TestCase):
         return oc.load(oc.cache_path(self.dir))
 
 
-class Refresh(_Env):
-    def test_reads_lists_smokes_new_picks_once_and_caches(self):
-        STATE["models"] = {"groq": (200, GROQ_LIST), "openrouter": (200, OPENROUTER_LIST)}
-        lines = self.refresh(self.cfg("groq", "openrouter"), now=10_000.0)
-        self.assertIn("groq: 7 listed, using openai/gpt-oss-240b, openai/gpt-oss-20b", lines)
-        gets = [h for h in STATE["hits"] if h[0] == "GET"]
-        self.assertEqual(sorted(h[1] for h in gets), ["/groq/models", "/openrouter/models"])
-        smokes = [h[2] for h in STATE["hits"] if h[0] == "POST"]
-        self.assertEqual(sorted(smokes), sorted(["openai/gpt-oss-240b", "openai/gpt-oss-20b",
-                                                 "deepseek/deepseek-v5:free", "nvidia/nemotron-4-nano-30b:free"]))
-        row = self.cache()["providers"]["groq"]
-        self.assertTrue(row["ok"])
-        self.assertTrue(row["smoke"]["openai/gpt-oss-240b"]["ok"])
-        # a second refresh the same day reads nothing; force reads again but never smokes a model twice
-        STATE["hits"].clear()
-        self.refresh(self.cfg("groq", "openrouter"), now=10_100.0)
-        self.assertEqual(STATE["hits"], [])
-        self.refresh(self.cfg("groq", "openrouter"), now=10_200.0, force=True)
-        self.assertEqual([h[0] for h in STATE["hits"]], ["GET", "GET"])
-
-    def test_smoke_sends_only_the_fixed_line_and_counts_in_usage(self):
-        STATE["models"] = {"groq": (200, GROQ_LIST)}
-        seen = []
-        real = offload.call
-
-        def caller(prov, model, key, messages, *a):
-            seen.append([m["content"] for m in messages])
-            return real(prov, model, key, messages, *a)
-        offload.refresh_catalog(self.cfg("groq"), key_lookup=self.keys.get, usage=self.usage, caller=caller)
-        self.assertTrue(seen)
-        self.assertTrue(all(s == [offload.LIVE_TEST_TEXT] for s in seen))
-        self.assertEqual(self.usage.count_today("groq"), len(seen))
-
-    def test_failed_smoke_keeps_the_model_out(self):
-        STATE["models"] = {"groq": (200, GROQ_LIST)}
-        STATE["chat"]["openai/gpt-oss-240b"] = (500, "")
-        self.refresh(self.cfg("groq"))
-        o = offload.Offloader(self.cfg("groq"), usage=self.usage, key_lookup=self.keys.get,
-                              store=offload.Store(self.dir / "offload.db"))
-        ids = [m["id"] for _p, m, _k in o.candidates()]
-        self.assertNotIn("openai/gpt-oss-240b", ids)
-        self.assertEqual(ids[0], "openai/gpt-oss-20b")          # the smoked fast pick, then the pinned ones
-        self.assertIn("openai/gpt-oss-120b", ids)
-
-    def test_list_failure_keeps_old_picks_and_waits_a_day(self):
-        STATE["models"] = {"groq": (200, GROQ_LIST)}
-        self.refresh(self.cfg("groq"), now=1_000.0)
-        STATE["models"] = {"groq": (500, {"error": "down"})}
-        lines = self.refresh(self.cfg("groq"), now=1_000.0 + oc.REFRESH_S)
-        self.assertIn("list not read", " ".join(lines))
-        row = self.cache()["providers"]["groq"]
-        self.assertFalse(row["ok"])
-        self.assertEqual(row["picked"][0]["id"], "openai/gpt-oss-240b")
-        STATE["hits"].clear()
-        self.refresh(self.cfg("groq"), now=1_000.0 + oc.REFRESH_S + 60)
-        self.assertEqual(STATE["hits"], [])
-
-    def test_no_key_no_request_and_switch_off(self):
-        STATE["models"] = {"groq": (200, GROQ_LIST)}
-        lines = offload.refresh_catalog(self.cfg("groq"), key_lookup={}.get, usage=self.usage)
-        self.assertIn("groq: no key, list not read", lines)
-        lines = self.refresh(self.cfg("groq", catalog=False))
-        self.assertIn("switched off", lines[0])
-        self.assertEqual(STATE["hits"], [])
-
-    def test_a_paid_provider_list_is_never_read(self):
-        cfg = self.cfg("groq")
-        cfg["offload"]["providers"][0]["paid"] = True
-        STATE["models"] = {"groq": (200, GROQ_LIST)}
-        self.refresh(cfg)
-        self.assertEqual(STATE["hits"], [])
-
-    def test_key_never_in_lines_or_cache(self):
-        STATE["models"] = {"groq": (401, {"error": "bad key fake-groq-KEY-000"})}
-        lines = self.refresh(self.cfg("groq"))
-        self.assertNotIn("fake-groq-KEY-000", " ".join(lines))
-        self.assertNotIn("fake-groq-KEY-000", oc.cache_path(self.dir).read_text(encoding="utf-8"))
-
-
 class Chain(_Env):
-    def test_new_model_first_then_falls_through_to_pinned(self):
-        STATE["models"] = {"groq": (200, GROQ_LIST)}
-        self.refresh(self.cfg("groq"))
-        o = offload.Offloader(self.cfg("groq"), usage=self.usage, key_lookup=self.keys.get,
-                              store=offload.Store(self.dir / "offload.db"))
-        STATE["hits"].clear()
+    def pick(self, mid="openai/gpt-oss-240b"):
+        def fn(row):
+            row.update(picked=[{"id": mid, "context_tokens": 131072, "strength": "strong"}],
+                       smoke={mid: {"ok": True, "ts": 1}}, next=10 ** 12)
+        oc.change(oc.cache_path(self.dir), "groq", fn)
+
+    def offloader(self, cfg):
+        return offload.Offloader(cfg, usage=self.usage, key_lookup=self.keys.get,
+                                 store=offload.Store(self.dir / "offload.db"))
+
+    def test_the_chosen_model_first_then_falls_through_to_pinned(self):
+        self.pick()
+        o = self.offloader(self.cfg("groq"))
         STATE["chat"]["openai/gpt-oss-240b"] = (200, '[{"fruit": "apple", "qty": 3}]')
         res = o.run({"task": TASK})
         self.assertTrue(res["offloaded"], res)
@@ -291,24 +252,35 @@ class Chain(_Env):
         self.assertTrue(res["offloaded"], res)
         self.assertNotEqual(res["model"], "openai/gpt-oss-240b")
 
-    def test_a_config_from_a_test_never_starts_a_refresh(self):
-        offload.Offloader(self.cfg("groq"), usage=self.usage, key_lookup=self.keys.get,
-                          store=offload.Store(self.dir / "offload.db")).candidates()
+    def test_a_retired_model_is_left_out_and_a_check_is_due_at_once(self):
+        self.pick()
+        STATE["chat"]["openai/gpt-oss-240b"] = (404, "")
+        STATE["chat"]["openai/gpt-oss-120b"] = (200, '[{"fruit": "apple", "qty": 3}]')
+        res = self.offloader(self.cfg("groq")).run({"task": TASK})
+        self.assertEqual(res["model"], "openai/gpt-oss-120b")
+        self.assertIn("openai/gpt-oss-240b", self.cache()["providers"]["groq"]["gone"])
+        self.assertTrue(oc.due(self.cache(), "groq"))
+        self.assertIsNone(self.usage.blocked_reason("groq", "*"))      # the key is fine, only the model is gone
+
+    def test_a_config_from_a_test_never_starts_a_check(self):
+        self.offloader(self.cfg("groq")).candidates()
         self.bg.assert_not_called()
 
-    def test_the_real_config_starts_one_background_refresh_when_stale(self):
+    def test_the_real_config_starts_one_background_check_when_due(self):
         with mock.patch.object(offload, "load_config", return_value=self.cfg("groq")):
-            o = offload.Offloader(None, usage=self.usage, key_lookup=self.keys.get,
-                                  store=offload.Store(self.dir / "offload.db"))
-            o.candidates()
+            self.offloader(None).candidates()
         self.bg.assert_called_once()
 
     def test_catalog_off_uses_pinned_only(self):
-        STATE["models"] = {"groq": (200, GROQ_LIST)}
-        self.refresh(self.cfg("groq"))
-        o = offload.Offloader(self.cfg("groq", catalog=False), usage=self.usage, key_lookup=self.keys.get,
-                              store=offload.Store(self.dir / "offload.db"))
-        self.assertEqual([m["id"] for _p, m, _k in o.candidates()], ["openai/gpt-oss-120b", "openai/gpt-oss-20b"])
+        self.pick()
+        self.assertEqual([m["id"] for _p, m, _k in self.offloader(self.cfg("groq", catalog=False)).candidates()], PINNED)
+
+    def test_too_much_for_one_minute_goes_to_claude_with_the_reason(self):
+        big = "Summarise this text:\n```\n" + "The river rose in spring and fell in autumn. " * 1200 + "\n```"
+        res = self.offloader(self.cfg("groq")).run({"task": big})
+        self.assertFalse(res["offloaded"], res)
+        self.assertIn("tokens a minute", res["reason"])
+        self.assertEqual(STATE["hits"], [])
 
 
 if __name__ == "__main__":

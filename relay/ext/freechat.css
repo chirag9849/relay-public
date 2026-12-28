@@ -97,7 +97,6 @@ button.fc-sure { border-color: var(--sui-warn); color: #ffd9cf; }
 .fc-who { font-size: 12px; color: var(--sui-dim); margin-bottom: 2px; }
 .fc-text { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .fc-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 6px; font-size: 12px; color: var(--sui-dim); }
-.fc-meta button { font-size: 12px; padding: 3px 9px; }
 .fc-refused { margin-top: 6px; color: #ffc9c9; font-size: 13px; }
 
 .fc-status {

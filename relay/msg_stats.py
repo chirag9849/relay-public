@@ -38,10 +38,12 @@ It writes data/msg_stats.json on that PC only; its judging calls go through judg
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import random
 import time
+from datetime import datetime
 from pathlib import Path
 
 import budget
@@ -60,11 +62,19 @@ CLICK_SOURCE = {"code": "claude-code", "extension": "chat-web", "desktop": "chat
 CLICK_SLACK_S, CLICK_WINDOW_S = 5.0, 900.0     # a click goes to a message sent up to 15 minutes after it
 
 
+_FOUND: dict = {}       # (projects, session) -> its chat file
+
+
 def find_transcript(session: str, projects: Path = PROJECTS) -> Path | None:
     if not session:
         return None
-    hits = sorted(Path(projects).glob(f"*/{session}.jsonl"))
-    return hits[0] if hits else None
+    found = _FOUND.get((projects, session))
+    if found is None or not found.is_file():             # looking through every project folder took 16 ms, 3 times a pick
+        hits = sorted(Path(projects).glob(f"*/{session}.jsonl"))
+        found = hits[0] if hits else None
+        if found:
+            _FOUND[projects, session] = found
+    return found
 
 
 def _real_prompt(d: dict) -> tuple[str, bool] | None:
@@ -120,19 +130,89 @@ def _note_followed(data_dir, learn, rows: list) -> None:
         r["followed"] = followed(r["pick"], r["pick_effort"], r["used"], r.get("used_effort"))
 
 
+TOKENS = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "output_tokens")
+_CHATS: dict = {}       # chat file -> what was read of it so far (_chat); only the chats of the last pass
+
+
 def turns(data: bytes) -> list[dict]:
     """[{prompts, start, end, model, requests, tools, stop}] for each job; end = where the next one starts. A message
     sent while Claude was working joins the job it was sent into (judging half a job saw an unfinished reply, 28 Nov).
     stop = the last reply line's stop_reason ("tool_use": Claude had not finished there)."""
-    out, pos = [], 0
-    for raw in data.splitlines(keepends=True):
-        start, pos = pos, pos + len(raw)
+    return _scan(io.BytesIO(data), _unread())["turns"]
+
+
+def _unread() -> dict:
+    """turns; pos: the next byte to read; size; mark: the last bytes read; lines read, timed: (line, time) of the last
+    one with a time; private: where the chat became someone else's (judge.private_line)."""
+    return {"turns": [], "pos": 0, "size": 0, "mark": b"", "lines": 0, "timed": None, "private": None}
+
+
+def _chat(path: Path) -> dict:
+    """What a chat file holds, without its text beyond his own messages. A pass every ten minutes read a gigabyte of
+    chats whole and kept it in memory (28 Dec 2026), so: line by line, and only what was added since the last look.
+    A file that was rewritten is read again from the start."""
+    st = path.stat()
+    now, chat = (st.st_size, st.st_mtime_ns), _CHATS.get(path)
+    if chat and chat["seen"] == now:
+        return chat
+    with open(path, "rb") as f:
+        if chat:
+            f.seek(chat["pos"] - len(chat["mark"]))
+            if f.read(len(chat["mark"])) != chat["mark"]:
+                chat = None
+        if not chat:
+            chat = _unread()
+            f.seek(0)
+        _CHATS.pop(path, None)      # stored again only after a full scan: half of one breaks the next seek
+        _scan(f, chat)
+    chat["seen"] = now
+    _CHATS[path] = chat
+    return chat
+
+
+def _quiet(chat: dict, now: float, quiet_s: float) -> bool:
+    """judge.quiet, from what _scan noted."""
+    n, when = chat["timed"] or (0, 0.0)
+    return chat["lines"] - n >= 200 or now - when >= quiet_s
+
+
+def _turn_text(path: Path, chat: dict, n: int, context_chars: int) -> dict | None:
+    """judge.read_turn for job n, reading only that job and as many before it as the context needs."""
+    jobs, back = chat["turns"], 1
+    while True:
+        first = max(0, n - back)
+        got = judge.read_turn(path, context_chars, upto=jobs[n]["end"], start=jobs[first]["start"] if first else 0)
+        if not got or not first or len(got["context"]) >= context_chars:
+            break
+        back *= 4
+    if got and chat["private"] is not None and chat["private"] < jobs[n]["end"]:
+        got["excluded"] = True
+    return got
+
+
+def _scan(lines, chat: dict) -> dict:
+    """Adds the lines of an open file, from chat["pos"] on, to chat."""
+    out, pos, raw = chat["turns"], chat["pos"], b""
+    for raw in lines:
         try:
             d = json.loads(raw)
         except ValueError:
-            continue
+            if not raw.endswith(b"\n"):
+                break                                    # still being written: read again next time
+            d = None
+        start, pos = pos, pos + len(raw)
+        chat["lines"] += 1
+        chat["mark"], raw = raw[-200:], b""
+        if out:
+            out[-1].pop("checks", None)                  # this job or what follows it changed
         if not isinstance(d, dict):
             continue
+        try:
+            chat["timed"] = chat["lines"], datetime.fromisoformat(d["timestamp"]).timestamp()
+        except (ValueError, KeyError, TypeError):
+            pass
+        if chat["private"] is None and judge.private_line(d):
+            chat["private"] = start
         got = _real_prompt(d)
         if got is not None:
             prompt, queued = got
@@ -142,7 +222,7 @@ def turns(data: bytes) -> list[dict]:
             if out:
                 out[-1]["end"] = start
             out.append({"prompts": [prompt], "start": start, "end": None, "model": None, "requests": {}, "tools": 0,
-                        "stop": None})
+                        "stop": None, "uuid": d.get("uuid")})
             continue
         msg = d.get("message")
         if not out or d.get("type") != "assistant" or d.get("isSidechain") or not isinstance(msg, dict):
@@ -159,10 +239,11 @@ def turns(data: bytes) -> list[dict]:
             if isinstance(b, dict) and b.get("type") == "tool_use":
                 out[-1]["tools"] += 1
         if msg.get("usage"):
-            out[-1]["requests"][mid or f"line{start}"] = msg["usage"]   # the last line of a message wins
+            out[-1]["requests"][mid or f"line{start}"] = {k: msg["usage"].get(k) for k in TOKENS}   # the last line of a message wins
+    chat["pos"], chat["size"] = pos, pos + len(raw)
     if out:
-        out[-1]["end"] = len(data)
-    return out
+        out[-1]["end"] = chat["size"]
+    return chat
 
 
 def price(fam: str, requests: dict) -> float:
@@ -340,7 +421,7 @@ def _note_used(learn, row: dict, task_ids: list) -> None:
 def build(data_dir, learn, cfg, **kw) -> dict | None:
     """The stats rows; judges what still needs it, up to `limit` calls (none: the week's money decides). None
     when another judge pass holds the lock: this one is skipped."""
-    with judge.only_one(data_dir) as free:
+    with judge.only_one(data_dir) as free, learn.kept_open():
         return _build(data_dir, learn, cfg, **kw) if free else None
 
 
@@ -388,10 +469,10 @@ def _build(data_dir, learn, cfg, projects: Path = PROJECTS, post=None, now: floa
             rows.append(row)
         if t["session"] not in cache:
             path = find_transcript(t["session"], projects)
-            data = path.read_bytes() if path else b""
-            tl = turns(data)
-            cache[t["session"]] = {"tl": tl, "path": str(path) if path else "", "cursor": 0, "size": len(data),
-                                   "data": data, "quiet": judge.quiet(data, now, float(o["quiet_s"])),
+            chat = _chat(path) if path else _unread()
+            tl = chat["turns"]
+            cache[t["session"]] = {"tl": tl, "path": path, "cursor": 0, "size": chat["size"], "chat": chat,
+                                   "quiet": _quiet(chat, now, float(o["quiet_s"])),
                                    "flat": [(i, p) for i, tn in enumerate(tl) for p in tn["prompts"]]}
         c = cache[t["session"]]
         hit = next((k for k in range(c["cursor"], len(c["flat"])) if _matches(t, c["flat"][k][1])), None)
@@ -406,11 +487,14 @@ def _build(data_dir, learn, cfg, projects: Path = PROJECTS, post=None, now: floa
         row["pick"] = t["pick"] = pick
         row["verdict"] = "unknown" if pick else "pick unknown"
         assigned.append((t, row, c["flat"][hit][0]))
+    for path in set(_CHATS) - {c["path"] for c in cache.values()}:
+        del _CHATS[path]
     # one job can hold several messages (sent while Claude worked): its cost is split, it is judged once per pick
     jobs: dict = {}
     for t, _row, ti in assigned:
         jobs.setdefault((t["session"], ti), []).append(t["task"])
     done: dict = {}
+    settings = _settings(o)
     for t, row, ti in assigned:
         c = cache[t["session"]]
         turn, pick = c["tl"][ti], t["pick"]
@@ -449,15 +533,20 @@ def _build(data_dir, learn, cfg, projects: Path = PROJECTS, post=None, now: floa
         if running or queued.intersection(job):
             row["verdict"] = "pending"
             continue
-        head = json.loads(c["data"][turn["start"]:].split(b"\n", 1)[0])
-        job_key = f"{t['session']}:{head.get('uuid') or turn['start']}"           # as judge.job_of names it
+        job_key = f"{t['session']}:{turn['uuid'] or turn['start']}"               # as judge.job_of names it
         if judge.asked(log_rows, job, pick, now) or job_key in judge.paid_jobs(log_rows):
             done[key] = row["verdict"] = "unknown"
             continue
-        rt = judge.read_turn(c["path"], int(o["context_chars"]), upto=turn["end"])
         item = {"task": t["task"], "model": used, "session": t["session"]}
-        task_row = {"category": None, "sensitive": t["sensitive"], "source": "claude-code"}
-        todo = None if judge.skip_reason(item, rt, task_row, hook_state, o) else judge.plan(rt, used, pick, o)
+        rt, checks = None, turn.setdefault("checks", {})    # what can be checked, until the job or a setting changes
+        excluded = ((hook_state.get("sessions") or {}).get(t["session"]) or {}).get("excluded")
+        ask = (pick, t["sensitive"], bool(excluded), settings)
+        if ask not in checks:
+            rt = _turn_text(c["path"], c["chat"], ti, int(o["context_chars"]))
+            task_row = {"category": None, "sensitive": t["sensitive"], "source": "claude-code"}
+            checks[ask] = (None if judge.skip_reason(item, rt, task_row, hook_state, o)
+                           else judge.plan(rt, used, pick, o))
+        todo = checks[ask]
         if todo is None or todo[1] != pick:              # nothing grounded can be said about the pick
             done[key] = row["verdict"] = "unknown"
             continue
@@ -469,6 +558,7 @@ def _build(data_dir, learn, cfg, projects: Path = PROJECTS, post=None, now: floa
         if (limit <= 0 or not judge.log_writable(data_dir)
                 or not judge.affordable(o, judge.worst_usd(o, todo[0], used, pick), now)):
             continue
+        rt = rt or _turn_text(c["path"], c["chat"], ti, int(o["context_chars"]))
         spend = judge.spender(data_dir, pool_cfg, now, {"task": t["task"], "candidate": pick, "job": job_key,
                                                         "via": "msg_stats"})
         res = judge.judge_one(item, rt, o, post, rng, spend, pick=pick)
@@ -506,6 +596,15 @@ def _build(data_dir, learn, cfg, projects: Path = PROJECTS, post=None, now: floa
             "rows": sorted(older + rows + chat, key=lambda r: r.get("ts", 0))}
 
 
+def _settings(o: dict) -> str:
+    """Everything outside the chat that decides whether a job can be checked."""
+    try:
+        import privacy
+        return repr((sorted(o.items()), privacy.load_terms()))
+    except ImportError:
+        return repr(sorted(o.items()))
+
+
 def _previous(data_dir) -> list:
     try:
         return list(json.loads((judge._data_dir(data_dir) / OUT_NAME).read_text(encoding="utf-8"))["rows"])
@@ -529,7 +628,7 @@ def write(data_dir, stats: dict) -> Path:
 def update(data_dir, learn, cfg, **kw) -> dict | None:
     """One pass for the judge Worker: build (judging within the daily limit) and write the file. None, and nothing
     written, while another judge pass holds the lock."""
-    with judge.only_one(data_dir) as free:
+    with judge.only_one(data_dir) as free, learn.kept_open():
         if not free:
             return None
         stats = _build(data_dir, learn, cfg, **kw)

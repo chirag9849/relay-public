@@ -89,7 +89,7 @@ VARIANTS = ({}, {"public_ok": True}, {"private": True}, {"private": False, "publ
 
 def every_provider() -> list[dict]:
     off = SHIPPED["offload"]
-    # a provider with no pinned model (Cerebras: models come only from its catalog) cannot run in this catalog-off set-up
+    # a provider with no pinned model (models only from its catalog) cannot run in this catalog-off set-up
     return [p for p in off["providers"] if isinstance(p, dict) and p.get("models")]
 
 
@@ -158,8 +158,8 @@ class EveryProviderBehindTheGate(_Env):
     def test_corpus_is_large(self):
         self.assertGreaterEqual(len(HOSTILE), 546 + 20)
         self.assertGreaterEqual(len(FIELDS), 48)
-        self.assertEqual(len(every_provider()), len({p["name"] for p in every_provider()}))
-        self.assertGreaterEqual(len(every_provider()), 4)
+        self.assertEqual([p["name"] for p in every_provider()], ["groq"])      # one provider since rule 250
+        self.assertGreaterEqual(len(every_provider()[0]["models"]), 3)
         self.assertTrue(all(offload.is_free(p, m) for p in every_provider() for m in p["models"]))
 
     def test_safe_task_reaches_every_provider(self):
@@ -255,15 +255,16 @@ KNOWN_NET = {
     "hooks/turn_done_hook.py": {"post"},
     "judge.py": {"default_post.post.opener"},
     "key_change.py": {"test_key"},          # one fixed "hi", 1 token out, tests a new key before saving it (as the installers)
-    "free_keys.py": {"test_key"},           # rule 235: one free key check per new Groq / Gemini / OpenRouter key (no text, no tokens)
+    "free_keys.py": {"test_key"},           # rule 235: one free key check per new Groq key (no text, no tokens)
     "learning_switch.py": {"refresh"},
     "message_share.py": {"_post"},
     "offload.py": {"_http", "_http.cut"},
-    "relay.py": {"_open"},
+    "relay.py": {"_open", "_ask_once"},     # _ask_once: this PC only, a closed-port look before _open; it sends nothing
     "server.py": {"RelayHTTPServer.server_bind", "RelayHTTPServer6"},
     "shared_learning.py": {"SharedLearning.__init__", "SharedLearning.sync", "SharedLearning.sync_savings",
                            "SharedLearning.sync_friend_stats"},     # counts only, friends' PCs, 4 Dec 2026 (rule 117)
     "smart_route.py": {"_post.work"},
+    "update_notice.py": {"check_public"},   # rule 253: one GET a day to GitHub's releases page, nothing about the person
     "updater.py": {"fetch"},
 }
 
@@ -391,7 +392,7 @@ class OnlyOneWayOut(unittest.TestCase):
 
     def test_every_catalog_host_is_allowed_and_nothing_else(self):
         for prov in every_provider():
-            url = offload.provider_url(prov, {"CLOUDFLARE_ACCOUNT_ID": "acct0"}.get)
+            url = offload.provider_url(prov, {}.get)
             offload._target(url + "/chat/completions")                    # raises when not allowed
         for bad in ("https://api.groq.com.evil.example/x", "https://evil.example/api.groq.com",
                     "https://bedrock-runtime.us-west-2.amazonaws.com/x", "https://api.deepseek.com/x",

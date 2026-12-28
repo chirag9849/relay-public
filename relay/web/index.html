@@ -117,6 +117,13 @@ a { color: var(--accent); }
   background: var(--error-bg); border-bottom: 1px solid var(--error-border);
 }
 
+/* a new version is out */
+.update {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 16px; font-size: 14px;
+  background: var(--user-bg); border-bottom: 1px solid var(--accent);
+}
+.update span { margin-right: auto; font-weight: 600; }
+
 /* conversation */
 #log { flex: 1; overflow-y: auto; padding: 16px; scroll-behavior: auto; }
 .inner { max-width: 860px; margin: 0 auto; }
@@ -246,6 +253,12 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
 </style>
 </head>
 <body>
+<div class="update" id="updateStrip" role="status" hidden>
+  <span id="updateText"></span>
+  <button type="button" class="btn small primary" id="updateNow">Update now</button>
+  <a class="btn small primary" id="updatePage" target="_blank" rel="noopener noreferrer" hidden>Open the download page</a>
+  <button type="button" class="btn small" id="updateLater">Later</button>
+</div>
 <header class="top">
   <h1>Relay</h1>
   <div class="chips" role="group" aria-label="Model status">
@@ -270,7 +283,7 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
       <p>Relay sends each question to the cheapest model that can handle it well:</p>
       <ul>
         <li><strong>Local</strong>: the model on this PC. Free, private, works offline.</li>
-        <li><strong>Cloud</strong>: free cloud tiers (Gemini, OpenRouter, Groq) when the task needs more.</li>
+        <li><strong>Cloud</strong>: a free model online (Groq) when the task needs more.</li>
         <li><strong>Claude</strong>: never called automatically. Relay prepares a prompt you can paste into Claude.</li>
       </ul>
       <p>Pick a tier below, or start a message with <code>/local</code>, <code>/cloud</code> or <code>/claude</code>. Turn on <strong>Private</strong> to keep everything on this PC.</p>
@@ -476,7 +489,9 @@ if (typeof document !== "undefined") (function app() {
     newChat: $("newChat"), setup: $("setup"), setupBody: $("setupBody"), setupClose: $("setupClose"),
     setupRefresh: $("setupRefresh"), chipLocal: $("chipLocal"), chipCloud: $("chipCloud"),
     chipClaude: $("chipClaude"), localValue: $("chipLocalValue"), cloudValue: $("chipCloudValue"),
-    claudeValue: $("chipClaudeValue"), statusNote: $("statusNote")
+    claudeValue: $("chipClaudeValue"), statusNote: $("statusNote"),
+    updateStrip: $("updateStrip"), updateText: $("updateText"), updateNow: $("updateNow"), updatePage: $("updatePage"),
+    updateLater: $("updateLater")
   };
 
   let messages = [];
@@ -600,7 +615,7 @@ if (typeof document !== "undefined") (function app() {
       ta.style.position = "fixed";
       ta.style.top = "-1000px";
       ta.style.opacity = "0";
-      document.body.appendChild(ta);
+      (document.querySelector("dialog[open]") || document.body).appendChild(ta);
       ta.select();
       const ok = document.execCommand("copy");
       ta.remove();
@@ -1191,6 +1206,85 @@ if (typeof document !== "undefined") (function app() {
     if (typeof d.close === "function") d.close(); else d.removeAttribute("open");
   }
 
+  /* ---------- a new version (GET /api/update): "Update now" or "Later" (a day) */
+  const LATER_KEY = "relay.update.later";
+  const UPDATE_GIVE_UP_MS = 5 * 60 * 1000;
+  let newest = "";
+  let updating = false;
+
+  function sentence(s) {
+    s = str(s) || "no reason given";
+    return s.charAt(0).toUpperCase() + s.slice(1) + (/[.!?]$/.test(s) ? "" : ".");
+  }
+
+  async function getUpdate() {
+    try {
+      const res = await fetch("/api/update", { cache: "no-store" });
+      return res.ok ? await res.json() : null;
+    } catch (e) { return null; }
+  }
+
+  async function refreshUpdate() {
+    if (updating) return;
+    const got = await getUpdate();
+    if (!got || updating) return;
+    newest = str(got.newest);
+    let later = {};
+    try { later = JSON.parse(storeGet(LATER_KEY) || "{}") || {}; } catch (e) { /* ask again */ }
+    const show = !!newest && !!(got.can_update || got.page) && !(later.version === newest && later.until > Date.now());
+    els.updateText.textContent = show ? "Relay " + newest + " is ready." : "";
+    els.updateNow.hidden = !got.can_update;
+    els.updateLater.hidden = false;
+    els.updatePage.hidden = !got.page;
+    if (got.page) els.updatePage.href = safeUrl(got.page);
+    els.updateStrip.hidden = !show;
+    if (got.updating && newest) watchUpdate();
+  }
+
+  function updateFailed(text) {
+    updating = false;
+    els.updateText.textContent = text;
+    els.updateNow.disabled = false;
+    els.updateNow.hidden = els.updateLater.hidden = false;
+  }
+
+  function watchUpdate() {
+    updating = true;
+    els.updateStrip.hidden = false;
+    els.updateText.textContent = "Updating, this page comes back by itself.";
+    els.updateNow.hidden = els.updateLater.hidden = true;
+    const since = Date.now();
+    let wentDown = false;
+    (async function again() {
+      const got = await getUpdate();
+      if (!got) wentDown = true;                                  // the installer has stopped Relay
+      else if (got.installed && !got.newest) { location.reload(); return; }
+      const waited = Date.now() - since;      // the half minute: Terminal on a Mac takes a moment to start the update
+      if (waited > UPDATE_GIVE_UP_MS || (got && !got.updating && !wentDown && waited > 30000)) {
+        updateFailed("The update did not finish. Open Relay on your Desktop and press Update.");
+        return;
+      }
+      setTimeout(again, 3000);
+    })();
+  }
+
+  async function updateNow() {
+    els.updateNow.disabled = true;
+    let res = null, data = null;
+    try {
+      res = await fetch("/api/update", { method: "POST", cache: "no-store" });
+      data = await res.json();
+    } catch (e) { /* reported below */ }
+    if (res && res.ok) watchUpdate();
+    else updateFailed(data && data.error ? sentence(data.error) : "Cannot reach Relay. Try again.");
+  }
+
+  els.updateNow.addEventListener("click", updateNow);
+  els.updateLater.addEventListener("click", function () {
+    storeSet(LATER_KEY, JSON.stringify({ version: newest, until: Date.now() + 24 * 3600 * 1000 }));
+    els.updateStrip.hidden = true;
+  });
+
   /* ---------- wiring */
   els.form.addEventListener("submit", onSubmit);
   els.input.addEventListener("keydown", function (e) {
@@ -1228,6 +1322,8 @@ if (typeof document !== "undefined") (function app() {
   refreshStatus();
   setInterval(refreshStatus, 30000);
   els.input.focus();
+  refreshUpdate();
+  setInterval(refreshUpdate, 10 * 60 * 1000);
 })();
 </script>
 </body>

@@ -3,7 +3,8 @@
 The aim: shift things that are independent, that need no context and just need compute, to
 free cloud models, with no Claude at all for them, and bring the output back to Claude. 4 Dec 2026: free models only
 (no paid API, no Haiku through the API: cheap work inside Claude Code goes to Haiku helpers in the app), the newest
-free model of each provider found by itself (offload_catalog.py, refreshed at most once a day), a loose privacy rule
+free model of the provider found by itself (free_model_update.py, once a month since 28 Dec 2026, when Groq became the
+one provider), a loose privacy rule
 (names, phones, emails and addresses may go; secrets, health and money never) and the answer check on (invented numbers, links, names).
 
 How it works (one call):
@@ -15,7 +16,7 @@ How it works (one call):
        (data/usage.db, the same counts and blocks as the free cloud tier), strong models first for quality "good",
        fast ones first for "fast"; a provider that keeps failing this kind goes last
     -> call(): one OpenAI-compatible chat completion, no memory pack, no history, only the task; 429 and rate-limit
-       headers block that model in usage.db exactly like relay.py does; any failure falls to the next provider
+       headers block that model in usage.db exactly like relay.py does; any failure falls to the next model
     -> checks(): never empty, not cut off, plus Claude's own check (regex, JSON, JSON schema, "python compiles",
        must-contain), plus the answer check (answer_check(): no number, link, email or name the task did not have);
        a failed check retries once on another provider
@@ -206,14 +207,14 @@ _URL_VAR = re.compile(r"\{([A-Z][A-Z0-9_]*)\}")
 
 
 PROXY_ENV = "RELAY_OFFLOAD_PROXY_KEYS"
-PROXY_DEFAULT = ("groq", "gemini", "gemini-lite")
+PROXY_DEFAULT = ("groq",)
 PROXY_DUMMY = "relay-proxy-injects"
 
 
 def proxy_names() -> tuple[str, ...] | None:
     """Cloud chats (13 Dec 2026): RELAY_OFFLOAD_PROXY_KEYS says that the session's network proxy adds the real
     Authorization header, so the provider counts as keyed with a dummy value. "1", "true", "yes" = PROXY_DEFAULT
-    (Groq and Gemini); "all" = every provider; a comma list = exactly those provider names. Unset, "0", "false" or
+    (Groq); "all" = every provider; a comma list = exactly those provider names. Unset, "0", "false" or
     anything empty = None (keys as before)."""
     raw = str(os.environ.get(PROXY_ENV) or "").strip()
     low = raw.lower()
@@ -1155,8 +1156,8 @@ def saving_usd(family: str, answer_tokens: int, task_tokens: int, verdict: str |
 # --------------------------------------------------------------------------- calling a provider
 
 # Only these hosts ever get a task or a key (plain http only on this PC's loopback address, for tests).
-ALLOWED_HOSTS = ("api.groq.com", "api.cloudflare.com", "generativelanguage.googleapis.com", "openrouter.ai",
-                 "api.cerebras.ai")
+# Another provider = its entry in config.json plus its host here.
+ALLOWED_HOSTS = ("api.groq.com",)
 _LOOPBACK = ("127.0.0.1", "localhost", "::1")
 RETRY_CAP_S = 86_400.0
 ANSWER_MIN_BYTES = 256 * 1024
@@ -1293,6 +1294,9 @@ def _http(method: str, url: str, prov: dict, key: str, data: bytes | None, timeo
         conn.close()
 
 
+_THINKING = re.compile(r"\A\s*<think>.*?</think>\s*", re.S)
+
+
 def call(prov: dict, model: dict, key: str, messages: list[dict], max_tokens: int, timeout: float,
          url: str | None = None) -> dict:
     """One non-streaming OpenAI-compatible chat completion. Returns {text, finish, in_tokens, out_tokens, headers}.
@@ -1302,8 +1306,6 @@ def call(prov: dict, model: dict, key: str, messages: list[dict], max_tokens: in
     HTTP status."""
     import relay as relay_core
     PE = relay_core.ProviderError
-    if gemini_native(prov, url):
-        return _call_gemini_native(prov, model, key, messages, max_tokens, timeout, url)
     body = {"model": model["id"], "messages": messages, "stream": False,
             model.get("max_tokens_field") or "max_tokens": int(max_tokens)}
     if model.get("temperature", 0.2) is not None:
@@ -1325,18 +1327,19 @@ def call(prov: dict, model: dict, key: str, messages: list[dict], max_tokens: in
         content = "".join(p.get("text", "") for p in content if isinstance(p, dict) and isinstance(p.get("text"), str))
     if content is not None and not isinstance(content, str):
         raise PE("the answer text is not text", "error")
+    content = _THINKING.sub("", content or "")          # some models (Qwen) write their reasoning first
     usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
 
     def _n(v):
         return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v < 10_000_000 else None
-    return {"text": content or "", "finish": choices[0].get("finish_reason"),
+    return {"text": content, "finish": choices[0].get("finish_reason"),
             "in_tokens": _n(usage.get("prompt_tokens")), "out_tokens": _n(usage.get("completion_tokens")),
             "headers": headers}
 
 
 def _answer_json(status: int, headers: dict, raw: bytes) -> dict:
     """The answer's JSON object, or relay.ProviderError by the HTTP status and the error in the body (quota, auth,
-    model, error). Shared by the OpenAI-compatible call and the Gemini native call."""
+    model, too_big, error)."""
     import relay as relay_core
     PE = relay_core.ProviderError
     if 300 <= status < 400:
@@ -1351,6 +1354,8 @@ def _answer_json(status: int, headers: dict, raw: bytes) -> dict:
             raise PE(f"out of free quota (HTTP {status}){daily}", "quota", wait)
         if status in (401, 403):
             raise PE(f"key rejected (HTTP {status})", "auth")
+        if status == 413:                    # Groq: the prompt and the answer budget pass the limit for one minute
+            raise PE("too big for the free plan (HTTP 413)", "too_big")
         if status == 404:
             raise PE("model not found (HTTP 404)", "model")
         if status == 400 and relay_core.MODEL_MISSING_RE.search(detail) and not relay_core.CONTEXT_RE.search(detail):
@@ -1376,79 +1381,6 @@ def _answer_json(status: int, headers: dict, raw: bytes) -> dict:
     return data
 
 
-GEMINI_HOST = "generativelanguage.googleapis.com"
-_MODEL_ID_OK = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}")
-_GEMINI_FINISH = {"STOP": "stop", "MAX_TOKENS": "length"}
-
-
-def gemini_native(prov: dict, url: str | None = None) -> bool:
-    """True when a Gemini provider is called through its native generateContent API instead of the OpenAI-compatible
-    one: only while RELAY_OFFLOAD_PROXY_KEYS is set (a cloud chat, 13 Dec 2026). There the session's proxy adds the
-    key as x-goog-api-key, which the native API takes and the OpenAI-compatible one refuses. On the PC (no switch)
-    every provider stays OpenAI-compatible, exactly as before."""
-    try:
-        if proxy_names() is None:
-            return False
-        import urllib.parse
-        return (urllib.parse.urlsplit(url or str(prov.get("base_url") or "")).hostname or "").lower() == GEMINI_HOST
-    except Exception:
-        return False
-
-
-def _gemini_body(messages: list[dict], max_tokens: int, temperature) -> dict:
-    system, contents = [], []
-    for m in messages:
-        text = m.get("content")
-        if isinstance(text, list):
-            text = "".join(p.get("text", "") for p in text if isinstance(p, dict) and isinstance(p.get("text"), str))
-        text = str(text or "")
-        if m.get("role") == "system":
-            system.append(text)
-        else:
-            contents.append({"role": "model" if m.get("role") == "assistant" else "user", "parts": [{"text": text}]})
-    body = {"contents": contents, "generationConfig": {"maxOutputTokens": int(max_tokens)}}
-    if temperature is not None:
-        body["generationConfig"]["temperature"] = temperature
-    if system:
-        body["systemInstruction"] = {"parts": [{"text": "\n\n".join(system)}]}
-    return body
-
-
-def _call_gemini_native(prov: dict, model: dict, key: str, messages: list[dict], max_tokens: int, timeout: float,
-                        url: str | None = None) -> dict:
-    """call() for Gemini in a cloud chat: POST .../v1beta/models/<id>:generateContent (same _http: allowed host only,
-    no redirect, one time limit, a size cap). Thought parts are left out of the text."""
-    import relay as relay_core
-    PE = relay_core.ProviderError
-    mid = str(model.get("id") or "")
-    if not _MODEL_ID_OK.fullmatch(mid):
-        raise PE("model id refused", "model")
-    base = (url or str(prov.get("base_url") or "")).rstrip("/")
-    if base.endswith("/openai"):
-        base = base[: -len("/openai")]
-    target = f"{base}/models/{mid}:generateContent"
-    body = _gemini_body(messages, max_tokens, model.get("temperature", 0.2))
-    status, headers, raw = _http("POST", target, prov, key, json.dumps(body).encode("utf-8"), timeout,
-                                 max(ANSWER_MIN_BYTES, int(max_tokens) * 24))
-    data = _answer_json(status, headers, raw)
-    cands = data.get("candidates") or []
-    if not isinstance(cands, list) or not cands or not isinstance(cands[0], dict):
-        raise PE("no answer in the response", "error")
-    parts = (cands[0].get("content") or {}).get("parts") or []
-    if not isinstance(parts, list):
-        raise PE("the answer text is not text", "error")
-    text = "".join(p["text"] for p in parts if isinstance(p, dict) and isinstance(p.get("text"), str)
-                   and not p.get("thought"))
-    usage = data.get("usageMetadata") if isinstance(data.get("usageMetadata"), dict) else {}
-
-    def _n(v):
-        return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v < 10_000_000 else None
-    reason = str(cands[0].get("finishReason") or "")
-    return {"text": text, "finish": _GEMINI_FINISH.get(reason, reason.lower() or None),
-            "in_tokens": _n(usage.get("promptTokenCount")), "out_tokens": _n(usage.get("candidatesTokenCount")),
-            "headers": headers}
-
-
 def list_models(prov: dict, key: str, url: str | None = None, timeout: float = 20) -> list[dict]:
     """The provider's model list (GET <base_url>/models, OpenAI-compatible: {"data": [...]}). Sends no user text,
     only the key. Raises relay.ProviderError like call()."""
@@ -1459,9 +1391,6 @@ def list_models(prov: dict, key: str, url: str | None = None, timeout: float = 2
         target = (url or prov["base_url"]).rstrip("/") + "/models"
     except KeyError:
         raise PE("provider address refused (KeyError)", "error")
-    native = gemini_native(prov, url)
-    if native:       # the native list (cloud chats): .../v1beta/models, names "models/<id>"
-        target = target.replace("/openai/models", "/models") + "?pageSize=200"
     status, headers, raw = _http("GET", target, prov, key, None, timeout, oc.LIST_MAX_BYTES)
     if 300 <= status < 400:
         raise PE(f"redirect (HTTP {status}) not followed", "error")
@@ -1477,14 +1406,8 @@ def list_models(prov: dict, key: str, url: str | None = None, timeout: float = 2
         raise PE("the answer was not JSON", "error")
     rows = data.get("data") if isinstance(data, dict) else data
     if not isinstance(rows, list):
-        rows = data.get("models") if isinstance(data, dict) else None     # Gemini's own list shape
-    if not isinstance(rows, list):
         raise PE("no model list in the answer", "error")
-    out = [r if "id" in r else {**r, "id": r.get("name")} for r in rows if isinstance(r, dict)]
-    if native:
-        out = [{**r, "id": r["id"][len("models/"):]} if isinstance(r.get("id"), str) and r["id"].startswith("models/")
-               else r for r in out]
-    return out
+    return [r for r in rows if isinstance(r, dict)]
 
 
 # --------------------------------------------------------------------------- the one way out (gate, free only)
@@ -1685,7 +1608,29 @@ def send(ticket: str, messages: list[dict], prov: dict, model: dict, key: str, m
     got = caller(prov, model, key, messages, max_tokens, timeout, url)
     if not isinstance(got, dict):
         raise relay_core.ProviderError("the answer was not readable", "error")
+    import offload_catalog as oc
+    oc.note_limits(oc.cache_path(data_dir()), prov, model.get("id"), got.get("headers"))
     return got
+
+
+def send_test_task(text: str, prov: dict, model: dict, key: str, url: str, max_tokens: int, caller=None) -> dict:
+    """One fixed test task of free_model_update.py, through the same privacy gate and the same send() as every task."""
+    ok, why, messages, ticket = gated_messages(text)
+    if not ok:
+        raise GateRefused(why)
+    return send(ticket, messages, prov, model, key, answer_room(model, messages, max_tokens),
+                float(prov.get("timeout") or 60), url, caller=caller)
+
+
+def answer_room(model: dict, messages: list[dict], max_tokens: int) -> int:
+    """The answer budget to ask for: the task's own, plus room to think for a reasoning model (min_tokens: some need a
+    floor), kept inside the free plan's limit for one minute (the prompt and this budget together may count)."""
+    want = max(max_tokens + int(model.get("reasoning_tokens") or 0), int(model.get("min_tokens") or 0))
+    minute = int(model.get("tokens_per_minute") or 0)
+    if not minute:
+        return want
+    prompt = sum(est_tokens(m.get("content") or "") for m in messages)
+    return max(64, min(want, minute - int(prompt * 1.15) - 50))      # the estimate can be a little low
 
 
 # --------------------------------------------------------------------------- files (offload.reach "wide" only)
@@ -1931,7 +1876,7 @@ _CODE_ALIASES = {"py": "python", "js": "javascript", "node": "javascript", "ts":
                  "ps1": "powershell", "pwsh": "powershell", "sh": "bash", "shell": "bash"}
 CODE_TOKENS_PER_LINE = 15        # the design's figure: 200 lines are about 3,000 output tokens
 CODE_LINES_RANGE = (0.4, 3.0)    # the code's length against expected_lines
-CODE_PROVIDERS = 2               # providers tried for one piece, each with one retry on the same model
+CODE_MODELS = 2                  # models tried for one piece, each with one retry on the same model
 CODE_TOO_SMALL = "too small to save anything; write it yourself or use a Haiku helper"
 CODE_SPEC_TOO_LONG = "the spec is longer than half the expected code, so nothing is saved; write it yourself"
 CODE_RUN_TESTS = "Run the tests before using it."
@@ -2316,8 +2261,8 @@ class Offloader:
     # ---------------- the catalog (newest free models, offload_catalog.py)
 
     def _catalog(self) -> dict | None:
-        """The cached catalog, or None when it is switched off. With the real config (cfg None) a stale catalog is
-        refreshed in a background thread, at most once a day per provider; this call never waits for it."""
+        """The cached catalog, or None when it is switched off. With the real config (cfg None) a check that is due
+        (monthly, or at once after a model was retired) starts in the background; this call never waits for it."""
         if self.s.get("catalog") is False:
             return None
         import offload_catalog as oc
@@ -2332,7 +2277,7 @@ class Offloader:
 
     def candidates(self, private: bool = False) -> list[tuple[dict, dict, str]]:
         """Every free (provider, model, key) with a key, no block and quota left today, in config order: per provider
-        the newest free models the catalog found (smoke-tested) first, then its pinned models. private: only
+        the models the monthly check chose first, then its pinned models. private: only
         providers marked no_training. A provider or model that is not free (paid, priced, a monthly fee) is never
         listed."""
         import offload_catalog as oc
@@ -2369,7 +2314,8 @@ class Offloader:
 
     def chain(self, quality: str, kind: str, need_tokens: int, start: int = 0,
               private: bool = False) -> list[tuple[dict, dict, str]]:
-        cands = [c for c in self.candidates(private) if int(c[1].get("context_tokens") or 32_000) >= need_tokens]
+        cands = [c for c in self.candidates(private) if int(c[1].get("context_tokens") or 32_000) >= need_tokens
+                 and need_tokens <= int(c[1].get("tokens_per_minute") or need_tokens)]
         want = "fast" if quality == "fast" else "strong"
 
         def rank(item):
@@ -2383,6 +2329,15 @@ class Offloader:
             s = start % len(ordered)
             ordered = ordered[s:] + ordered[:s]
         return ordered
+
+    def too_big(self, quality: str, kind: str, need: int, private: bool) -> str | None:
+        """The honest reason when models are ready but the text plus its answer passes their limit for one minute."""
+        room = max((int(m.get("tokens_per_minute") or 0) for _, m, _ in self.chain(quality, kind, 0, private=private)),
+                   default=0)
+        if not 0 < room < need:
+            return None
+        return (f"too big for the free plan: it takes {room:,} tokens a minute and this needs about {need:,} with the "
+                "answer, so Claude does it")
 
     def _sem(self, name: str) -> threading.Semaphore:
         with self._sem_lock:
@@ -2567,6 +2522,8 @@ class Offloader:
                     reason = ("only providers that may train on what they get are ready, and this task is private by "
                               "default" + (f" (it holds {public_why})" if public_why else
                                            "; pass public_ok: true only for public, non-personal material"))
+            elif too_big := self.too_big(quality, kind, need, private):
+                reason = too_big
             elif attached and self.chain(quality, kind, 0, start=index, private=private):
                 reason = (f"too large (about {need:,} tokens with the files and the answer budget; no ready free "
                           "model has that much context)")
@@ -2597,8 +2554,7 @@ class Offloader:
             if (name, mid) in tried or self.usage.blocked_reason(name, mid) or self.usage.blocked_reason(name, "*"):
                 continue
             tried.add((name, mid))
-            limit = max_tokens + int(model.get("reasoning_tokens") or 0)   # reasoning models think inside the budget
-            limit = max(limit, int(model.get("min_tokens") or 0))          # some always reason and need a floor
+            limit = answer_room(model, messages, max_tokens)
             with self._sem(name):
                 rowid = self._reserve_call(prov, model)
                 if rowid is None:
@@ -2666,6 +2622,8 @@ class Offloader:
                     "repeats_left_out": left_out}
         if check_fails:
             reason = "the free models' answers failed the check"
+        elif any("too_big:" in a for a in attempts):
+            reason = "too big for the free plan's limit for one minute, so Claude does it"
         elif attempts:
             reason = "every free provider failed or is out of free quota"
         else:
@@ -2712,19 +2670,19 @@ class Offloader:
     def _run_code(self, code, chain, messages, ticket, regate, max_tokens, secrets, fam, known, task_tokens,
                   file_chars, quality, private) -> dict:
         """A failed cheap check gets one retry on the same model with the check's messages, then the next free
-        provider (CODE_PROVIDERS providers at most); then the piece goes back to Claude with the reason."""
+        model (CODE_MODELS models at most); then the piece goes back to Claude with the reason."""
         attempts: list[str] = []
-        failed_providers: set[str] = set()
+        failed = 0
         tried = set()
         for prov, model, key in chain:
-            if len(failed_providers) >= CODE_PROVIDERS or len(attempts) >= 2 * int(self.s["max_attempts"]):
+            if failed >= CODE_MODELS or len(attempts) >= 2 * int(self.s["max_attempts"]):
                 break
             name, mid = prov["name"], model["id"]
-            if name in failed_providers or (name, mid) in tried or self.usage.blocked_reason(name, mid) or \
+            if (name, mid) in tried or self.usage.blocked_reason(name, mid) or \
                     self.usage.blocked_reason(name, "*"):
                 continue
             tried.add((name, mid))
-            limit = max(max_tokens + int(model.get("reasoning_tokens") or 0), int(model.get("min_tokens") or 0))
+            limit = answer_room(model, messages, max_tokens)
             msgs, tk = messages, ticket
             for round_no in (1, 2):
                 got, ms = self._code_call(prov, model, key, tk, msgs, limit, secrets, attempts)
@@ -2766,11 +2724,11 @@ class Offloader:
                     ok, why, msgs, tk = regate(fail_list)
                     if not ok:
                         attempts.append(f"{name}/{mid}: no retry ({why[:120]})")
-                        failed_providers.add(name)
+                        failed += 1
                         break
                 else:
-                    failed_providers.add(name)
-        if failed_providers or any("check failed" in a for a in attempts):
+                    failed += 1
+        if failed or any("check failed" in a for a in attempts):
             reason = "the free models' code failed the cheap check"
         elif attempts:
             reason = "every free provider failed or is out of free quota"
@@ -2801,11 +2759,11 @@ class Offloader:
                           max_attempts: int, timeout: float) -> dict:
         """Walk the chain (free models only; send() refuses anything paid) for messages already gated by
         gated_messages, and return the first answer that passes run_checks: {ok: True, text, name, label, model, ms,
-        in_tokens, out_tokens}, or {ok: False, code: no_provider | all_failed}. Counts each call like run() does."""
+        in_tokens, out_tokens}, or {ok: False, code: no_provider | too_big | all_failed}. Counts each call like run() does."""
         import relay as relay_core
         chain = self.chain("good", kind, need_tokens, private=private)
         if not chain:
-            return {"ok": False, "code": "no_provider"}
+            return {"ok": False, "code": "too_big" if self.too_big("good", kind, need_tokens, private) else "no_provider"}
         secrets = [k for _, _, k in chain]
         tried, attempts = set(), 0
         for prov, model, key in chain:
@@ -2817,7 +2775,7 @@ class Offloader:
             if (name, mid) in tried or self.usage.blocked_reason(name, mid) or self.usage.blocked_reason(name, "*"):
                 continue
             tried.add((name, mid))
-            limit = max(max_tokens + int(model.get("reasoning_tokens") or 0), int(model.get("min_tokens") or 0))
+            limit = answer_room(model, messages, max_tokens)
             with self._sem(name):
                 rowid = self._reserve_call(prov, model)
                 if rowid is None:
@@ -3375,7 +3333,7 @@ def allowance(cfg: dict | None = None, usage=None, key_lookup=None) -> list[dict
         for m in oc.models_for(p, cache, cache is not None):
             used = usage.count_today(name, m["id"])
             lim = m.get("daily_limit")
-            models.append({"id": m["id"], "used": used, "limit": lim, "left": (max(0, lim - used) if lim else None),
+            models.append({"id": m["id"], "used": used, "minute": m.get("tokens_per_minute"), "limit": lim, "left": (max(0, lim - used) if lim else None),
                            "blocked": usage.blocked_reason(name, m["id"]), "catalog": bool(m.get("catalog"))})
         out.append({"name": name, "label": p.get("label") or name, "key_env": p.get("key_env"),
                     "has_key": bool(provider_key(p, key_lookup) and provider_url(p, key_lookup)), "signup": p.get("signup"),
@@ -3454,6 +3412,8 @@ def status_text(cfg: dict | None = None, key_lookup=None, usage=None) -> str:
             bit = f"    {m['id']}{' (newest, from the catalog)' if m.get('catalog') else ''}: used {m['used']} today"
             if m["limit"]:
                 bit += f", {m['left']} of {m['limit']} left"
+            if m["minute"]:
+                bit += f", {m['minute']:,} tokens a minute"
             if m["blocked"]:
                 bit += f", paused ({m['blocked']})"
             lines.append(bit)
@@ -3532,123 +3492,17 @@ def live_test(cfg: dict | None = None, only: str | None = None, key_lookup=None,
     return lines or ["No provider matched."]
 
 
-# --------------------------------------------------------------------------- the catalog refresh (4 Dec 2026)
+# --------------------------------------------------------------------------- newer models: free_model_update.py (28 Dec 2026)
 
-_refresh_lock = threading.Lock()
-_refresh_running = False
-
-
-def _smoke(prov: dict, model: dict, key: str, url: str, caller, usage) -> bool:
-    """One tiny free call to a newly picked model, through the same gate and send() as any task. True when it
-    answered. Counted in usage.db like any offload call, so it uses one of the day's free requests."""
-    import relay as relay_core
-    ok, _, messages, ticket = gated_messages(LIVE_TEST_TEXT, system=None)
-    if not ok:
-        return False
-    name, mid = prov["name"], model["id"]
-    plimit = prov.get("daily_limit")
-    if usage.blocked_reason(name, "*") or usage.blocked_reason(name, mid) or \
-            (plimit and usage.count_today(name) >= int(plimit)):
-        return False
-    t0 = time.time()
-    try:
-        got = send(ticket, messages, prov, model, key, 64 + int(model.get("reasoning_tokens") or 0),
-                   float(prov.get("timeout") or 30), url, caller=caller)
-    except (relay_core.ProviderError, PaidRefused) as e:
-        usage.record("offload", name, mid, False, "smoke: " + mask_all(_safe_note(str(e)), [key]),
-                     seconds=time.time() - t0)
-        return False
-    usage.record("offload", name, mid, True, "smoke", got.get("in_tokens"), got.get("out_tokens"), time.time() - t0)
-    return bool(clean_answer(got.get("text") or "", [key]).strip())
-
-
-def refresh_catalog(cfg: dict | None = None, key_lookup=None, caller=call, lister=list_models, usage=None,
-                    force: bool = False, now: float | None = None) -> list[str]:
-    """Read each provider's model list (at most once a day unless force), pick the newest free models by the rule in
-    offload_catalog.py, and smoke-test each new pick once. Writes data/offload_catalog.json. Never raises; the lines
-    say what happened (model ids only, never a key)."""
-    import offload_catalog as oc
-    import relay as relay_core
-    s = settings(cfg)
-    if s.get("catalog") is False:
-        return ["The catalog is switched off (offload.catalog false): only the pinned models are used."]
-    if _paused():
-        return ["Relay is paused: the model lists were not read."]
-    key_lookup = key_lookup or relay_core.get_key
-    usage = usage or relay_core.Usage(data_dir() / "usage.db")
-    path = oc.cache_path(data_dir())
-    lines = []
-    with _lock:
-        cache = oc.load(path)
-    for prov in s["providers"]:
-        if not isinstance(prov, dict) or not isinstance(prov.get("catalog"), dict) or \
-                prov.get("enabled", True) is False or not is_free(prov):
-            continue
-        name = prov.get("name")
-        key, url = provider_key(prov, key_lookup), provider_url(prov, key_lookup)
-        if not key or not url:
-            lines.append(f"{name}: no key, list not read")
-            continue
-        if not force and not oc.due(cache, name, now):
-            lines.append(f"{name}: list read less than a day ago")
-            continue
-        t = time.time() if now is None else now
-        row = dict(cache["providers"].get(name) or {})
-        row["tried"] = t
-        try:
-            listing = lister(prov, key, url)
-        except Exception as e:      # ProviderError or anything else: keep the old picks, try again tomorrow
-            row["ok"] = False
-            cache["providers"][name] = row
-            lines.append(f"{name}: list not read ({mask_all(_safe_note(str(e)), [key])}); pinned and earlier models stay")
-            continue
-        want = oc.max_models(prov["catalog"])
-        ranked = [m for m in oc.pick(listing, prov["catalog"], want + oc.SMOKE_EXTRA) if is_free(prov, m)]
-        smoke = {k: v for k, v in (row.get("smoke") or {}).items() if k in {m["id"] for m in ranked}}
-        row.update({"ok": True, "picked": [], "smoke": smoke, "listed": len(listing)})
-        cache["providers"][name] = row
-        # Walk the ranking: a model that fails its smoke call (404 "no longer available to new users", a closed or
-        # renamed model) is left out and the next one is tried, until max_models answered. Only the models looked at
-        # are kept, so a failed one is tried again after a day, not on every call.
-        picked, good_n = [], 0
-        for m in ranked:
-            if good_n >= want:
-                break
-            if oc.needs_smoke(cache, name, m["id"], now):
-                good = _smoke({**prov, "_url": url}, m, key, url, caller, usage)
-                smoke[m["id"]] = {"ok": good, "ts": t}
-            picked.append(m)
-            if oc.smoke_ok(cache, name, m["id"]):
-                good_n += 1
-        row["picked"] = picked
-        used = [m["id"] for m in picked if oc.smoke_ok(cache, name, m["id"])]
-        lines.append(f"{name}: {len(listing)} listed, using " + (", ".join(used) if used else "the pinned models only"))
-    with _lock:
-        try:
-            oc.save(path, cache)
-        except OSError as e:
-            lines.append(f"the catalog could not be saved ({type(e).__name__})")
-    return lines or ["No provider has a catalog rule in config.json."]
+def refresh_catalog(cfg: dict | None = None, **kw) -> list[str]:
+    """The check for better free models (free_model_update.check): once a month, or at once with force=True."""
+    import free_model_update
+    return free_model_update.check(cfg, **kw)
 
 
 def _refresh_in_background(cfg: dict | None) -> None:
-    """refresh_catalog() in a daemon thread, one at a time per process."""
-    global _refresh_running
-    with _refresh_lock:
-        if _refresh_running:
-            return
-        _refresh_running = True
-
-    def work():
-        global _refresh_running
-        try:
-            refresh_catalog(cfg)
-        except Exception:
-            pass
-        finally:
-            with _refresh_lock:
-                _refresh_running = False
-    threading.Thread(target=work, name="offload-catalog", daemon=True).start()
+    import free_model_update
+    free_model_update.check_soon(cfg)
 
 
 def keys_text(cfg: dict | None = None, key_lookup=None) -> str:

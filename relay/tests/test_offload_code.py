@@ -248,6 +248,16 @@ class TestChain(CodeBase):
         self.assertEqual([p for p, _, _ in fake.calls], ["pa", "pa", "pb"])
         self.assertTrue(any("again after the retry" in a for a in res["attempts"]))
 
+    def test_one_provider_with_two_models_tries_the_second_model(self):
+        """28 Dec 2026, rule 250: with one provider a failed check must not end the chain."""
+        cfg = self.code_cfg()
+        one = next(p for p in cfg["offload"]["providers"] if p["name"] == "pa")
+        cfg["offload"]["providers"] = [{**one, "models": [one["models"][0], {**one["models"][0], "id": "a-second"}]}]
+        fake = FakeCaller({"pa": [fenced(NO_NAME), fenced(NO_NAME), fenced(GOOD)]})
+        res, _ = self.run_piece(fake, cfg)
+        self.assertTrue(res["offloaded"], res)
+        self.assertEqual([m for _, m, _ in fake.calls], ["a-strong", "a-strong", "a-second"])
+
     def test_hands_back_after_two_providers(self):
         fake = FakeCaller({"pa": [fenced(NO_NAME)], "pb": [fenced(NO_NAME)], "pc": [fenced(GOOD)]})
         res, _ = self.run_piece(fake)

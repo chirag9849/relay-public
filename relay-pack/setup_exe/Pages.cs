@@ -180,6 +180,7 @@ partial class Wizard
 
     void Show(Page p)
     {
+        StopWatch();
         Ui.Root = Root;
         pageName = p.Name;
         railNow = p.Rail;
@@ -214,6 +215,7 @@ partial class Wizard
     /// An answer was given: the same page stays, switched off, until the installer goes on.
     void Busy(string text)
     {
+        StopWatch();
         host.IsEnabled = footLeft.IsEnabled = false;
         foreach (UIElement e in footRight.Children) e.IsEnabled = false;
         if (primaryButton != null) primaryButton.Content = text;
@@ -528,13 +530,13 @@ partial class Wizard
         };
         if (InPlan("parts")) foreach (var x in Parts) add(x[0], x[1], x[2], !partsOff.Contains(x[0]));
         add("tools", "Free extra tools", "Git, Node.js, Claude Code and a few more. One of them, claude-mem, uses a little of your Claude plan.", wantTools);
-        if (InPlan("freemodels")) add("free", "Free models", "Groq or Google answers simple messages, with a free key from them. Private details are never sent.", wantFree);
+        if (InPlan("freemodels")) add("free", "Free models", "Groq answers simple messages, with a free key from them. Private details are never sent.", wantFree);
         var card = Ui.Card(list).At(0, 14);
         card.Padding = new Thickness(20, 18, 10, 2);
 
-        var why = Ui.T("Relay everywhere you use Claude, and the free extra tools it works well with. **Best for most people.** One tool, claude-mem, uses a little of your Claude plan.").At(0, 4);
+        var why = Ui.T("Relay everywhere you use Claude, and the free extra tools it works well with. **Best for most people.** One tool, claude-mem, uses a little of your Claude plan. Next: free models with one free key, which you can skip.").At(0, 4);
         var easy = new RadioButton { GroupName = "how", Tag = "recommended", Content = Ui.Stack(Ui.T("Recommended", 18, "Text", true), why) };
-        var own = new RadioButton { GroupName = "how", Tag = "custom", Margin = new Thickness(0, 14, 0, 0), Content = Ui.Stack(Ui.T("Let me choose", 18, "Text", true), Ui.T("Pick the parts yourself, or add free models.").At(0, 4)) };
+        var own = new RadioButton { GroupName = "how", Tag = "custom", Margin = new Thickness(0, 14, 0, 0), Content = Ui.Stack(Ui.T("Let me choose", 18, "Text", true), Ui.T("Pick the parts and free models yourself.").At(0, 4)) };
         AutomationProperties.SetName(easy, "Recommended"); AutomationProperties.SetName(own, "Let me choose");
         RoutedEventHandler flip = (s, e) => { custom = own.IsChecked == true; card.Visibility = custom ? Visibility.Visible : Visibility.Collapsed; why.Visibility = custom ? Visibility.Collapsed : Visibility.Visible; };
         easy.Checked += flip; own.Checked += flip;
@@ -544,7 +546,7 @@ partial class Wizard
         p.Primary = new Btn("primary", "Continue", () =>
         {
             chosen = true;
-            partsOff.Clear(); wantTools = true; wantFree = false;
+            partsOff.Clear(); wantTools = true; wantFree = true;     // Recommended shows the free key page too; it has a Skip
             if (custom)
             {
                 foreach (var x in Parts) if (boxes.ContainsKey(x[0]) && boxes[x[0]].IsChecked != true) partsOff.Add(x[0]);
@@ -558,37 +560,40 @@ partial class Wizard
         Show(p);
     }
 
+    const string GroqPage = "https://console.groq.com/keys";
+
+    // One provider, Groq, with a guided sign-up (28 Dec 2026). The words are the ones in relay\free_keys.py.
     void ShowFreeKey(string id, Msg d)
     {
-        string who = d.S("label") == "" ? d.S("provider") : d.S("label");
-        bool groq = d.S("provider") == "groq", saved = d.B("saved") && id == "freekey", again = id == "freekey_failed";
-        string url = groq ? "https://console.groq.com/keys" : "https://aistudio.google.com/apikey";
+        bool saved = d.B("saved") && id == "freekey", again = id == "freekey_failed", offline = d.S("reason") == "offline";
         var p = new Page { Name = (id == "freekey" && saved ? "freekey_saved" : id) + "_" + d.S("provider"), Rail = "choices" };
-        p.Body = Head("A free key from " + who, "This is optional. With it, simple messages can be answered for free.");
+        p.Body = Head("Free models, from Groq", id != "freekey" ? "" : "Free, with no card. Simple tasks go to Groq instead of Claude, which saves your Claude usage.\nGroq does not train on what it gets. Relay never sends passwords, card or bank numbers or health details.");
         KeyBox box = null;
-        if (id == "freekey_refused") p.Body.Add(Ui.Panel("bad", who + " does not know this key.", "Copy the whole key again, or skip this one. Nothing was saved.").At(0, 0, 0, 20));
-        if (again) p.Body.Add(Ui.Panel("warn", d.S("reason") == "offline" ? "Your PC could not reach " + who + "." : who + " could not test the key right now.", (d.S("reason") == "offline" ? "Check your internet" : "Wait a minute") + ", then press Test again. Or skip it and add the key later in the Relay window.").At(0, 0, 0, 20));
-        if (saved) p.Body.Add(Ui.Panel("info", "A " + who + " key is already saved on this PC.", "Press Keep it to go on. Or paste a new one below.").At(0, 0, 0, 20));
+        TextBlock waiting = null;
+        if (id == "freekey_refused") { pendingKey = null; p.Body.Add(Ui.Panel("bad", "Groq does not accept this key.", "It is wrong, cut short or deleted. Nothing was saved. Copy a new key.").At(0, 0, 0, 20)); }
+        if (again) p.Body.Add(Ui.Panel("warn", offline ? "Could not reach Groq." : "Groq could not test the key right now.", (offline ? "Check this PC's internet connection" : "Wait a minute") + ", then press Test again. Or skip it and add the key later in the Relay window.").At(0, 0, 0, 20));
+        if (saved) p.Body.Add(Ui.Panel("info", "A Groq key is already saved on this PC.", "Press Keep it to go on. Or paste a new one below.").At(0, -8, 0, 10));
         if (!again)
         {
-            var open = Ui.Button(new Btn("open_free", "Open the page of " + who, () => Open(url)), "SecondarySmall");
+            var open = Ui.Button(new Btn("open_free", "Open the sign-up page", () => Open(GroqPage)), "Primary");
             open.HorizontalAlignment = HorizontalAlignment.Left;
-            p.Body.Add(Ui.Card(Ui.Stack(Ui.Numbered(1, Ui.Stack(Ui.T("Open the page and sign in. You do not need a card."), open.At(0, 8))),
-                Ui.Numbered(2, Ui.T("Press **" + (groq ? "Create API Key" : "Create API key") + "** and copy the key." + (groq ? " It starts with gsk." : ""))).At(0, 12),
-                id == "freekey_refused" ? null : Ui.Numbered(3, Ui.T("Come back here and paste it.")).At(0, 12))).At(0, 0, 0, 20));
-            box = new KeyBox("Your " + who + " key", saved ? "Paste a new key, or leave this empty" : "Paste it here", Paste);
+            p.Body.Add(Ui.Card(Ui.Stack(open,
+                Ui.Numbered(1, Ui.T("Sign in, or make a free account with Google or your email address. The page says that continuing accepts Groq's Services Agreement, so read it there and decide for yourself.")).At(0, 14),
+                Ui.Numbered(2, Ui.T("Press **Create API Key** and give it any name, for example Relay.")).At(0, 12),
+                Ui.Numbered(3, Ui.T("Press **Copy**. Groq shows the key only once.")).At(0, 12))).At(0, 0, 0, 14));
+            if (!saved) { waiting = Ui.T("**Waiting for the key you copy.** Relay takes it by itself (10 minutes at most). Anything else you copy is ignored and never kept.", 16); p.Body.Add(waiting.At(2, 0, 0, 16)); }
+            box = new KeyBox("Or paste the key here", saved ? "Paste a new key, or leave this empty" : "It starts with gsk", Paste);
             p.Key = box;
             p.Body.Add(box);
         }
-        p.Body.Add(Ui.Panel("info", "", groq ? "Groq does not use your text to train its models. Relay never sends passwords, card or bank numbers or health details."
-            : "Google may use the text sent to its free service to improve its products, and people there may read it. You must be 18 or older. Relay never sends passwords, card or bank numbers or health details.").At(0, 20));
-        string skip = id == "freekey" ? "" : "s";
+        string skip = id == "freekey" && !saved ? "" : "s";     // with a saved key an empty answer keeps it
         Action test = () =>
         {
             string k = box.Value;
             if (k == "" && saved) { Answer("", "One moment..."); return; }
-            if (k == "") { box.Wrong("Paste the key here first, or press Skip this one."); return; }
-            if (groq && !k.StartsWith("gsk_", StringComparison.Ordinal)) { box.Wrong("This is not a Groq key. It starts with gsk. Nothing was sent."); return; }
+            if (k == "") { box.Wrong("Paste the key here first, or press Skip."); return; }
+            if (!k.StartsWith("gsk_", StringComparison.Ordinal)) { box.Wrong("This is not a Groq key. It starts with gsk. Nothing was sent."); return; }
+            sentKey = pendingKey = k;
             if (id == "freekey") AnswerSecret(k, "Testing the key..."); else { newFreeKey = k; Answer("", "Testing the key..."); }
         };
         if (again) p.Primary = new Btn("primary", "Test again", () => Answer("", "Testing the key..."));
@@ -597,9 +602,34 @@ partial class Wizard
             box.Entered = test;
             p.Primary = new Btn("primary", saved ? "Keep it" : "Test and save", test);
         }
-        if (!saved) p.Left.Add(new Btn("skip", "Skip this one", () => Answer(skip, "One moment...")));
+        p.Right.Add(new Btn("skip", "Skip", () => { pendingKey = null; Answer(skip, "One moment..."); }));   // as big as the other buttons: it is optional
         Show(p);
+        if (window != null && !saved && !again)
+            WatchForKey(k => { box.Value = k; test(); }, () => waiting.Text = "Relay stopped watching after 10 minutes. You can still paste the key below.");
     }
+
+    // While those steps are on screen, and only then, a copied Groq key is taken by itself. Anything else that is copied
+    // is looked at and dropped at once: never kept, shown or written down.
+    static readonly Regex GroqKey = new Regex(@"\Agsk_[A-Za-z0-9]{20,}\z");
+    DispatcherTimer watch;
+    string sentKey = "", pendingKey;                  // the last key tried; and the one whose test is not answered yet
+
+    void WatchForKey(Action<string> found, Action timedOut)
+    {
+        var end = DateTime.UtcNow.AddMinutes(10);
+        watch = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+        watch.Tick += (s, e) =>
+        {
+            if (DateTime.UtcNow > end) { StopWatch(); timedOut(); return; }
+            if (question.Visibility == Visibility.Visible) return;
+            string t = Paste().Trim();
+            if (t == sentKey || !GroqKey.IsMatch(t)) return;
+            StopWatch();
+            found(t);
+        };
+        watch.Start();
+    }
+    void StopWatch() { if (watch != null) watch.Stop(); watch = null; }
 
     /// Relay is already on this PC and only the tools question is left.
     void ShowTools(List<string> missing)
@@ -707,7 +737,7 @@ partial class Wizard
         p.Body = Head("Add Relay to your browser?", "Relay is installed. This part makes its advice show on claude.ai too.");
         p.Body.Add(Ui.Card(Ui.Stack(Ui.T("Relay found this browser", 15, "Dim"), Ui.T(Place(d), 22, "Text", true).At(0, 4)), "Card", "LineStrong", 22));
         p.Body.Add(Ui.Card(Ui.Stack(Ui.T("What happens", 16, "Text", true), Ui.T(name + " opens on its Extensions page. You press three buttons there. This window shows you each one. It takes about 2 minutes."
-            ).At(0, 6), Ui.T("Relay also copies the address of a folder for you. This replaces what you copied before.").At(0, 8))).At(0, 16));
+            ).At(0, 6), Ui.T("Relay also copies the address of a folder for you. This replaces what you copied before.").At(0, 8), Ui.T("The extension may open claude.ai and chatgpt.com. chatgpt.com is used only when you click Humanize.").At(0, 8))).At(0, 16));
         Show(p);
     }
 
@@ -718,7 +748,8 @@ partial class Wizard
         p.Left.Add(Later(() => { skipBrowser = true; Answer("l", ""); ShowMovingOn(); }));
         p.Body = Head("Add Relay to your browser", "Relay is installed. This part makes its advice show on claude.ai too.");
         p.Body.Add(Ui.Card(Ui.Stack(Ui.T("What happens", 16, "Text", true), Ui.T("You add Relay to Brave, Chrome or Edge yourself. It takes about 2 minutes, and this window shows you each step.").At(0, 6),
-            Ui.T("Relay opens a folder and copies its address for you. This replaces what you copied before.").At(0, 8))));
+            Ui.T("Relay opens a folder and copies its address for you. This replaces what you copied before.").At(0, 8),
+            Ui.T("The extension may open claude.ai and chatgpt.com. chatgpt.com is used only when you click Humanize.").At(0, 8))));
         Show(p);
     }
 
@@ -873,6 +904,7 @@ partial class Wizard
 
     void ShowFull(string name, string back, UIElement content, params Button[] buttons)
     {
+        StopWatch();
         pageName = name;
         ((UIElement)Root.FindName("Frame")).Visibility = Visibility.Collapsed;
         rows = null; details = null; primaryButton = null;
@@ -905,6 +937,8 @@ partial class Wizard
             "**Look for Relay's pick.** It says which model fits: Haiku, Sonnet or Opus."
         };
         for (int i = 0; i < lines.Count; i++) how.Children.Add(Ui.Numbered(i + 1, Ui.T(lines[i], 16, "GreenSoft"), "GreenBg", "GreenLine").At(0, 14));
+        if (!partsOff.Contains("browser") || !partsOff.Contains("desk")) how.Children.Add(Ui.T("**Humanize:** click it under a Claude answer and your own ChatGPT makes it sound human.", 16, "GreenSoft").At(0, 16));
+        if (m.Items("checks").Any(c => c.S("id") == "freemodels" && c.S("note").StartsWith("on"))) how.Children.Add(Ui.T("**Done. Free models are on.**", 16, "GreenSoft").At(0, 16));
         var left = LeftOver(m.Items("checks"));
         // the label shows on claude.ai only when the browser part is done
         bool seen = m.Items("checks").Any(c => c.S("id").StartsWith("extension") && c.S("status") == "OK");

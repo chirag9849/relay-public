@@ -19,8 +19,8 @@ the pick before any model request is made:
 - **Lean answers (automatic modes).** A simple, self-contained message is answered with one `$.model.complete` call holding only
   his message and his style rules (`relay\context\style.md`), about 600 tokens instead of Claude Code's 100,000.
   If the model replies `RELAY_NEEDS_FULL`, the turn runs normally on that model.
-- **Learning.** No rating question (rule 109): after a turn the status line says to send "bad" if he did not
-  like the answer. Automatic stays are written to `relay\data\mod_events\` for the hook's log.
+- **Learning.** No rating question (rule 109) and no hint after a turn (28 Dec 2026); a typed "bad" still counts.
+  Automatic stays are written to `relay\data\mod_events\` for the hook's log.
 
 Subagents and turns with no typed text are never touched; a pick older than two minutes is ignored. The status
 line shows "Relay: Haiku, medium effort" or "Relay: Haiku, lean answer" when an automatic mode switched. Turn it off by removing its folder from

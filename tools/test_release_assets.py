@@ -4,6 +4,7 @@ import bz2
 import gzip
 import hashlib
 import io
+import json
 import lzma
 import os
 import random
@@ -14,6 +15,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 import zipfile
 
@@ -417,6 +419,27 @@ class ReleaseAssetTests(unittest.TestCase):
         self.assertIn("- New thing.", notes)
         self.assertNotIn("- Old.", notes)
         self.assertIn(hashlib.sha256(b"data").hexdigest() + "  app.zip", notes)
+
+    def test_notes_carry_the_build_line_the_public_update_check_reads(self):
+        relay = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "relay")
+        if not os.path.isfile(os.path.join(relay, "update_notice.py")):
+            self.skipTest("this repo has no update check")
+        sys.path.insert(0, relay)
+        self.addCleanup(sys.path.remove, relay)
+        import update_notice
+        stamp = json.dumps({"version": "20261228.220000", "label": "5.3-public", "edition": "public"})
+        packs = [self.path(n + ".zip", zipped({n + "/Relay/pack_version.json": stamp})) for n in ("RelayPack", "RelayPack-mac")]
+        copy = self.changelog("# Changelog\n\n## v5.3\n\n- New thing.\n")
+        notes, _ = pp.release_notes(copy, "v5.3", packs)
+        self.assertEqual(notes.count("Relay 5.3, build 20261228.220000\n\n"), 1)
+        folder = Path(self.dir) / "installed"
+        folder.mkdir()
+        (folder / "pack_version.json").write_text(json.dumps({"version": "20261201.000000", "edition": "public"}))
+        reply = lambda request, timeout: io.BytesIO(json.dumps({"body": notes}).encode())
+        update_notice.check_public(folder, folder / "data", opener=reply)
+        seen = json.loads((folder / "data" / update_notice.RELEASE_FILE).read_text(encoding="utf-8"))
+        self.assertEqual((seen["label"], seen["version"], seen["whats_new"]), ("5.3", "20261228.220000", ["New thing."]))
+        self.assertEqual(pp.build_lines([self.path("other.zip", zipped({"a.txt": "x"}))]), [])
 
     def test_version_prefix_does_not_match_a_longer_version(self):
         copy = self.changelog("# Changelog\n\n## v0.1.10\n\n- Ten.\n\n## v0.1.1\n\n- One.\n")

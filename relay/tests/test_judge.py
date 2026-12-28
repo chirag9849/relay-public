@@ -191,6 +191,19 @@ class ReadTurnTests(Base):
         self.assertEqual(judge.read_turn(p)["prompt"], "next question, still running")
 
 
+    def test_starting_at_a_later_message_gives_the_same_turn(self):
+        rows = [line("user", "first question"), line("assistant", "first answer"), line("user", "second question"),
+                line("assistant", "second answer"), line("user", "third question")]
+        p = self.dir / "from.jsonl"
+        p.write_bytes(("\n".join(rows) + "\n").encode("utf-8"))
+        at_second, end = (len(("\n".join(rows[:n]) + "\n").encode("utf-8")) for n in (2, 4))
+        whole, part = judge.read_turn(p, upto=end), judge.read_turn(p, upto=end, start=at_second)
+        self.assertEqual((part["prompt"], part["next"]), ("second question", "third question"))
+        self.assertIn("first question", whole.pop("context"))
+        self.assertNotIn("first question", part.pop("context"))
+        self.assertEqual(part, whole)
+
+
 class JudgeRunTests(Base):
     def test_sonnet_answer_judged_against_opus_as_good(self):
         tid = self.queue(model="sonnet")
@@ -854,6 +867,19 @@ class ShownPickTests(GroundedBase):
         self.run_once(api)
         self.assertEqual(api.calls[0]["model"], "claude-haiku-5-5")
         self.assertEqual(self.outcomes(), [(tid, "auto", "same", "haiku")])
+
+
+class KeptRowsTests(Base):
+    def test_the_picks_shown_are_not_parsed_again_until_the_file_changes(self):
+        judge.note_shown(self.dir, "one", "haiku", "code", NOW)
+        with mock.patch.object(judge.json, "loads", side_effect=AssertionError("parsed again")):
+            judge.note_shown(self.dir, "two", "opus", "code", NOW)
+            self.assertEqual(judge.shown_pick(self.dir, "one", ("code",), NOW), "haiku")
+        judge._shown_rows(self.dir).clear()                         # a caller's own list
+        p = self.dir / judge.SHOWN_NAME
+        self.assertEqual(judge._shown_rows(self.dir), json.loads(p.read_text(encoding="utf-8")))
+        p.write_text("[]", encoding="utf-8")                       # another program wrote it
+        self.assertEqual(judge._shown_rows(self.dir), [])
 
 
 class TrainingLabelTests(Base):

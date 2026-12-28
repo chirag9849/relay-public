@@ -17,13 +17,9 @@ Chat capture stand-in (-Chat, tests of ChatCapture.ps1; the shape ChatCapture.ps
   like a thinking or tool block inside the last reply), status <text> / statusopen <text> (the thinking line, folded or
   unfolded, at the top of the last reply), file <name> (a file tile in the last message), stop on|off (the Stop button), url <address>, private on|off (a
   button named "Incognito chat"). cmd.txt "done" still adds Copy and Retry below the messages. Nothing is ever typed.
-Bottom strip (-Strip "<left>,<right>[,<below>]", tests of the dislike line): under the box a row with a permissions button
-  <left> px wide at the left, and the model button (with Send, 40 px) taking <right> px at the right; <below>: a branch button
-  that wide, centred in a row under it. cmd.txt "tall" makes the box higher, "move" moves the window, "cut" ends the window
-  just under the strip. standin.json "controls" has every one's rectangle (left, top, right, bottom on the screen).
 Run with: powershell -STA -File standin.ps1 -Dir <dir> [-Missing Sonnet] [-Flat] [-KeepOpen] [-NoActivate] [-Invisible]
           [-Fable (the menu also has Fable)] [-OnFable (and the chat starts on it)]
-          [-Messages N -MessageChars C] [-Width W] [-Height H] [-Strip L,R[,B] -BoxWidth W] [-Chat [-Url <address>]]
+          [-Messages N -MessageChars C] [-Width W] [-Height H] [-Chat [-Url <address>]]
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Dir,
@@ -38,16 +34,15 @@ param(
     [int]$MessageChars = 200,
     [string]$Attach = '',    # "name|size,name|size": attached-file thumbnails above the composer ("" name = no readable name)
     [string]$Paste = '',     # "120 lines|first preview line": a pasted-block thumbnail
+    [switch]$SidePage,       # a second page (Document) beside the app's own, as its browser pane: 40,000 characters and a file tile over the chat's column
+    [switch]$Stop,           # a "Stop" button beside the box, as while Claude answers; cmd.txt "stopgone" / "stopback" / "focusbox|focusstop|focusmenu": where it says the keyboard is
     [switch]$ReadOnlyBox,    # the box refuses SetValue (tests the copy fallback of "Add to my message")
     [switch]$NoTabs,         # the app layout seen 28 Nov: no Claude / Code radio buttons, the Code tab box is "Prompt"
     [int]$Left = 120,        # window position (placement tests move the composer near a screen edge)
     [int]$Top = 120,
     [switch]$Chat,           # tests of Chat tab capture: a page address (Document) and message blocks with the app's class names
-    [string]$Strip = '',     # controls below the box (see the header)
-    [int]$BoxWidth = 600,
     [int]$Width = 760,       # window width
     [int]$Height = 640,      # window height
-    [switch]$Notice,         # with -Strip: the "Claude is AI and can make mistakes." link in the exact centre of the strip
     [string]$Url = 'https://claude.ai/chat/0f3a9c1e-1111-4222-8333-444455556666'
 )
 $ErrorActionPreference = 'Stop'
@@ -172,8 +167,22 @@ public class DocBoxPeer : FrameworkElementAutomationPeer, IValueProvider
     public void SetValue(string v) { throw new InvalidOperationException("read only"); }
 }
 
+// The message box and its Stop button say they have the keyboard when a test says so: a hidden desktop gives no window the focus.
+public class PromptBox : TextBox
+{
+    protected override AutomationPeer OnCreateAutomationPeer() { return new PromptPeer(this); }
+    class PromptPeer : TextBoxAutomationPeer { public PromptPeer(TextBox o) : base(o) { } protected override bool HasKeyboardFocusCore() { return StandIn.Focus == "box"; } }
+}
+public class StopBtn : Button
+{
+    protected override AutomationPeer OnCreateAutomationPeer() { return new StopPeer(this); }
+    class StopPeer : ButtonAutomationPeer { public StopPeer(Button o) : base(o) { } protected override bool HasKeyboardFocusCore() { return StandIn.Focus == "stop"; } }
+}
+
 public class StandIn
 {
+    public static string Focus = "box";
+    static int stopPresses = 0;
     public static string dir;
     public static int actions = 0;   // UI Automation action calls that reached this window (expand, collapse, pick)
     static Window win;
@@ -186,15 +195,11 @@ public class StandIn
     static int keys = 0, clicks = 0, deact = 0;
     static string tab = "chat";
     static string lastDraft = "", lastTab = "", lastJson = "", lastChat = "";
+    public static bool SidePage, Stop;
     public static bool Chat;
     public static string ChatUrl = "";
-    public static string Strip = "";
-    public static int BoxWidth = 600;
     public static int WinWidth = 760, WinHeight = 640;
-    public static bool Notice;
     public static bool Fable, OnFable;
-    static StackPanel stripRow;
-    static System.Collections.Generic.List<Button> strip = new System.Collections.Generic.List<Button>();
     static DocBox doc;
     static Button stopBtn, incognitoBtn;
     static StackPanel chatBar;
@@ -317,7 +322,17 @@ public class StandIn
         win.Deactivated += delegate { deact++; };
 
         StackPanel root = new StackPanel();
-        win.Content = root;
+        if (SidePage)
+        {
+            DocBox page = new DocBox(); page.Child = root;
+            StackPanel other = new StackPanel(); other.VerticalAlignment = VerticalAlignment.Top;
+            other.Children.Add(Tb(new string('s', 40000)));
+            other.Children.Add(Tb("other.pdf")); other.Children.Add(Btn("Remove other.pdf"));
+            DocBox side = new DocBox(); side.Child = other;
+            Grid both = new Grid(); both.Children.Add(page); both.Children.Add(side);
+            win.Content = both;
+        }
+        else win.Content = root;
 
         StackPanel tabs = new StackPanel(); tabs.Orientation = Orientation.Horizontal;
         RadioButton tClaude = new RadioButton(); tClaude.Content = "Claude"; SetName(tClaude, "Claude"); tClaude.GroupName = "tabs"; tClaude.IsChecked = true;
@@ -381,42 +396,17 @@ public class StandIn
         }
         root.Children.Add(thumbs);
 
-        box = new TextBox(); box.Width = BoxWidth; box.Height = 60; box.AcceptsReturn = true; box.IsReadOnly = readOnlyBox;
+        box = new PromptBox(); box.Width = 600; box.Height = 60; box.AcceptsReturn = true; box.IsReadOnly = readOnlyBox;
         SetName(box, NoTabs ? "Prompt" : "Write your prompt to Claude");
         modelBtn = new ExpBtn(); modelBtn.Width = 200;
         menu = new StackPanel(); menu.Visibility = Visibility.Collapsed;
         modelBtn.Target = menu;
         StackPanel row = new StackPanel(); row.Orientation = Orientation.Horizontal;
         row.Children.Add(box);
-        if (Strip == "") row.Children.Add(modelBtn);
+        Button boxStop = new StopBtn(); boxStop.Content = "Stop"; SetName(boxStop, "Stop"); boxStop.Click += delegate { stopPresses++; }; boxStop.Width = 35; boxStop.Height = 35;
+        if (Stop) row.Children.Add(boxStop);
+        row.Children.Add(modelBtn);
         root.Children.Add(row);
-        if (Strip != "")
-        {
-            string[] w = Strip.Split(',');
-            stripRow = new StackPanel(); stripRow.Orientation = Orientation.Horizontal; stripRow.Margin = new Thickness(0, 4, 0, 0);
-            int left = int.Parse(w[0]), right = int.Parse(w[1]);
-            Button perm = Btn("Ask permissions"); perm.Width = left; perm.Height = 32;
-            Border free = new Border(); free.Width = BoxWidth - left - right;
-            if (Notice)      // in the exact centre of the box, as on claude.ai
-            {
-                TextBlock nt = new TextBlock(); nt.Inlines.Add(new System.Windows.Documents.Hyperlink(new System.Windows.Documents.Run("Claude is AI and can make mistakes.")));
-                nt.HorizontalAlignment = HorizontalAlignment.Center; nt.VerticalAlignment = VerticalAlignment.Center;
-                nt.RenderTransform = new System.Windows.Media.TranslateTransform((right - left) / 2.0, 0);
-                free.Child = nt;
-            }
-            Button send = Btn("Send"); send.Width = 40; send.Height = 32;
-            modelBtn.Width = right - 40; modelBtn.Height = 32;
-            stripRow.Children.Add(perm); stripRow.Children.Add(free); stripRow.Children.Add(modelBtn); stripRow.Children.Add(send);
-            root.Children.Add(stripRow);
-            strip.Add(perm); strip.Add(modelBtn); strip.Add(send);
-            if (w.Length > 2)
-            {
-                StackPanel under = new StackPanel(); under.Width = BoxWidth; under.HorizontalAlignment = HorizontalAlignment.Left;
-                Button branch = Btn("main"); branch.Width = int.Parse(w[2]); branch.Height = 24; branch.HorizontalAlignment = HorizontalAlignment.Center;
-                under.Children.Add(branch); root.Children.Add(under);
-                strip.Add(branch);
-            }
-        }
 
         morePanel = new StackPanel(); morePanel.Visibility = Visibility.Collapsed;
         effortPanel = new StackPanel(); effortPanel.Visibility = Visibility.Collapsed;
@@ -487,9 +477,9 @@ public class StandIn
                         lastCmd = c;
                         string verb = c.Substring(c.LastIndexOf(' ') + 1);
                         if (verb == "send") { box.Text = ""; }
-                        else if (verb == "tall") { box.Height = 160; }
-                        else if (verb == "move") { win.Left += 70; win.Top += 30; }
-                        else if (verb == "cut") { win.Height = stripRow.TranslatePoint(new Point(0, stripRow.ActualHeight), win).Y + 2; }
+                        else if (verb.StartsWith("focus")) Focus = verb.Substring(5);
+                        else if (verb == "stopgone") row.Children.Remove(boxStop);
+                        else if (verb == "stopback") row.Children.Insert(1, boxStop);
                         else if (verb == "stream") { TextBlock r = new TextBlock(); r.Text = "streaming"; conv.Children.Add(r); }
                         else if (verb == "done")
                         {
@@ -506,21 +496,13 @@ public class StandIn
                 }
                 tab = tCode.IsChecked == true ? "code" : "chat";
                 Point p = box.PointToScreen(new Point(0, 0));
-                string ctl = "";
-                foreach (Button sb in strip)
-                {
-                    Point a = sb.PointToScreen(new Point(0, 0)), z = sb.PointToScreen(new Point(sb.ActualWidth, sb.ActualHeight));
-                    ctl += (ctl == "" ? "" : ",") + "[" + (int)a.X + "," + (int)a.Y + "," + (int)z.X + "," + (int)z.Y + "]";
-                }
                 Point ba = box.PointToScreen(new Point(0, 0)), bz = box.PointToScreen(new Point(box.ActualWidth, box.ActualHeight));
-                Point wa = win.PointToScreen(new Point(0, 0)), wz = win.PointToScreen(new Point(win.ActualWidth, win.ActualHeight));
                 string json = "{\"model_button\":\"" + "Model: " + model + " " + effort + "\",\"tab\":\"" + tab + "\",\"keys\":" + keys +
-                    ",\"clicks\":" + clicks + ",\"deactivated\":" + deact + ",\"active\":" + (win.IsActive ? "true" : "false") + ",\"actions\":" + actions +
+                    ",\"clicks\":" + clicks + ",\"stop_presses\":" + stopPresses + ",\"deactivated\":" + deact + ",\"active\":" + (win.IsActive ? "true" : "false") + ",\"actions\":" + actions +
                     ",\"opacity\":" + win.Opacity.ToString(System.Globalization.CultureInfo.InvariantCulture) +
                     ",\"url\":" + Json(doc != null ? doc.Url : "") + ",\"conv\":" + conv.Children.Count +
                     ",\"stop\":" + ((chatBar != null && chatBar.Children.Contains(stopBtn)) ? "true" : "false") +
                     ",\"draft\":" + Json(box.Text) + ",\"menu_open\":" + (menu.Visibility == Visibility.Visible ? "true" : "false") +
-                    ",\"controls\":[" + ctl + "],\"window\":[" + (int)wa.X + "," + (int)wa.Y + "," + (int)wz.X + "," + (int)wz.Y + "]" +
                     ",\"box\":[" + (int)ba.X + "," + (int)ba.Y + "," + (int)bz.X + "," + (int)bz.Y + "]" +
                     ",\"composer\":[" + (int)p.X + "," + (int)p.Y + "," + (int)box.ActualWidth + "," + (int)box.ActualHeight + "]}";
                 if (json != lastJson)
@@ -555,7 +537,7 @@ public class StandIn
 }
 '@
 [StandIn]::WinLeft = $Left; [StandIn]::WinTop = $Top; [StandIn]::NoTabs = [bool]$NoTabs
-[StandIn]::Strip = $Strip; [StandIn]::BoxWidth = $BoxWidth; [StandIn]::WinWidth = $Width; [StandIn]::WinHeight = $Height; [StandIn]::Notice = [bool]$Notice
-[StandIn]::Chat = [bool]$Chat; [StandIn]::ChatUrl = $Url
+[StandIn]::WinWidth = $Width; [StandIn]::WinHeight = $Height
+[StandIn]::SidePage = [bool]$SidePage; [StandIn]::Stop = [bool]$Stop; [StandIn]::Chat = [bool]$Chat; [StandIn]::ChatUrl = $Url
 [StandIn]::Fable = [bool]($Fable -or $OnFable); [StandIn]::OnFable = [bool]$OnFable
 [StandIn]::Run($Dir, $Missing, [bool]$Flat, [bool]$KeepOpen, [bool]$NoActivate, [bool]$Invisible, $Messages, $MessageChars, $Attach, $Paste, [bool]$ReadOnlyBox)

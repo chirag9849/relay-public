@@ -56,6 +56,7 @@ HERE = Path(__file__).resolve().parent
 VERSION_FILE = "pack_version.json"
 NOTICE_FILE = "update_notice.json"
 LOCK_FILE = "update.lock"
+NOTES_FILE = "update_notes.json"                    # what the version just installed brought (update_notice.py)
 UPDATE_CMD = "Update-Relay.cmd"
 VERSION_RE = re.compile(r"\d{8}\.\d{6}")           # a build stamp, day then time: a later one sorts later
 LABEL_RE = re.compile(r"\d{1,3}\.\d{1,3}")         # the version people see ("1.2"): shown only, never compared
@@ -125,6 +126,17 @@ def local_version(folder=None) -> str:
 def is_newer(latest, installed) -> bool:
     """A valid latest stamp that is later than the installed one (or when nothing is installed with a stamp)."""
     return valid_version(latest) and (not valid_version(installed) or latest > installed)
+
+
+def plain_lines(text, most: int = 3, width: int = 200) -> list:
+    """Up to three "what's new" lines that are fit to show or to put in a notification: plain characters, short."""
+    lines = text.split("\n") if isinstance(text, str) else text if isinstance(text, list) else []
+    out = []
+    for line in lines:
+        line = " ".join(re.sub(r"[^\w .,:;!?()'/+%&-]", " ", str(line)).split()).lstrip("- ")
+        if line:
+            out.append(line if len(line) <= width else line[:width - 3].rsplit(" ", 1)[0] + "...")
+    return out[:most]
 
 
 # ---------------------------------------------------------------- the notice
@@ -357,6 +369,10 @@ def run_update(folder=None, data=None, *, again: bool = False, say=_say, install
         say("The installer did not finish, so Relay may be half updated. Open Relay and press Update again. If it keeps "
             "failing, tell the person who invited you.")
         return 1
+    with contextlib.suppress(OSError):
+        Path(data).mkdir(parents=True, exist_ok=True)
+        (Path(data) / NOTES_FILE).write_text(
+            json.dumps({"version": version, "whats_new": plain_lines(body["notes"])}), encoding="utf-8")
     say(f"Relay is now on version {name}.")
     lines = [line.strip() for line in body["notes"].split("\n") if line.strip()]
     if lines:

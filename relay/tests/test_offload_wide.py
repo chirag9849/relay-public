@@ -351,24 +351,15 @@ class TestStoreAndProviders(WideBase):
         cfg = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
         off = cfg["offload"]
         self.assertEqual((off["reach"], off["file_roots"], off["max_file_chars"]), ("narrow", [], 150000))
-        names = [p["name"] for p in off["providers"]]
-        self.assertEqual(names.index("cerebras"), names.index("groq") + 1)
-        cb = off["providers"][names.index("cerebras")]
-        self.assertEqual((cb["base_url"], cb["key_env"], cb["models"]),
-                         ("https://api.cerebras.ai/v1", "CEREBRAS_API_KEY", []))
-        self.assertIn("api.cerebras.ai", offload.ALLOWED_HOSTS)
-        orr = next(p for p in off["providers"] if p["name"] == "openrouter")
-        self.assertEqual(orr["catalog"]["free"], "price_zero")
-        for pat in ("^moonshotai/kimi", "^z-ai/glm", "^mistralai/"):
-            self.assertIn(pat, orr["catalog"]["allow"])
+        self.assertEqual([p["name"] for p in off["providers"]], ["groq"])        # one provider since rule 250
+        self.assertEqual(offload.ALLOWED_HOSTS, ("api.groq.com",))
 
-    def test_cerebras_skipped_without_key(self):
+    def test_a_provider_is_skipped_without_its_key(self):
         cfg = json.loads((ROOT / "config.json").read_text(encoding="utf-8"))
         cfg["offload"]["enabled"] = True
+        cfg["offload"]["providers"].append({"name": "other", "key_env": "OTHER_API_KEY", "models": [],
+                                            "base_url": "https://api.groq.com/openai/v1"})
         keys = {"GROQ_API_KEY": "gsk-fake"}
-        names = [p["name"] for p in offload.providers_with_key(cfg, keys.get)]
-        self.assertIn("groq", names)
-        self.assertNotIn("cerebras", names)
-        keys["CEREBRAS_API_KEY"] = "csk-fake"
-        names = [p["name"] for p in offload.providers_with_key(cfg, keys.get)]
-        self.assertIn("cerebras", names)
+        self.assertEqual([p["name"] for p in offload.providers_with_key(cfg, keys.get)], ["groq"])
+        keys["OTHER_API_KEY"] = "other-fake"
+        self.assertEqual([p["name"] for p in offload.providers_with_key(cfg, keys.get)], ["groq", "other"])

@@ -139,7 +139,13 @@ def detect_roots(vdf_path=STEAM_VDF, epic_dir=EPIC_DIR, fixed=None, drives=None,
 
 # ---------------------------------------------------------------- process listing (Windows)
 
+_paths: dict = {}       # (pid, parent, name) -> path, for the processes of the last look
+
+
 def list_processes() -> list[Proc]:
+    """Every running process. A path is asked for once per process: asking all 600 again at every look, every 3 s all
+    day, was most of what the watcher used (28 Dec 2026)."""
+    global _paths
     import ctypes
     from ctypes import wintypes
 
@@ -165,6 +171,7 @@ def list_processes() -> list[Proc]:
     if snap in (None, wintypes.HANDLE(-1).value):
         raise OSError("CreateToolhelp32Snapshot failed")
     procs: list[Proc] = []
+    seen: dict = {}
     try:
         e = ENTRY()
         e.dwSize = ctypes.sizeof(ENTRY)
@@ -172,18 +179,21 @@ def list_processes() -> list[Proc]:
         buf = ctypes.create_unicode_buffer(1024)
         while ok:
             pid, name = e.th32ProcessID, e.szExeFile
-            path = None
-            if pid > 4:
+            key = pid, e.th32ParentProcessID, name
+            path = _paths.get(key)
+            if pid > 4 and not path:
                 h = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
                 if h:
                     size = wintypes.DWORD(1024)
                     if k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
                         path = buf.value
                     k32.CloseHandle(h)
+            seen[key] = path
             procs.append(Proc(pid, name, path))
             ok = k32.Process32NextW(snap, ctypes.byref(e))
     finally:
         k32.CloseHandle(snap)
+    _paths = seen
     return procs
 
 
@@ -198,6 +208,7 @@ class Watcher:
         self.excludes = list(DEFAULT_EXCLUDES if excludes is None else excludes)
         self.dry_run = dry_run
         self.current: dict | None = None  # {"game", "pid", "since"}
+        self.known: dict = {}             # process -> is it a game, for the processes of the last look
 
     @property
     def state_file(self) -> Path:
@@ -246,7 +257,9 @@ class Watcher:
         except Exception as e:
             self.log(f"process list failed: {e}")
             return
-        games = [p for p in procs if is_game(p, self.roots, self.names, self.excludes)]
+        self.known = {p: self.known[p] if p in self.known else is_game(p, self.roots, self.names, self.excludes)
+                      for p in procs}
+        games = [p for p in procs if self.known[p]]
         now = self.clock()
         if not games:
             if self.current:

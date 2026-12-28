@@ -257,7 +257,7 @@ class Counts(Base):
         got = picker_stats.counts(self.dir)
         self.assertEqual(set(got), {"7p", "17p"})
         self.assertEqual({k: v for k, v in got["17p"].items() if v},
-                         {"n": 2, "asked": 2, "failed": 1, "haiku": 1, "opus": 1, "weaker": 1, "stronger": 1, "disliked": 1,
+                         {"n": 2, "asked": 2, "failed": 1, "haiku": 1, "opus": 1, "weaker": 1, "stronger": 1,
                           "right": 1, "wrong": 1, "paise": 264})
         self.assertEqual({k: v for k, v in got["7p"].items() if v}, {"n": 1, "sonnet": 1, "same": 1, "right": 1})
         self.assertIn("17p", picker_stats.table(got))

@@ -121,6 +121,7 @@ _RULES: list[_Rule] = [
     _Rule("api_key", r"\bsk-[A-Za-z0-9_-]{20,}"),
     _Rule("api_key", r"\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}"),
     _Rule("api_key", r"\bAIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])"),
+    _Rule("api_key", r"\bAQ\.[0-9A-Za-z_-]{40,}"),          # Google's newer keys (28 Dec 2026): "AQ." and about 50 more
     _Rule("api_key", r"\bgsk_[A-Za-z0-9]{20,}"),
     _Rule("api_key", r"\bgh[pousr]_[A-Za-z0-9]{30,}"),
     _Rule("api_key", r"\bgithub_pat_[A-Za-z0-9_]{30,}"),

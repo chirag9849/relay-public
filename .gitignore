@@ -92,3 +92,4 @@ models/
 relay/app/relay-*.ico
 relay/mod/relay-router/tsconfig.json
 relay/setup-state.json
+relay-pack/invite/video/look/

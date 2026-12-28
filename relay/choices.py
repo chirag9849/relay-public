@@ -247,8 +247,7 @@ def real_steps(req: dict, cfg: dict) -> int | None:
         import followup
         import msg_stats
         import turn_cost
-        data = budget.data_dir()
-        got = followup.session_of(req.get("typed", req.get("text")) or "", data) or followup.draft_session(data)
+        got = followup.chat_of(req, budget.data_dir())
         path = msg_stats.find_transcript(got[0]) if got else None
         return turn_cost.read_steps(str(path)) if path else None
     except Exception:

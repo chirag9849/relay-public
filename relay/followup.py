@@ -19,6 +19,7 @@ the focused chat can be the wrong one.
 """
 from __future__ import annotations
 
+import functools
 import glob
 import hashlib
 import json
@@ -109,29 +110,45 @@ def session_of(text: str, data_dir: Path) -> tuple[str, int] | None:
         return None
 
 
+def _listed(folder) -> list:
+    """The entries of a folder, [] when it is not one. On Windows a listing already carries each file's time."""
+    try:
+        with os.scandir(folder) as d:
+            return list(d)
+    except OSError:
+        return []
+
+
+@functools.lru_cache(maxsize=64)
+def _focus(p: str, changed: float) -> tuple[int, str | None]:
+    """(last focused at, session or None) of one chat file of the app; read again when its time changes."""
+    with open(p, encoding="utf-8") as f:
+        d = json.load(f)
+    return int(d.get("lastFocusedAt") or 0), None if d.get("isArchived") else str(d.get("cliSessionId") or "") or None
+
+
 def focused_chat() -> str | None:
     """The session of the chat he focused last: the app writes the time down the moment a chat comes on screen."""
     env = os.environ.get("RELAY_APP_SESSIONS")
     roots = [env] if env else [os.path.join(os.environ[v], *under, "claude-code-sessions")
                                for v, under in APP_ROOTS if os.environ.get(v)]
     dated = []
-    for p in (p for r in roots for p in glob.glob(os.path.join(r, "*", "*", "local_*.json"))):
-        try:
-            dated.append((os.path.getmtime(p), p))
-        except OSError:
-            pass
+    for f in (f for r in roots for folder in glob.glob(os.path.join(r, "*", "*")) for f in _listed(folder)):
+        if f.name.startswith("local_") and f.name.endswith(".json"):
+            try:
+                dated.append((f.stat().st_mtime, f.path))
+            except OSError:      # deleted since the listing
+                pass
     best, found = 0, None
     for changed, p in sorted(dated, reverse=True):
         if changed * 1000 < best:      # a file cannot hold a focus later than its last write
             break
         try:
-            with open(p, encoding="utf-8") as f:
-                d = json.load(f)
-            when = int(d.get("lastFocusedAt") or 0)
-            if when > best and d.get("cliSessionId") and not d.get("isArchived"):
-                best, found = when, str(d["cliSessionId"])
+            when, session = _focus(p, changed)
         except (OSError, ValueError, TypeError, AttributeError):
             continue
+        if when > best and session:
+            best, found = when, session
     return found
 
 
@@ -148,6 +165,13 @@ def draft_session(data_dir: Path) -> tuple[str, int] | None:
             con.close()
     except sqlite3.Error:
         return session, 1
+
+
+def chat_of(req: dict, data_dir: Path) -> tuple[str, int] | None:
+    """The Code chat a request is about, looked up once per request: its size, its steps and the Fable step all ask."""
+    if "_chat" not in req:
+        req["_chat"] = session_of(req.get("typed", req.get("text")) or "", data_dir) or draft_session(data_dir)
+    return req["_chat"]
 
 
 def kept_key(session: str, c: dict) -> str:
@@ -176,10 +200,11 @@ def keep(data_dir: Path, key: str, got: dict) -> None:
         pass
 
 
-def _events(data: bytes) -> list:
-    ev = []
+def _events(data: bytes):
     for ln in data.splitlines():
         if b'"type":"user"' not in ln and b'"type":"assistant"' not in ln:
+            continue
+        if b'"type":"tool_result"' in ln and b'"is_error":true' not in ln:     # megabytes of output that count for nothing
             continue
         try:
             d = json.loads(ln)
@@ -190,30 +215,37 @@ def _events(data: bytes) -> list:
         c = (d.get("message") or {}).get("content")
         if d.get("type") == "assistant":
             tools = sum(isinstance(b, dict) and b.get("type") == "tool_use" for b in c) if isinstance(c, list) else 0
-            ev.append(("a", _texts(c), tools))
+            yield "a", _texts(c), tools
             continue
         res = [b for b in c if isinstance(b, dict) and b.get("type") == "tool_result"] if isinstance(c, list) else []
         t = "" if res else _texts(c).strip()
         if t.startswith("This session is being"):
-            ev.append(("s", t))
+            yield "s", t
         elif t and not d.get("isMeta") and not t.startswith(("<", "[Request", "Caveat:")):
-            ev.append(("u", t))
+            yield "u", t
         elif any(b.get("is_error") for b in res):
-            ev.append(("e", sum(bool(b.get("is_error")) for b in res)))
-    return ev
+            yield "e", sum(bool(b.get("is_error")) for b in res)
+
+
+@functools.lru_cache(maxsize=1)
+def _ends(path: Path, size: int, changed: int) -> tuple[tuple, str | None]:
+    """(the events of the last TAIL_BYTES, the first message when that lies before them) of a chat file. The last chat is
+    kept: each pause in his typing asks again, and mostly nothing was added."""
+    with open(path, "rb") as f:
+        head = f.read(400_000) if size > TAIL_BYTES else b""
+        f.seek(max(0, size - TAIL_BYTES))
+        tail = f.read(min(size, TAIL_BYTES))
+    if head:
+        tail = tail[tail.find(b"\n") + 1:]
+    return tuple(_events(tail)), next((e[1] for e in _events(head) if e[0] == "u"), None)
 
 
 def read_case(path: Path, text: str, turn: int, upto: int | None = None) -> dict | None:
     """What the chat looked like before this message (the shape the test used), from the transcript's end (or the end
     of its first `upto` bytes)."""
-    size = path.stat().st_size if upto is None else upto
-    with open(path, "rb") as f:
-        head = f.read(400_000) if size > TAIL_BYTES else b""
-        f.seek(max(0, size - TAIL_BYTES))
-        tail = f.read() if upto is None else f.read(min(size, TAIL_BYTES))
-    if size > TAIL_BYTES:
-        tail = tail[tail.find(b"\n") + 1:]
-    ev = _events(tail)
+    st = path.stat()
+    ev, first = _ends(path, st.st_size if upto is None else upto, st.st_mtime_ns)
+    ev = list(ev)
     while ev and ev[-1][0] == "u" and _norm(ev[-1][1]) == _norm(text):   # this message, when the app saved it first
         ev.pop()
     us = [i for i, e in enumerate(ev) if e[0] == "u"]
@@ -225,7 +257,7 @@ def read_case(path: Path, text: str, turn: int, upto: int | None = None) -> dict
         turns.append({"him": clip(ev[a][1], 1500), "tools": sum(x[2] for x in run if x[0] == "a"),
                       "errors": sum(x[1] for x in run if x[0] == "e"),
                       "reply": clip(next((x[1] for x in reversed(run) if x[0] == "a" and x[1].strip()), ""), 2200)})
-    first = next((e[1] for e in (_events(head) if head else ev) if e[0] == "u"), ev[us[0]][1])
+    first = first or ev[us[0]][1]
     return {"text": text, "goal": clip(first, 700), "summary": clip(next((e[1] for e in reversed(ev) if e[0] == "s"), ""), 1500),
             "turn": max(turn, len(us) + 1), "complaints": sum(bool(COMPLAINT.search(ev[i][1][:400])) for i in us[-4:]),
             "turns": turns}

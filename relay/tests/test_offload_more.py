@@ -1,4 +1,4 @@
-"""Offload push, the offload log, cloud proxy keys and the Gemini native route (13 Dec 2026, rule 232).
+"""Offload push, the offload log, cloud proxy keys and provider errors (13 Dec 2026, rule 232).
 Fake HTTP only (the FakeServer, or offload._http patched), no real keys, no network, a temp data folder per test."""
 from __future__ import annotations
 
@@ -400,7 +400,7 @@ class ProxyKeys(unittest.TestCase):
         self.env(**{offload.PROXY_ENV: "1"})
         none = lambda n: None
         self.assertEqual(offload.provider_key({"name": "groq", "key_env": "GROQ_API_KEY"}, none), offload.PROXY_DUMMY)
-        self.assertIsNone(offload.provider_key({"name": "openrouter", "key_env": "OPENROUTER_API_KEY"}, none))
+        self.assertIsNone(offload.provider_key({"name": "other", "key_env": "OTHER_API_KEY"}, none))
         self.assertIsNone(offload.provider_key({"name": "groq", "key_env": "ANTHROPIC_API_KEY"}, none))
         self.assertEqual(offload.provider_key({"name": "groq", "key_env": "G"}, lambda n: "real"), "real")
 
@@ -414,74 +414,25 @@ class ProxyKeys(unittest.TestCase):
         self.assertIsNone(offload._tunnel_proxy("api.groq.com"))
 
 
-# --------------------------------------------------------------------------- Gemini native (cloud chats only)
+# --------------------------------------------------------------------------- what a provider's status means
 
-GEMINI = {"name": "gemini", "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
-          "key_env": "GEMINI_API_KEY"}
+class Statuses(unittest.TestCase):
+    GROQ = {"name": "groq", "base_url": "https://api.groq.com/openai/v1", "key_env": "GROQ_API_KEY"}
 
+    def call(self, status, body, mid="openai/gpt-oss-20b"):
+        with mock.patch.object(offload, "_http", lambda *a, **k: (status, {}, json.dumps(body).encode())):
+            return offload.call(self.GROQ, {"id": mid}, "k", [{"role": "user", "content": "q"}], 10, 5)
 
-class GeminiNative(unittest.TestCase):
-    def test_only_with_the_switch_and_the_google_host(self):
-        self.assertFalse(offload.gemini_native(GEMINI))
-        with mock.patch.dict(os.environ, {offload.PROXY_ENV: "1"}):
-            self.assertTrue(offload.gemini_native(GEMINI))
-            self.assertFalse(offload.gemini_native({"base_url": "https://api.groq.com/openai/v1"}))
+    def test_errors(self):
+        for status, kind in ((429, "quota"), (403, "auth"), (404, "model"), (413, "too_big"), (500, "error")):
+            with self.assertRaises(relay_core.ProviderError) as cm:
+                self.call(status, {"error": {"message": "x"}})
+            self.assertEqual(cm.exception.kind, kind, status)
 
-    def fake_http(self, status, body):
-        seen = {}
-
-        def _http(method, url, prov, key, data, timeout, cap):
-            seen.update(method=method, url=url, body=json.loads(data) if data else None)
-            return status, {}, json.dumps(body).encode()
-        return seen, _http
-
-    def test_request_and_answer_conversion(self):
-        answer = {"candidates": [{"content": {"parts": [{"text": "thinking...", "thought": True}, {"text": "[1, 2]"}]},
-                                  "finishReason": "MAX_TOKENS"}],
-                  "usageMetadata": {"promptTokenCount": 21, "candidatesTokenCount": 4}}
-        seen, fake = self.fake_http(200, answer)
-        msgs = [{"role": "system", "content": "be brief"}, {"role": "user", "content": "list"},
-                {"role": "assistant", "content": "ok"}, {"role": "user", "content": "again"}]
-        with mock.patch.dict(os.environ, {offload.PROXY_ENV: "1"}), mock.patch.object(offload, "_http", fake):
-            out = offload.call(GEMINI, {"id": "gemini-3.5-flash-lite"}, "k", msgs, 50, 5)
-        self.assertEqual(seen["url"], "https://generativelanguage.googleapis.com/v1beta/models/"
-                                      "gemini-3.5-flash-lite:generateContent")
-        body = seen["body"]
-        self.assertEqual(body["systemInstruction"], {"parts": [{"text": "be brief"}]})
-        self.assertEqual([c["role"] for c in body["contents"]], ["user", "model", "user"])
-        self.assertEqual(body["generationConfig"]["maxOutputTokens"], 50)
-        self.assertEqual((out["text"], out["finish"], out["in_tokens"], out["out_tokens"]), ("[1, 2]", "length", 21, 4))
-
-    def test_errors_map_like_the_openai_route(self):
-        with mock.patch.dict(os.environ, {offload.PROXY_ENV: "1"}):
-            for status, kind in ((429, "quota"), (403, "auth"), (404, "model"), (500, "error")):
-                _, fake = self.fake_http(status, {"error": {"message": "x"}})
-                with mock.patch.object(offload, "_http", fake):
-                    with self.assertRaises(relay_core.ProviderError) as cm:
-                        offload.call(GEMINI, {"id": "gemini-3.5-flash-lite"}, "k", [{"role": "user", "content": "q"}],
-                                     10, 5)
-                self.assertEqual(cm.exception.kind, kind, status)
-
-    def test_bad_model_id_is_refused_before_any_call(self):
-        _, fake = self.fake_http(200, {})
-        with mock.patch.dict(os.environ, {offload.PROXY_ENV: "1"}), \
-                mock.patch.object(offload, "_http", side_effect=AssertionError("no call")):
-            with self.assertRaises(relay_core.ProviderError):
-                offload.call(GEMINI, {"id": "../x?y"}, "k", [{"role": "user", "content": "q"}], 10, 5)
-
-    def test_native_model_list(self):
-        seen, fake = self.fake_http(200, {"models": [{"name": "models/gemini-3.5-flash-lite"}, {"name": "other"}]})
-        with mock.patch.dict(os.environ, {offload.PROXY_ENV: "1"}), mock.patch.object(offload, "_http", fake):
-            rows = offload.list_models(GEMINI, "k")
-        self.assertEqual(seen["url"], "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200")
-        self.assertEqual([r["id"] for r in rows], ["gemini-3.5-flash-lite", "other"])
-
-    def test_pc_path_unchanged_without_the_switch(self):
-        seen, fake = self.fake_http(200, {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]})
-        with mock.patch.object(offload, "_http", fake):
-            out = offload.call(GEMINI, {"id": "gemini-3.5-flash-lite"}, "k", [{"role": "user", "content": "q"}], 10, 5)
-        self.assertTrue(seen["url"].endswith("/v1beta/openai/chat/completions"))
-        self.assertEqual(out["text"], "ok")
+    def test_the_thinking_text_is_taken_off(self):
+        out = self.call(200, {"choices": [{"message": {"content": "<think>hm, 2?</think>\n\n[1, 2]"},
+                                           "finish_reason": "stop"}]})
+        self.assertEqual(out["text"].strip(), "[1, 2]")
 
 
 if __name__ == "__main__":

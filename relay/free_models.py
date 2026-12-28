@@ -7,7 +7,9 @@ installer (relay_setup.free_models_apply), the Relay window and `relay free on|o
 
 On the owner's own copy nothing changes: free_answer, free_brain and the offload follow config.json and
 data/offload.json exactly as before. On every other copy (a friend's pack, the public edition, any pack) the three count
-as on only when this file says on AND at least one free key (Groq, Gemini or OpenRouter) is present. The pack's config
+as on only when this file says on AND the free key (Groq, the one provider since 28 Dec 2026) is present. A copy that
+said yes with only a Gemini or OpenRouter key gets state() "needs_key" and a plain sentence, so the app can show the
+guided sign-up; its old key and its yes stay where they are. The pack's config
 keeps carrying them switched off; the file is what turns them on. Privacy stays as the pack set it (strict).
 
 An older friend copy that said yes before this file existed has data/offload.json {"enabled": true}: that yes still
@@ -28,9 +30,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 NAME = "free_models.json"
 
-# The providers a friend can bring, by the user variable (Windows) or Keychain name (Mac) their key lives in.
-KEY_VARS = (("groq", "GROQ_API_KEY"), ("gemini", "GEMINI_API_KEY"), ("openrouter", "OPENROUTER_API_KEY"))
-LABELS = {"groq": "Groq", "gemini": "Gemini", "openrouter": "OpenRouter"}
+# The provider a friend brings a key for, by the user variable (Windows) or Keychain name (Mac) the key lives in.
+KEY_VARS = (("groq", "GROQ_API_KEY"),)
+LABELS = {"groq": "Groq"}
+OLD_KEY_VARS = (("gemini", "GEMINI_API_KEY"), ("openrouter", "OPENROUTER_API_KEY"))    # out of use since 28 Dec 2026
 
 CACHE_S = 5.0
 _cache: dict = {}
@@ -91,14 +94,14 @@ def _default_lookup():
     return relay_core.get_key
 
 
-def key_providers(key_lookup=None) -> list[str]:
+def key_providers(key_lookup=None, among=KEY_VARS) -> list[str]:
     """Names of the providers with a key present. Never returns or prints a key."""
     try:
         key_lookup = key_lookup or _default_lookup()
     except Exception:
         return []
     out = []
-    for name, var in KEY_VARS:
+    for name, var in among:
         try:
             if key_lookup(var):
                 out.append(name)
@@ -148,12 +151,34 @@ def offload_on(folder=None) -> bool | None:
         return False
 
 
-# --------------------------------------------------------------------------- the CLI: relay free on|off|status
+def state(key_lookup=None, folder=None) -> dict:
+    """What an app shows: {"state": "on" | "off" | "needs_key", "text": a sentence or ""}. needs_key = free models were
+    switched on, but there is no Groq key, so nothing is used until the guided sign-up is done. Never raises."""
+    try:
+        import offload
+        rec = read()
+        if not packed(folder):
+            wanted = bool(offload.enabled())
+        else:                                    # no choice file: a yes from before it existed (offload_on)
+            wanted = rec["on"] if rec is not None else offload.switch_state() is True
+        if not wanted:
+            return {"state": "off", "text": ""}
+        if key_providers(key_lookup):
+            return {"state": "on", "text": ""}
+        import free_keys
+        old = key_providers(key_lookup, OLD_KEY_VARS)
+        return {"state": "needs_key", "text": free_keys.GUIDE["needs_key"] if old else
+                "Free models need a Groq key, and none is saved, so nothing is sent."}
+    except Exception:
+        return {"state": "off", "text": ""}
+
+
+# --------------------------------------------------------------------------- the CLI: relay free on|off|status|models
 
 def add_key_hint() -> str:
     if sys.platform == "darwin":
-        return "relay key --provider groq (or gemini)"
-    return "the Relay window, Free models card, Add or change a key"
+        return "relay key --provider groq"
+    return "the Relay window, Free models card"
 
 
 def _feature_lines(cfg=None) -> list[str]:
@@ -198,8 +223,9 @@ def status_text(key_lookup=None, folder=None) -> str:
              "  Keys: " + (", ".join(LABELS[k] for k in keys) if keys else "none"),
              "  Choice: " + ("never made" if rec is None else ("on" if rec["on"] else "off") + f" (set {rec.get('set', '?')})")]
     lines += _feature_lines()
-    if not owner and rec is not None and rec["on"] and not keys:
-        lines.append("  No free key is saved, so nothing is sent. Add one: " + add_key_hint() + ".")
+    now = state(key_lookup, folder)
+    if now["state"] == "needs_key":
+        lines.append("  Needs a Groq key: " + now["text"] + " Add one: " + add_key_hint() + ".")
     lines.append("  Private or sensitive text never leaves this computer.")
     return "\n".join(lines)
 
@@ -210,18 +236,25 @@ def cli(action: str, key_lookup=None, out=None) -> int:
     if action == "status":
         print(status_text(key_lookup), file=out)
         return 0
+    if action == "models":
+        import free_model_update
+        print(free_model_update.status_text(), file=out)
+        return 0
     if action not in ("on", "off"):
-        print("Use: relay free on | off | status", file=out)
+        print("Use: relay free on | off | status | models", file=out)
         return 2
     import offload
     if action == "off":
         write(False, key_providers(key_lookup), by="cli")
         offload.set_switch(False)
-        print("Free models switched off. Nothing is sent to Groq or Gemini.", file=out)
+        print("Free models switched off. Nothing is sent to Groq.", file=out)
         return 0
     keys = key_providers(key_lookup)
     if not keys:
-        print("No free key is saved yet. Add one first (" + add_key_hint() + "), then switch free models on.", file=out)
+        if key_providers(key_lookup, OLD_KEY_VARS):
+            import free_keys
+            print(free_keys.GUIDE["needs_key"], file=out)
+        print("No Groq key is saved yet. Add one first (" + add_key_hint() + "), then switch free models on.", file=out)
         return 1
     write(True, keys, by="cli")
     offload.set_switch(True)

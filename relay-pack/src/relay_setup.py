@@ -14,7 +14,7 @@ files (settings.json, .claude.json, CLAUDE.md, config.json) are done here. Every
     python relay_setup.py statusline-add    --settings F --python PY --relay DIR [--wrap]
     python relay_setup.py statusline-remove --settings F --relay DIR
     python relay_setup.py statusline-check  --settings F --relay DIR
-    python relay_setup.py free-models-apply --relay DIR [--owner] [--providers groq,gemini]
+    python relay_setup.py free-models-apply --relay DIR [--owner] [--providers groq]
     python relay_setup.py parts-get    --relay DIR --platform windows|mac [--save]
     python relay_setup.py parts-set    --relay DIR --platform P --parts all|none|code,extras,...
     python relay_setup.py parts-menu   --platform P --current LIST
@@ -555,8 +555,44 @@ def _save_config(path: str, cfg: dict) -> None:
     os.replace(tmp, path)
 
 
+# Free providers Relay shipped before 28 Dec 2026 (rule 250: one provider, Groq). Their keys are never touched.
+RETIRED_PROVIDERS = ("gemini", "gemini-lite", "openrouter", "openrouter-auto", "cerebras", "cloudflare")
+
+
+def _provider_list(old, new) -> list:
+    """The pack's providers (a person's own on / off choice for one stays), then the person's own other ones."""
+    old = [p for p in old if isinstance(p, dict)]
+    names = [p.get("name") for p in new]
+    out = []
+    for p in new:
+        mine = next((o for o in old if o.get("name") == p.get("name")), {})
+        out.append({**p, **({"enabled": mine["enabled"]} if "enabled" in mine else {})})
+    return out + [o for o in old if o.get("name") not in names and o.get("name") not in RETIRED_PROVIDERS]
+
+
+def _upgrade_providers(cfg: dict, new: dict) -> str:
+    """Moves an older copy to the pack's free providers (offload.providers and cloud). Every other offload setting and
+    the on / off choice stay. Returns "" (nothing to do), "changed" or "retired" (an old provider was taken out)."""
+    noff = new.get("offload")
+    if isinstance(noff, dict) and not isinstance(cfg.get("offload"), dict):
+        cfg["offload"] = noff
+        return "changed"
+    res = ""
+    for old_in, new_in, key in ((cfg.get("offload"), noff, "providers"), (cfg, new, "cloud")):
+        if not isinstance(old_in, dict) or not isinstance(new_in, dict) or not isinstance(new_in.get(key), list):
+            continue
+        old = old_in.get(key) if isinstance(old_in.get(key), list) else []
+        now = _provider_list(old, new_in[key])
+        if now != old:
+            old_in[key] = now
+            gone = any(isinstance(o, dict) and o.get("name") in RETIRED_PROVIDERS and o not in now for o in old)
+            res = "retired" if gone or res == "retired" else "changed"
+    return res
+
+
 def cmd_config_upgrade(a) -> int:
-    """Add the sections this pack has and an older config.json lacks. A section that is there is never changed."""
+    """Add the sections this pack has and an older config.json lacks. A section that is there is never changed, except
+    the list of free providers (_upgrade_providers)."""
     cfg, new = _load_config(a.config), _load_config(a.defaults)
     if not isinstance(cfg, dict):
         raise SetupError(f"{a.config} does not hold a JSON object; left untouched")
@@ -576,7 +612,8 @@ def cmd_config_upgrade(a) -> int:
     lr = cfg.get("learning")
     close = (isinstance(new.get("learning"), dict) and new["learning"].get("closed") is True
              and (not isinstance(lr, dict) or lr.get("closed") is not True))
-    if not added and not savings and not r5_new and not close:
+    provs = _upgrade_providers(cfg, new)
+    if not added and not savings and not r5_new and not close and not provs:
         return 0
     if close:
         if not isinstance(lr, dict):
@@ -589,6 +626,8 @@ def cmd_config_upgrade(a) -> int:
     if savings:
         cfg["shared"]["savings"] = new["shared"]["savings"]
     _save_config(a.config, cfg)
+    if provs == "retired":
+        print("free models now use only Groq; an older Gemini or OpenRouter key stays saved but is not used")
     if close:
         print("learning is now closed: Relay no longer pays for reply checks or other learning on your key")
     if "judge" in added and new["judge"].get("enabled") is not False and not close:
@@ -776,7 +815,7 @@ def _relay_cli(relay_dir: str, argv: list[str]) -> int:
 
 
 FREE_CHOICE = "free_models.json"   # data/ in the copy: the copy's own opt-in (relay/free_models.py), kept by updates
-FREE_PROVIDERS = ("groq", "gemini", "openrouter")
+FREE_PROVIDERS = ("groq",)
 
 
 def free_choice_write(relay_dir: str, on: bool, providers=None, by: str = "install") -> str:

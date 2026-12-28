@@ -15,7 +15,7 @@
     "backup_model": "qwen3.8:27b",
     "_speed_note": "Measured 2026-11-27 on RTX 4070 Ti: inkling-2-mini ~27 tokens/s writing (it reasons silently ~100 tokens first), qwen3.8:27b ~8 tokens/s. Both ~half on GPU. Inputs over 12,000 chars go to cloud unless Private is on."
   },
-  "_cloud_order_note": "Order changed 2026-11-27 13:40 from the live test: Groq first (1.4 s, about 1,000 a day, does not train on data, so it also gets his non-sensitive memory); OpenRouter Ling and Gemma second (often rate-limited upstream); Gemini 3.8 Flash third (8 to 76 s, 30 s cut-off); Flash-Lite; OpenRouter's random free pick last (it wrote a 10,000-token answer in 65 s).",
+  "_cloud_order_note": "One free cloud provider (28 Dec 2026, the owner: three are overkill, keep the best one): Groq, which does not train on what it gets and answers in about 2.5 s. The models are tried top to bottom, each with its own free limits; free_model_update.py looks for better ones once a month. Gemini, OpenRouter, Cerebras and Cloudflare were taken out that day; another provider can be added here as one more entry.",
   "cloud": [
     {
       "name": "groq",
@@ -23,80 +23,24 @@
       "base_url": "https://api.groq.com/openai/v1",
       "key_env": "GROQ_API_KEY",
       "signup": "https://console.groq.com/keys",
-      "note": "Very fast, about 1,000 requests a day, weaker models.",
+      "note": "Very fast, free, no card. Each model has its own limits, about 100 requests a day.",
       "no_training": true,
-      "_privacy_note": "Groq's services agreement bars training on inputs and outputs (checked 27 Nov 2026), so it may get his non-sensitive personal memory. Gemini free tier and OpenRouter free hosts may train, so they get style rules only.",
+      "_privacy_note": "Groq's services agreement bars training on inputs and outputs (checked 27 Nov 2026), so it may get his non-sensitive personal memory. A provider without no_training gets style rules only.",
       "models": [
         {
           "id": "openai/gpt-oss-120b",
-          "daily_limit": 1000
-        }
-      ]
-    },
-    {
-      "name": "openrouter",
-      "label": "OpenRouter (free models)",
-      "base_url": "https://openrouter.ai/api/v1",
-      "key_env": "OPENROUTER_API_KEY",
-      "signup": "https://openrouter.ai/keys",
-      "note": "50 free requests a day across all free models (1,000 a day after a one-time US$10 credit purchase).",
-      "daily_limit": 50,
-      "headers": {
-        "X-Title": "Relay"
-      },
-      "models": [
-        {
-          "id": "inclusionai/ling-3.2-flash:free"
+          "daily_limit": 100,
+          "tokens_per_minute": 8000
         },
         {
-          "id": "google/gemma-4-31b-it:free"
-        }
-      ]
-    },
-    {
-      "name": "gemini",
-      "label": "Google Gemini 3.8 Flash (free tier)",
-      "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
-      "key_env": "GEMINI_API_KEY",
-      "signup": "https://aistudio.google.com/apikey",
-      "note": "Strong but slow on the free tier; Google may use free-tier prompts to improve its products.",
-      "timeout": 30,
-      "models": [
+          "id": "openai/gpt-oss-20b",
+          "daily_limit": 100,
+          "tokens_per_minute": 8000
+        },
         {
-          "id": "gemini-3.8-flash",
-          "daily_limit": 20
-        }
-      ]
-    },
-    {
-      "name": "gemini-lite",
-      "label": "Google Gemini Flash-Lite (free tier)",
-      "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
-      "key_env": "GEMINI_API_KEY",
-      "signup": "https://aistudio.google.com/apikey",
-      "note": "Large free allowance, lighter model; Google may use free-tier prompts.",
-      "timeout": 30,
-      "models": [
-        {
-          "id": "gemini-3.5-flash-lite",
-          "daily_limit": 500
-        }
-      ]
-    },
-    {
-      "name": "openrouter-auto",
-      "label": "OpenRouter auto pick (last resort)",
-      "base_url": "https://openrouter.ai/api/v1",
-      "key_env": "OPENROUTER_API_KEY",
-      "signup": "https://openrouter.ai/keys",
-      "note": "OpenRouter picks a random free model: often a slow reasoning model with very long answers, so it is tried last.",
-      "timeout": 45,
-      "headers": {
-        "X-Title": "Relay"
-      },
-      "models": [
-        {
-          "id": "openrouter/free"
+          "id": "qwen/qwen3.8-27b",
+          "daily_limit": 100,
+          "tokens_per_minute": 8000
         }
       ]
     }
@@ -264,15 +208,16 @@
         "key_env": "GROQ_API_KEY",
         "signup": "https://console.groq.com/keys",
         "no_training": true,
-        "_note": "Private: no training, no retention by default. About 30 requests a minute, 1,000 a day and 200,000 tokens a day per model (Groq's table; check console settings/limits).",
+        "_note": "The one free provider (28 Dec 2026). Private: no training, no retention by default. Free limits for EACH model: about 10 requests a minute, 100 a day and 8,000 tokens a minute; the real numbers in Groq's own answers (x-ratelimit headers) win over the ones written here (data/offload_catalog.json).",
+        "_catalog": "How free_model_update.py finds better models once a month: free headers = a new model counts as free only when its own answer shows the free plan's limits; allow = the order of preference; deny = never tried (not a chat model, a safety filter, a preview).",
         "catalog": {
-          "free": "listed",
+          "free": "headers",
           "allow": [
-            "^openai/gpt-oss-\\d+b$",
-            "^qwen/qwen\\d",
+            "^openai/gpt-oss-",
+            "^qwen/qwen",
             "^moonshotai/kimi",
-            "^meta-llama/llama-4",
-            "^llama-3\\.3-70b"
+            "^meta-llama/llama-\\d",
+            "."
           ],
           "deny": [
             "guard",
@@ -280,202 +225,51 @@
             "whisper",
             "orpheus",
             "tts",
-            "prompt"
+            "prompt",
+            "speech",
+            "audio",
+            "embed",
+            "vision",
+            "image",
+            "ocr",
+            "rerank",
+            "preview",
+            "beta",
+            "compound"
           ],
           "fast": [
             "(?<![\\d.])(?:20|8)b\\b",
             "instant"
           ],
-          "max_models": 2,
-          "daily_limit": 1000,
+          "min_context": 32000,
+          "daily_limit": 100,
+          "tokens_per_minute": 8000,
           "reasoning_tokens": 1024
         },
         "models": [
           {
             "id": "openai/gpt-oss-120b",
-            "daily_limit": 1000,
+            "daily_limit": 100,
+            "tokens_per_minute": 8000,
             "context_tokens": 131000,
             "strength": "strong",
             "reasoning_tokens": 1024
           },
           {
             "id": "openai/gpt-oss-20b",
-            "daily_limit": 1000,
+            "daily_limit": 100,
+            "tokens_per_minute": 8000,
             "context_tokens": 131000,
             "speed": "fast",
             "reasoning_tokens": 512
-          }
-        ]
-      },
-      {
-        "name": "cerebras",
-        "label": "Cerebras (free tier)",
-        "base_url": "https://api.cerebras.ai/v1",
-        "key_env": "CEREBRAS_API_KEY",
-        "signup": "https://cloud.cerebras.ai",
-        "no_training": true,
-        "daily_limit": 500,
-        "_note": "Added 4 Dec 2026, not tried live. Skipped while CEREBRAS_API_KEY is not set. No pinned models: only the newest listed model the allow patterns name is used, after one tiny smoke call. Free tier limits change often; check them in the Cerebras console.",
-        "catalog": {
-          "free": "listed",
-          "allow": [
-            "^qwen",
-            "^llama",
-            "^gpt-oss"
-          ],
-          "deny": [
-            "guard",
-            "whisper",
-            "embed"
-          ],
-          "max_models": 2,
-          "daily_limit": 500
-        },
-        "models": []
-      },
-      {
-        "name": "cloudflare",
-        "label": "Cloudflare Workers AI (free plan)",
-        "base_url": "https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1",
-        "key_env": "CLOUDFLARE_API_TOKEN",
-        "signup": "https://dash.cloudflare.com/profile/api-tokens",
-        "no_training": true,
-        "daily_limit": 150,
-        "_note": "Private: no training. 10,000 Neurons a day for all models together, reset 00:00 UTC: about 150 small tasks on gpt-oss-120b. Needs a Workers AI token and the account id (CLOUDFLARE_ACCOUNT_ID).",
-        "models": [
-          {
-            "id": "@cf/openai/gpt-oss-120b",
-            "context_tokens": 32000,
-            "strength": "strong",
-            "reasoning_tokens": 1024
           },
           {
-            "id": "@cf/meta/llama-3.1-8b-instruct-fp8-fast",
-            "context_tokens": 8000,
-            "speed": "fast"
-          }
-        ]
-      },
-      {
-        "name": "gemini",
-        "label": "Google Gemini (free tier)",
-        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
-        "key_env": "GEMINI_API_KEY",
-        "signup": "https://aistudio.google.com/apikey",
-        "no_training": false,
-        "_note": "The free tier is used to improve Google's products: fine under the loose rule (names, phones, emails and addresses allowed; secrets, health and money never). About 20 requests a day on Flash. Gemini 4 models use codenames (gemini-4-hydrogen is free, carbon and neon are not): none is allowed until the owner adds a free one by name to allow.",
-        "catalog": {
-          "free": "listed",
-          "allow": [
-            "^gemini-\\d+(\\.\\d+)?-flash(-preview)?$"
-          ],
-          "deny": [
-            "image",
-            "tts",
-            "live",
-            "audio"
-          ],
-          "max_models": 1,
-          "daily_limit": 20,
-          "reasoning_tokens": 1024
-        },
-        "models": [
-          {
-            "id": "gemini-3.8-flash",
-            "daily_limit": 20,
-            "context_tokens": 200000,
+            "id": "qwen/qwen3.8-27b",
+            "daily_limit": 100,
+            "tokens_per_minute": 8000,
+            "context_tokens": 131000,
             "strength": "strong",
             "reasoning_tokens": 1024
-          }
-        ]
-      },
-      {
-        "name": "gemini-lite",
-        "label": "Google Gemini Flash-Lite (free tier)",
-        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
-        "key_env": "GEMINI_API_KEY",
-        "signup": "https://aistudio.google.com/apikey",
-        "no_training": false,
-        "catalog": {
-          "free": "listed",
-          "allow": [
-            "^gemini-\\d+(\\.\\d+)?-flash-lite$"
-          ],
-          "deny": [
-            "image",
-            "tts",
-            "live",
-            "audio"
-          ],
-          "fast": [
-            "lite"
-          ],
-          "max_models": 1,
-          "daily_limit": 500
-        },
-        "models": [
-          {
-            "id": "gemini-3.5-flash-lite",
-            "daily_limit": 500,
-            "context_tokens": 200000,
-            "speed": "fast"
-          }
-        ]
-      },
-      {
-        "name": "openrouter",
-        "label": "OpenRouter (free models)",
-        "base_url": "https://openrouter.ai/api/v1",
-        "key_env": "OPENROUTER_API_KEY",
-        "signup": "https://openrouter.ai/keys",
-        "no_training": false,
-        "daily_limit": 50,
-        "_note": "50 free requests a day for all free models together (1,000 after a one-time US$10 purchase: raise daily_limit then). The free model's host may log and train. Only ids ending in \":free\" with every price 0 are used. DeepSeek's own API is paid; its models come only as OpenRouter :free ids.",
-        "catalog": {
-          "free": "price_zero",
-          "allow": [
-            "^deepseek/deepseek-",
-            "^nvidia/nemotron",
-            "^qwen/qwen",
-            "^google/gemma",
-            "^meta-llama/llama",
-            "^moonshotai/kimi",
-            "^z-ai/glm",
-            "^mistralai/"
-          ],
-          "deny": [
-            "vl",
-            "omni",
-            "vision",
-            "lyria",
-            "guard",
-            "embed",
-            "toolcall",
-            "audio",
-            "image",
-            "^openrouter/",
-            "distill"
-          ],
-          "fast": [
-            "lightning",
-            "\\bnano\\b",
-            "\\bmini\\b",
-            "flash-lite"
-          ],
-          "max_models": 2,
-          "reasoning_tokens": 1024
-        },
-        "models": [
-          {
-            "id": "nvidia/nemotron-3-ultra-550b-a55b:free",
-            "context_tokens": 32000,
-            "strength": "strong",
-            "reasoning_tokens": 1024
-          },
-          {
-            "id": "google/gemma-4-31b-it:free",
-            "context_tokens": 32000,
-            "speed": "fast"
           }
         ]
       }

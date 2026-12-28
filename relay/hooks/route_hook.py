@@ -929,7 +929,7 @@ def _handle(payload: dict, now: float | None = None) -> str | None:
                 f"({MODE_LABELS.get(mode, MODE_LABELS['ask'])}).")
 
     rating = parse_rating(text)
-    try:   # 4 Dec 2026 (terminal): the mod's hint says 'Send "bad"', so a bare "bad" / "relay bad" is his dislike
+    try:   # 4 Dec 2026 (terminal): a bare "bad" / "relay bad" is his dislike
         import terminal
         disliked = terminal.dislike_word(text) and bool(sess.get("last_task"))
     except Exception:

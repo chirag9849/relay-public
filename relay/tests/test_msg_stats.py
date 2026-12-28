@@ -102,6 +102,53 @@ class MatchTests(MsgStatsBase):
         self.assertAlmostEqual(self.row(rows, t1)["used_cost"] + self.row(rows, t2)["used_cost"],
                                msg_stats.price("opus", tl[0]["requests"]), places=5)
 
+    def test_a_scan_that_fails_is_read_again_from_the_start(self):
+        chat = self.projects / "E--proj" / "s1.jsonl"
+        chat.write_text(line("user", "hi there") + "\n", encoding="utf-8")   # shorter than the 200 byte mark
+        msg_stats._chat(chat)
+        self.queued("s1", "x" * 500, "Uploaded.")
+        with mock.patch.object(msg_stats.json, "loads", side_effect=[{}, OSError("gone")]), self.assertRaises(OSError):
+            msg_stats._chat(chat)
+        got = msg_stats._chat(chat)
+        self.assertEqual(got["turns"], msg_stats.turns(chat.read_bytes()))
+        self.assertIs(msg_stats._CHATS[chat], got)
+
+    def test_a_pass_reads_only_what_is_new(self):
+        """28 Dec 2026: every pass read every chat whole, once per message, and held them all in memory (2 GB)."""
+        turn = ("Explain the cache rule in two lines", "claude-opus-5-5", "First answer.", ())
+        self.chat("s1", [turn, ("Now explain the judge", "claude-sonnet-5-5", "Second answer.", ())])
+        t1, t2 = self.log("s1", turn[0], None), self.log("s1", "Now explain the judge", None)
+        first = self.build(limit=0)["rows"]
+        chat = self.projects / "E--proj" / "s1.jsonl"
+        with mock.patch("builtins.open", side_effect=AssertionError("read again")), \
+                mock.patch.object(judge, "read_turn", side_effect=AssertionError("read again")):
+            self.assertIs(msg_stats._chat(chat), msg_stats._CHATS[chat])
+        self.assertEqual(self.build(limit=0)["rows"], first)
+
+        size = chat.stat().st_size
+        self.queued("s1", "Also upload it to a folder", "Uploaded.", model="claude-sonnet-5-5")
+        with chat.open("a", encoding="utf-8") as f:
+            f.write('{"type": "user", "mess')                      # a line the app is still writing
+        t3 = self.log("s1", "Also upload it to a folder", None)
+        with mock.patch.object(msg_stats.json, "loads", wraps=json.loads) as parsed:
+            got = msg_stats._chat(chat)
+        self.assertEqual(parsed.call_count, 3)
+        self.assertEqual((got["pos"] > size, got["turns"][-1]["end"]), (True, chat.stat().st_size))
+        self.assertFalse([v for v in got.values() if isinstance(v, bytes) and len(v) > 200])      # no chat text is held
+        rows = self.build(limit=0)["rows"]
+        self.assertEqual([self.row(rows, t)["used"] for t in (t1, t2, t3)], ["opus", "sonnet", "sonnet"])
+
+        self.chat("s1", [turn])                                    # written anew, shorter: read from the start
+        self.assertEqual(len(msg_stats._chat(chat)["turns"]), 1)
+
+    def test_a_pass_opens_the_database_once(self):
+        self.chat("s1", [("Explain the cache rule in two lines", "claude-opus-5-5", "First answer.", ())])
+        for _ in range(5):
+            self.log("s1", "Explain the cache rule in two lines", None)
+        with mock.patch.object(self.learn, "_connect", wraps=self.learn._connect) as opened:
+            self.build(limit=0)
+        self.assertEqual(opened.call_count, 1)
+
     def test_a_helpers_prompt_does_not_start_a_new_job(self):
         # a sidechain line is a helper's own work, as in judge.read_turn: it must not cut the real job short
         self.chat("s1", [("Explain the cache rule in two lines", "claude-opus-5-5", "First answer.", ())])

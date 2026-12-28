@@ -2,7 +2,7 @@
 
 Tiers, cheapest first:
   local  - Ollama on this PC (free, offline, private)
-  cloud  - free API tiers (Gemini, OpenRouter, Groq), tried in the order in config.json
+  cloud  - the free API tier (Groq), its models tried in order
   claude - never called automatically; Relay writes a ready-to-paste hand-off prompt
 
 Python standard library only. API keys come from environment variables (or the
@@ -22,6 +22,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -29,6 +30,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Iterator
@@ -300,12 +302,33 @@ def _retry_hint(headers, detail: str) -> float | None:
     return None
 
 
+def _ask_once(url: str, timeout: float) -> None:
+    """Windows tries a closed port on this PC again and again for 2 s, so every look at an Ollama that is off (the
+    status page, the game watcher) took that long. One try without repeats (SIO_TCP_INITIAL_RTO) answers at once."""
+    at = urllib.parse.urlsplit(url)
+    if os.name != "nt" or at.hostname != "127.0.0.1" or not at.port:
+        return
+    import ctypes
+    no_repeats = (ctypes.c_ubyte * 4)(0xFF, 0xFF, 0xFE, 0)
+    with socket.socket() as s:
+        s.settimeout(timeout)
+        ctypes.WinDLL("ws2_32").WSAIoctl(ctypes.c_void_p(s.fileno()), ctypes.c_ulong(0x98000011), no_repeats, 4, None, 0,
+                                         ctypes.byref(ctypes.c_ulong()), None, None)
+        try:
+            s.connect((at.hostname, at.port))
+        except ConnectionRefusedError as e:
+            raise urllib.error.URLError(e) from None
+        except OSError:
+            pass                    # anything else: the real request says what it is
+
+
 def _open(url: str, body: dict | None, headers: dict, timeout: float):
     data = json.dumps(body).encode("utf-8") if body is not None else None
     req = urllib.request.Request(
         url, data=data, method="POST" if body is not None else "GET",
         headers={"Content-Type": "application/json", "User-Agent": "relay/1.0", **headers})
     try:
+        _ask_once(url, timeout)
         return urllib.request.urlopen(req, timeout=timeout)
     except urllib.error.HTTPError as e:
         try:
@@ -642,6 +665,22 @@ class Relay:
         return any(m.get("name") in (want, want + ":latest") or m.get("model") in (want, want + ":latest")
                    for m in ps.get("models", []))
 
+    def cloud_models(self, prov: dict) -> list[dict]:
+        """The provider's models. With the real config: the ones the monthly check chose (free_model_update.py), the
+        same list the offload uses. Any trouble: the ones in config.json."""
+        if self._addons_default:
+            try:
+                import offload
+                import offload_catalog as oc
+                same = next(p for p in offload.settings(self.cfg)["providers"] if p.get("name") == prov["name"])
+                found = oc.models_for({**same, "models": prov.get("models", [])}, oc.load(oc.cache_path(DB_PATH.parent)),
+                                      offload.settings(self.cfg).get("catalog") is not False)
+                if found:
+                    return found
+            except Exception:
+                pass
+        return prov.get("models", [])
+
     def cloud_candidates(self) -> list[tuple[dict, dict, str]]:
         out = []
         for prov in self.cfg.get("cloud", []):
@@ -656,7 +695,7 @@ class Relay:
             plimit = prov.get("daily_limit")
             if plimit and self.usage.count_today(name) >= plimit:
                 continue
-            for m in prov.get("models", []):
+            for m in self.cloud_models(prov):
                 if m.get("enabled", True) is False or self.usage.blocked_reason(name, m["id"]):
                     continue
                 mlimit = m.get("daily_limit")
@@ -687,6 +726,12 @@ class Relay:
             self.usage.block(name, "*", now + 3600, "API key rejected")
         elif err.kind == "model":
             self.usage.block(name, mid, now + 24 * 3600, "model not available")
+        if err.kind in ("model", "error"):       # a retired or failing model: free_model_update.py finds another
+            try:
+                import free_model_update
+                free_model_update.note_failure(Path(self.usage.path).parent, name, mid, err.kind)
+            except Exception:
+                pass
 
     # ---------------- classification
 
@@ -993,6 +1038,12 @@ class Relay:
             sent = messages
             if getattr(self, "_run_memory", True):
                 sent = self.with_memory(messages, "cloud_no_training" if prov.get("no_training") else "cloud")
+            minute = int(model.get("tokens_per_minute") or 0)
+            if minute and _total_chars(sent) / 4 > minute:      # the provider would refuse it: say so, do not send it
+                yield {"type": "fallback", "from": f"{prov['name']}/{model['id']}",
+                       "error": f"too big for the free plan: it takes {minute:,} tokens a minute and this has about "
+                                f"{_total_chars(sent) // 4:,}"}
+                continue
             try:
                 for chunk in stream_openai(prov["base_url"], key, model["id"], sent,
                                            timeout=prov.get("timeout", 120),
@@ -1056,7 +1107,7 @@ class Relay:
             name = prov["name"]
             has_key = bool(self.key_lookup(prov.get("key_env", "")))
             models = []
-            for m in prov.get("models", []):
+            for m in self.cloud_models(prov):
                 models.append({"id": m["id"], "used_today": self.usage.count_today(name, m["id"]),
                                "daily_limit": m.get("daily_limit"),
                                "blocked": self.usage.blocked_reason(name, m["id"])})
@@ -1090,7 +1141,7 @@ class Relay:
                 data = get_json(prov["base_url"].rstrip("/") + "/models",
                                 {"Authorization": f"Bearer {key}", **(prov.get("headers") or {})}, timeout=15)
                 ids = {str(m.get("id", "")).removeprefix("models/") for m in data.get("data", [])}
-                for m in prov.get("models", []):
+                for m in self.cloud_models(prov):
                     ok = m["id"] in ids
                     lines.append(f"CLOUD  {prov['name']}: {m['id']} {'ok' if ok else 'NOT OFFERED (edit config.json)'}")
             except ProviderError as e:
@@ -1315,18 +1366,18 @@ def _cli_run(argv=None) -> int:
     u = sub.add_parser("update", help="invite copies: get the newest signed Relay from the person who invited you")
     u.add_argument("--again", action="store_true", help="install even when this is already the newest version")
     o = sub.add_parser("offload", help="free model offload: status, on, off, test (one tiny live call per key), "
-                                       "refresh (read each provider's model list now, at most once a day otherwise) "
+                                       "refresh (check for better free models now; by itself once a month) "
                                        "or log (what was offloaded, refused or failed; no text)")
     o.add_argument("action", nargs="?", default="status", choices=["status", "on", "off", "test", "refresh", "log"])
     o.add_argument("provider", nargs="?", default=None, help="test only this provider (name from config.json)")
     o.add_argument("--days", type=int, default=7, help="log only: the last N days (0 = all time; default 7)")
     sub.add_parser("keys", help="which provider keys are present or missing (never shows a key)")
-    fr = sub.add_parser("free", help="free models (Groq, Gemini) for simple messages and side tasks: on, off or status "
-                                     "(a friend copy's own choice; never shows a key)")
-    fr.add_argument("action", nargs="?", default="status", choices=["status", "on", "off"])
+    fr = sub.add_parser("free", help="free models (Groq) for simple messages and side tasks: on, off, status or models "
+                                     "(which models are used, the last check for better ones; never shows a key)")
+    fr.add_argument("action", nargs="?", default="status", choices=["status", "on", "off", "models"])
     k = sub.add_parser("key", help="Mac: change the Anthropic key Relay uses (tested first, saved in the Keychain)")
     k.add_argument("--provider", choices=["groq", "gemini", "openrouter"], default=None,
-                   help="instead: add or change the free-model key of this provider (the offload)")
+                   help="instead: add or change the free models key (groq; the other two are no longer used)")
     sl = sub.add_parser("slim", help="optional: move long notes about single files out of CLAUDE.md into files Claude "
                                      "Code loads only when those files are opened (preview unless --apply; --undo)")
     sl.add_argument("folder", nargs="?", default=None, help="the project folder (default: this folder)")

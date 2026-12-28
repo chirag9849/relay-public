@@ -330,8 +330,7 @@ def _chat_key(req: dict, data_dir) -> str | None:
         if not session:
             try:
                 import followup
-                got = (followup.session_of(req.get("typed", req.get("text")) or "", Path(data_dir))
-                       or followup.draft_session(Path(data_dir)))
+                got = followup.chat_of(req, Path(data_dir))
                 session = got[0] if got else None
             except Exception:
                 session = None

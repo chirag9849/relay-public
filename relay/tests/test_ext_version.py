@@ -282,16 +282,16 @@ class ExtensionFiles(unittest.TestCase):
     def test_it_puts_only_its_own_files_into_claude_ai_tabs(self):
         bg = _code("background.js")
         self.assertIn("chrome.tabs.query({ url: 'https://claude.ai/*' })", bg)
-        self.assertIn("const PAGE_FILES = ['engine.js', 'logic.js', 'content.js'];", bg)
+        self.assertIn("const PAGE_FILES = ['engine.js', 'logic.js', 'content.js', 'stopguard.js'];", bg)
         self.assertNotIn("func:", bg)                  # no code built at run time, only the extension's files
         man = json.loads((EXT / "manifest.json").read_text(encoding="utf-8"))
-        self.assertEqual(man["content_scripts"][0]["js"], ["engine.js", "logic.js", "content.js"])
+        self.assertEqual(man["content_scripts"][0]["js"], ["engine.js", "logic.js", "content.js", "stopguard.js"])
 
     def test_the_page_copy_retires_and_removes_foreign_chips(self):
         cs = _code("content.js")
         self.assertIn("new CustomEvent('relay-ext-retire'", cs)
         self.assertIn("chip.setAttribute('data-relay-gen', GEN)", cs)
-        self.assertIn("rateBox.setAttribute('data-relay-gen', GEN)", cs)
+        self.assertIn("querySelectorAll('#relay-chip,#relay-rate,", cs)     # a dislike line an older copy left (28 Dec 2026)
         self.assertIn("guard.observe(document.body, { childList: true })", cs)
         start = cs[cs.index("function start() {"):]
         start = start[:start.index("\n  }\n")]

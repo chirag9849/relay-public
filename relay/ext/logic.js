@@ -1,5 +1,6 @@
 /*
- * Relay extension: pure helpers (no DOM, no network, no storage). Used by content.js and by the node tests.
+ * Relay extension: pure helpers (no network, no storage; only domText reads the DOM it is given). Used by content.js,
+ * humanize.js and the node tests.
  * globalThis.RelayLogic in a page, module.exports in node.
  */
 (function (root) {
@@ -17,9 +18,6 @@
   var LINE_CHARS = 60;                                            // a pasted block known only by its line count
   var LONG_TOKENS = 60000;
   var AUTO_CONF = 0.85;
-  // Testing period for the "How was this answer?" prompt (rules 61, 65). The server's GET /api/status
-  // learning.shadow_until wins when it is exposed; this is the fallback. The only place the date lives.
-  var RATING_UNTIL_FALLBACK = '2026-12-04';
 
   // An effort as the app or the server may write it ("Extra", "Extra high", "xhigh") -> the internal id, or null.
   function effortId(word) {
@@ -299,7 +297,7 @@
       out.by = typeof t.by === 'string' ? t.by.slice(0, 40) : '';
       out.model = typeof t.model === 'string' ? t.model.slice(0, 80) : '';
       out.id = Number.isInteger(t.id) ? t.id : null;
-      if (t.verdict === 'not_good' || t.verdict === 'copied') out.verdict = t.verdict;
+      if (t.verdict === 'copied') out.verdict = t.verdict;
     } else if (typeof t.refused === 'string' && t.refused) {
       out.refused = t.refused.slice(0, 300);      // no free answer: the reason, and Continue in Claude carries it
     }
@@ -448,7 +446,7 @@
     for (var i = 0; i < list.length && out.length < 40; i++) {
       var c = list[i], effort = c && typeof c === 'object' ? effortId(c.effort) : null;
       if (!effort || ALL_MODELS.indexOf(c.model) < 0) continue;
-      out.push({ model: c.model, effort: effort, conf: +c.conf || 0, basis: c.basis === 'your ratings' ? 'your ratings' : 'estimate',
+      out.push({ model: c.model, effort: effort, conf: +c.conf || 0,
                  idx: idxOf(c.idx), own: c.own === true, rec: c.rec === true });
     }
     return out;
@@ -704,27 +702,6 @@
     return { pasted: false, name: truncName(name), kind: kind, bytes: parseSize((info.size || '') + ' ' + text), chars: 0, lines: 0, preview: '' };
   }
 
-  // The end of the testing period as epoch ms, from a server value (ISO date or time, or epoch seconds) or the fallback.
-  // A bare date lasts through that whole day, like the server's own check.
-  function untilMs(v) {
-    if (typeof v === 'number' && isFinite(v)) return v < 1e12 ? v * 1000 : v;
-    if (typeof v === 'string' && v) {
-      var t = Date.parse(v);
-      if (!isNaN(t)) return /^\d{4}-\d{2}-\d{2}$/.test(v.trim()) ? t + 86400000 : t;
-    }
-    return null;
-  }
-
-  // Is the rating prompt on? status is the parsed GET /api/status (or null when not exposed).
-  function ratingOn(nowMs, status) {
-    var l = status && typeof status === 'object' ? status.learning : null;
-    if (l && l.shadow === false) return false;
-    if (l && l.shadow === true) return true;
-    var end = untilMs(l && l.shadow_until);
-    if (end == null) end = untilMs(RATING_UNTIL_FALLBACK);
-    return nowMs < end;
-  }
-
   // ---- is Relay's text in his Claude profile? (profile_check.py, 2 Dec 2026). Only strings that carry the marker
   // are kept, so the rest of the account's data is never looked at again or sent anywhere.
   var PROFILE_MARKER = 'Model advice (Relay)';
@@ -831,6 +808,122 @@
     return null;
   }
 
+  // GET /api/update (rule 253) -> { version, href } for the chip's line, or null: nothing new, an older server, or a
+  // newer Relay that can neither be installed from the Relay page nor downloaded.
+  function updateNews(d) {
+    var v = d && typeof d === 'object' && typeof d.newest === 'string' ? d.newest.trim() : '';
+    if (!/^[\w.-]{1,20}$/.test(v)) return null;
+    if (d.can_update === true) return { version: v, href: 'http://127.0.0.1:8765/' };
+    return typeof d.page === 'string' && /^https:\/\/[^\s]+$/.test(d.page) ? { version: v, href: d.page } : null;
+  }
+
+  // ------------------------------------------------------------------ Humanize (rule 247)
+
+  var BLOCK_TAGS = /^(ADDRESS|ARTICLE|ASIDE|DD|DETAILS|DIV|DL|DT|FIGCAPTION|FIGURE|FOOTER|HEADER|LI|MAIN|P|SECTION|SUMMARY)$/;
+  var NOT_TEXT = 'button,[role="button"],svg,style,script,template,input,textarea,select,[hidden],[aria-hidden="true"]';
+
+  function fence(pre) {
+    var code = pre.querySelector('code') || pre;
+    var lang = /(?:^|\s)language-([\w+#.-]+)/.exec(code.className || '');
+    var text = String(code.textContent || '').replace(/\r\n?/g, '\n').replace(/^\n+|\s+$/g, '');
+    var ticks = '```';
+    while (text.indexOf(ticks) >= 0) ticks += '`';
+    return ticks + (lang ? lang[1] : '') + '\n' + text + '\n' + ticks;
+  }
+
+  // An answer on the page (claude.ai or ChatGPT) as clean text: paragraphs, headings, lists, links with their address,
+  // code in fences and tables. `skip`: a selector for the parts that are not the answer.
+  function domText(root, skip) {
+    return textBlocks(root, NOT_TEXT + (skip ? ',' + skip : '')).join('\n\n')
+      // a code box's own caption ("python" above the box) is not a paragraph of the answer
+      .replace(/(^|\n\n)([^\s`]+)\n\n(`{3,})([^\s`]+)\n/g, function (all, before, word, ticks, lang) {
+        return word.toLowerCase() === lang.toLowerCase() ? before + ticks + lang + '\n' : all;
+      });
+  }
+
+  function textBlocks(root, skip) {
+    var out = [], run = '';
+    function flush() {
+      var t = run.replace(/[ \t\u00a0]+/g, ' ').replace(/ ?\n ?/g, '\n').trim();
+      if (t) out.push(t);
+      run = '';
+    }
+    function block(text) { flush(); if (text) out.push(text); }
+    function oneLine(e) { return textBlocks(e, skip).join(' ').replace(/\s*\n\s*/g, ' '); }
+    function rows(table) {
+      var lines = Array.prototype.map.call(table.rows, function (tr) {
+        return '| ' + Array.prototype.map.call(tr.cells, function (c) { return oneLine(c).replace(/\|/g, '\\|'); }).join(' | ') + ' |';
+      });
+      if (lines.length) lines.splice(1, 0, '|' + new Array(table.rows[0].cells.length + 1).join(' --- |'));
+      return lines.join('\n');
+    }
+    function items(list) {
+      var n = list.tagName === 'OL' ? list.start : null, lines = [];
+      Array.prototype.forEach.call(list.children, function (li) {
+        if (li.matches(skip)) return;
+        var mark = n === null ? '- ' : (n++) + '. ';
+        lines.push(mark + textBlocks(li, skip).join('\n').replace(/\n(?=[^\n])/g, '\n' + new Array(mark.length + 1).join(' ')));
+      });
+      return lines.join('\n');
+    }
+    function walk(e) {
+      Array.prototype.forEach.call(e.childNodes, function (n) {
+        if (n.nodeType === 3) {
+          var t = n.nodeValue;
+          if (/[\r\n]/.test(t) && !/^(pre|break)/.test(getComputedStyle(e).whiteSpace)) t = t.replace(/\s*[\r\n]\s*/g, ' ');
+          run += t;
+          return;
+        }
+        if (n.nodeType !== 1 || n.matches(skip)) return;
+        var tag = n.tagName, tex = n.classList.contains('katex') && n.querySelector('annotation');
+        if (tex) run += '$' + tex.textContent.trim() + '$';        // a formula is on the page twice: keep its source
+        else if (tag === 'BR') run += '\n';
+        else if (tag === 'PRE') block(fence(n));
+        else if (tag === 'HR') block('---');
+        else if (tag === 'TABLE') block(rows(n));
+        else if (tag === 'UL' || tag === 'OL') block(items(n));
+        else if (tag === 'BLOCKQUOTE') block(textBlocks(n, skip).join('\n\n').replace(/^/gm, '> ').replace(/ +$/gm, ''));
+        else if (/^H[1-6]$/.test(tag)) { var h = oneLine(n); block(h && new Array(+tag[1] + 1).join('#') + ' ' + h); }
+        else if (tag === 'CODE') run += '`' + n.textContent + '`';
+        else if (tag === 'A' && /^(https?|mailto):/.test(n.href)) {
+          var words = oneLine(n), to = n.getAttribute('href');
+          run += !words || words === to || words === n.href ? (words || n.href) : words + ' (' + n.href + ')';
+        }
+        else if (BLOCK_TAGS.test(tag)) { flush(); walk(n); flush(); }
+        else walk(n);
+      });
+    }
+    walk(root);
+    flush();
+    return out;
+  }
+
+  // Something that looks like a password, a key or a card number. E-mail addresses and phone numbers do not count.
+  // shortcut: only known shapes; a password with no digit in it is missed. Port more of offload_gate.py if that matters.
+  var SECRET_SHAPES = [
+    /(?<!\w)(?:sk-[\w-]{16,}|[srp]k_(?:live|test)_\w{8,}|aiza[\w-]{20,}|aq\.[\w-]{40,}|gsk_\w{12,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|glpat-[\w-]{12,}|xox[abprs]-[\w-]{8,}|(?:akia|asia)[0-9a-z]{12,}|hf_\w{20,}|npm_\w{20,}|eyj[\w-]{8,}\.eyj[\w-]{8,})/i,
+    /-----BEGIN [A-Z ]*PRIVATE KEY/,
+    /(?<!\w)bearer\s+(?=[\w.~+\/-]*\d)[\w.~+\/-]{16,}/i,
+    /[a-z][\w+.-]{0,20}:\/\/[^\s:\/@]+:[^\s@\/]+@/i,
+    /(?:api[_ -]?key|access[_ -]?key|secret(?:[_ -]?key)?|private[_ -]?key|token|password|passwd|passcode|pwd)["'`*]*\s*(?:[:=]|\bis\b)\s*["'`*]*(?=[^\s"'`<>(){}]*\d)[^\s"'`<>(){}]{6,}/i,
+    /(?<!\w)(?:pin|otp|cvv|cvc)["'`*]*\s*(?:[:=]|\bis\b)\s*["'`*]*\d{3,8}(?!\d)/i
+  ];
+
+  function isCard(s) {
+    var d = s.replace(/\D/g, ''), sum = 0;
+    for (var i = 0; i < d.length; i++) {
+      var v = +d[d.length - 1 - i] * (i % 2 ? 2 : 1);
+      sum += v > 9 ? v - 9 : v;
+    }
+    return sum % 10 === 0;
+  }
+
+  function hasSecret(text) {
+    var s = String(text || '');
+    return SECRET_SHAPES.some(function (rx) { return rx.test(s); }) ||
+      (s.match(/(?<![\d.])[2-6](?:[ -]?\d){12,18}(?![\d.]?\d)/g) || []).some(isCard);
+  }
+
   var api = {
     PICKERS: PICKERS, PICKER_LINE: PICKER_LINE, MODELS: MODELS, NAMES: NAMES, LONG_TOKENS: LONG_TOKENS, AUTO_CONF: AUTO_CONF, HANDOVER_REQUEST: HANDOVER_REQUEST,
     parseLabel: parseLabel, effortRegex: effortRegex, modelRegex: modelRegex, isFirstPath: isFirstPath,
@@ -841,7 +934,7 @@
     recTarget: recTarget, cellLabel: cellLabel, cellShort: cellShort, cellOffered: cellOffered, fileKind: fileKind,
     heatLevels: heatLevels, heatColor: heatColor, countedNote: countedNote, bestLine: bestLine, switchLine: switchLine,
     truncName: truncName, parseSize: parseSize, parseCounts: parseCounts, parseThumb: parseThumb,
-    idxPhrase: idxPhrase, routerLine: routerLine, indexLine: indexLine, optionLabel: optionLabel, ratingOn: ratingOn, RATING_UNTIL_FALLBACK: RATING_UNTIL_FALLBACK,
+    idxPhrase: idxPhrase, routerLine: routerLine, indexLine: indexLine, optionLabel: optionLabel,
     markedStrings: markedStrings, profileState: profileState,
     memoryRows: memoryRows, markParts: markParts, memoryOpen: memoryOpen, memPageUrl: memPageUrl,
     normalizeFree: normalizeFree, freeLine: freeLine, freeReply: freeReply, FREE_KINDS: FREE_KINDS,
@@ -850,7 +943,8 @@
     CHAT_KEY: CHAT_KEY, CHAT_MAX_THREADS: CHAT_MAX_THREADS, CHAT_MAX_DAYS: CHAT_MAX_DAYS, PRIOR_TURNS_MAX: PRIOR_TURNS_MAX,
     PRIOR_CHARS_MAX: PRIOR_CHARS_MAX, CONTINUE_MAX: CONTINUE_MAX, CHAT_TEXT_MAX: CHAT_TEXT_MAX,
     chatTurn: chatTurn, chatTurns: chatTurns, threadPrior: threadPrior, priorNote: priorNote, chatTitle: chatTitle,
-    continueText: continueText, chatClean: chatClean, chatPut: chatPut
+    continueText: continueText, chatClean: chatClean, chatPut: chatPut,
+    updateNews: updateNews, domText: domText, hasSecret: hasSecret
   };
   root.RelayLogic = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

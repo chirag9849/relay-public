@@ -10,7 +10,7 @@ const MAX_STORED_EVENTS = 500;
 const DRAFT_LIMIT_MS = 1500;
 const GET_LIMIT_MS = 1500;
 const CHAT_TURN_LIMIT_MS = 3000;
-const GET_PATHS = ['/api/status', '/api/pause', '/api/profile_text'];   // the only read-only pages the content script may ask for
+const GET_PATHS = ['/api/status', '/api/pause', '/api/profile_text', '/api/update'];   // the only read-only pages the content script may ask for
 // Relay Memory search (J22): the server may start Chat Search's page (up to 6 s) and then asks it (up to 2.5 s).
 // The words go only into this one request to the local server; nothing of them or the results is stored here.
 // The status asks up to 11 ports at once and answers within about 1 s; it keeps a wider limit than the other GETs.
@@ -97,6 +97,91 @@ async function toClaude(body) {
   return { ok: false, error: tabs.length ? 'no_box' : 'no_tab' };
 }
 
+// Humanize (rule 247): an answer goes to the person's own ChatGPT in a new tab, where humanize.js types and sends it.
+// One job per ChatGPT tab, in chrome.storage.session only (memory: it goes with the browser or the tab, and this worker
+// may stop at any moment). {from, answer} is where it came from on claude.ai; {id} a job of the Relay server (the Claude
+// app). The text is dropped from it as soon as it is sent.
+const HUMANIZE_MAX = 100000;
+const HUMANIZE_ID = /^[\w-]{20,64}$/;
+// Rule 259: a new chat on ChatGPT's "Instant" setting by default. The address names no model on purpose: ChatGPT keeps
+// its newest quick model behind Instant, so a new one is used the day it comes. Instant costs a paid plan none of its
+// allowance, and the person's own default stays as it is; the free plan runs on its default (seen 28 Dec 2026).
+// server.py has the same address for the Claude app. Another model the person picks there is left as it is.
+const CHATGPT_URL = 'https://chatgpt.com/?model=instant';
+// Relay's own advice above an answer ("Haiku would do this well; pick it in the model picker...") is no part of it.
+// humanize.py has the same line for the message the server hands out.
+const MODEL_ADVICE = /^[\s*_>]*(?:Relay:?\s*)?(?:Claude )?(?:Haiku|Sonnet|Opus)\b[^\n]{0,200}(?:model picker|would do this well)[^\n]{0,80}\n+(?=\S)/;
+let humanizeOpening = Promise.resolve();     // the new tab may ask for its job before it is stored
+
+const jobKey = (tabId) => 'humanize:' + tabId;
+const readJob = async (tabId) => (await chrome.storage.session.get(jobKey(tabId)))[jobKey(tabId)] || null;
+const saveJob = (tabId, job) => chrome.storage.session.set({ [jobKey(tabId)]: job });
+
+async function humanizeJob(from, text) {
+  const prompt = await (await fetch(chrome.runtime.getURL('humanize_prompt.txt'))).text();
+  return Object.assign({ message: prompt.replace(/\r\n/g, '\n') + text.replace(MODEL_ADVICE, ''), state: 'waiting', at: Date.now() }, from);
+}
+
+async function humanizeOpen(tab, body) {
+  const text = typeof body.text === 'string' ? body.text : '';
+  if (!text.trim()) return { ok: false, error: 'text' };
+  if (text.length > HUMANIZE_MAX) return { ok: false, error: 'long' };
+  const job = await humanizeJob({ from: tab.id, answer: body.answer }, text);
+  const open = (async () => {
+    const made = await chrome.tabs.create({ url: CHATGPT_URL, index: tab.index + 1, windowId: tab.windowId, openerTabId: tab.id });
+    await saveJob(made.id, job);
+  })();
+  humanizeOpening = open.catch(() => {});
+  await open;
+  return { ok: true };
+}
+
+// What this ChatGPT tab has to do, if anything. `id`: the fragment of an address the Relay server made.
+async function humanizeAsk(tab, id) {
+  await humanizeOpening;
+  let job = await readJob(tab.id);
+  if (HUMANIZE_ID.test(id || '') && (!job || job.id !== id)) {
+    const r = await getJson('/humanize/job?id=' + id, EVENT_LIMIT_MS * 2, MEMORY_HEADERS);
+    if (!r.ok || !r.data || typeof r.data.text !== 'string') return { ok: false };
+    job = await humanizeJob({ id: id }, r.data.text);
+    await saveJob(tab.id, job);
+    await postJson('/humanize/state', { id: id, state: 'picked' }, EVENT_LIMIT_MS, MEMORY_HEADERS);
+  }
+  return job ? { ok: true, data: { state: job.state, at: job.at, message: job.message } } : { ok: false };
+}
+
+// 'sending' is the one leave to press send: given once, whatever is reloaded or redrawn after it.
+async function humanizeState(tab, state) {
+  const job = await readJob(tab.id);
+  if (!job || ['sending', 'signin', 'sent', 'failed'].indexOf(state) < 0) return { ok: false };
+  if (state === 'sending' && job.state !== 'waiting') return { ok: false };
+  if (state !== 'signin') job.state = state;
+  if (state === 'sent') job.message = '';
+  await saveJob(tab.id, job);
+  if (job.id && state !== 'sending') await postJson('/humanize/state', { id: job.id, state: state }, EVENT_LIMIT_MS, MEMORY_HEADERS);
+  return { ok: true };
+}
+
+// "Use in Claude" under a ChatGPT answer: to the Relay server's job, or to the claude.ai tab it came from.
+async function humanizeResult(tab, body) {
+  const job = await readJob(tab.id);
+  const text = typeof body.text === 'string' ? body.text.slice(0, 2 * HUMANIZE_MAX) : '';
+  if (!job || !text.trim()) return { ok: false };
+  if (job.id) {
+    const r = await postJson('/humanize/result', { id: job.id, text: text }, EVENT_LIMIT_MS * 2, MEMORY_HEADERS);
+    return r.ok ? { ok: true, data: { where: 'server' } } : { ok: false };
+  }
+  try {
+    const r = await chrome.tabs.sendMessage(job.from, { type: 'relay_human', text: text, answer: job.answer });
+    if (!r || !r.ok) return { ok: false };
+    const from = await chrome.tabs.update(job.from, { active: true });
+    await chrome.windows.update(from.windowId, { focused: true });
+    return { ok: true, data: { where: 'claude' } };
+  } catch (e) {
+    return { ok: false };              // that tab is closed or shows something else
+  }
+}
+
 // The chat's last visible turns, as the content script read them: role and text only, cut.
 function cleanTurns(list) {
   if (!Array.isArray(list)) return [];
@@ -148,6 +233,19 @@ async function getJson(path, limitMs, headers) {
   }
 }
 
+// Is a new Relay ready (rule 253)? One question an hour for all tabs together, an answer or none; kept in session storage,
+// which a reload of the extension (so an update) empties.
+const UPDATE_GAP_MS = 60 * 60 * 1000;
+async function getUpdate() {
+  const kept = (await chrome.storage.session.get('relayUpdate')).relayUpdate;
+  if (kept && Date.now() - kept.at < UPDATE_GAP_MS) return kept.r;
+  const at = Date.now();
+  await chrome.storage.session.set({ relayUpdate: { at, r: { ok: false } } });     // noted first: a server that is off is not asked again
+  const r = await getJson('/api/update', GET_LIMIT_MS);
+  await chrome.storage.session.set({ relayUpdate: { at, r } });
+  return r;
+}
+
 async function storeEvent(ev) {
   try {
     const got = await chrome.storage.local.get('relayEvents');
@@ -163,6 +261,14 @@ async function handle(msg, sender) {
   }
   if (msg.type === 'free_chat_to_claude') {
     return toClaude(msg.body);
+  }
+  if (/^humanize_/.test(msg.type)) {
+    const tab = sender.tab, body = msg.body || {};
+    if (!tab) return { ok: false };
+    if (msg.type === 'humanize_open') return humanizeOpen(tab, body);
+    if (msg.type === 'humanize_job') return humanizeAsk(tab, body.id);
+    if (msg.type === 'humanize_state') return humanizeState(tab, body.state);
+    if (msg.type === 'humanize_result') return humanizeResult(tab, body);
   }
   if (msg.type === 'route') {
     return postJson('/route', msg.body, ROUTE_LIMIT_MS);
@@ -188,6 +294,7 @@ async function handle(msg, sender) {
   if (msg.type === 'get') {
     const path = msg.body && msg.body.path;
     if (GET_PATHS.indexOf(path) < 0) return { ok: false, error: 'path' };
+    if (path === '/api/update') return getUpdate();
     return getJson(path, GET_LIMIT_MS);
   }
   if (msg.type === 'memory_status') {
@@ -203,8 +310,8 @@ async function handle(msg, sender) {
     // Nothing goes to Claude from here, and nothing is typed or sent on the page.
     const b = msg.body || {};
     if (b.op === 'verdict') {
-      if (!Number.isInteger(b.id) || ['copied', 'not_good'].indexOf(b.verdict) < 0) return { ok: false, error: 'verdict' };
-      return postJson('/free_answer', { op: 'verdict', id: b.id, verdict: b.verdict }, EVENT_LIMIT_MS * 2, MEMORY_HEADERS);
+      if (!Number.isInteger(b.id) || b.verdict !== 'copied') return { ok: false, error: 'verdict' };
+      return postJson('/free_answer', { op: 'verdict', id: b.id, verdict: 'copied' }, EVENT_LIMIT_MS * 2, MEMORY_HEADERS);
     }
     if (b.op !== 'answer' || typeof b.text !== 'string') return { ok: false, error: 'answer' };
     const out = {
@@ -276,7 +383,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 // This file may run under an older manifest (the browser restarts the worker from disk), so every newer API is checked.
 const CHECK_GAP_MS = 15000;
 const SETTLE_MS = 10000;
-const PAGE_FILES = ['engine.js', 'logic.js', 'content.js'];
+const PAGE_FILES = ['engine.js', 'logic.js', 'content.js', 'stopguard.js'];
 let lastCheck = 0;
 let seen = null;          // {version, at}: a newer version on disk, first seen at
 
@@ -295,7 +402,8 @@ async function diskVersion() {
 // worker also fingerprints its own files. The first look after the browser or the extension (re)loaded is what the browser
 // runs: chrome.storage.session is empty then, and is cleared by every reload. A later look that finds other files on
 // disk, the same twice 10 s apart, reloads like a new version does. No session storage (an old browser): this part is off.
-const PRINT_FILES = ['manifest.json', 'background.js', 'engine.js', 'logic.js', 'content.js', 'chip.css',
+const PRINT_FILES = ['manifest.json', 'background.js', 'engine.js', 'logic.js', 'content.js', 'stopguard.js', 'chip.css',
+                     'humanize.js', 'humanize_prompt.txt',
                      'icon16.png', 'icon32.png', 'icon48.png', 'icon128.png'];
 
 async function diskPrint() {
@@ -403,6 +511,9 @@ async function injectIntoOpenTabs() {
 chrome.runtime.onInstalled.addListener((details) => {
   if (details && (details.reason === 'update' || details.reason === 'install')) injectIntoOpenTabs();
 });
+if (chrome.tabs && chrome.tabs.onRemoved) {
+  chrome.tabs.onRemoved.addListener((tabId) => { if (chrome.storage.session) chrome.storage.session.remove(jobKey(tabId)); });
+}
 if (chrome.runtime.onStartup) chrome.runtime.onStartup.addListener(() => checkUpdate(true));
 if (chrome.alarms) {
   chrome.alarms.create('relay-update-check', { periodInMinutes: 0.5 });

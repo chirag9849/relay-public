@@ -156,6 +156,7 @@ partial class Wizard
 
     void Finish()
     {
+        StopWatch();
         if (ended) return;
         ended = true;
         if (Closed != null) Closed(exitCode);
@@ -222,7 +223,7 @@ partial class Wizard
 
     void StartSetup()
     {
-        plan = null; ask = null; step = lastPin = lastWord = ""; newKey = newFreeKey = null; done.Clear();
+        plan = null; ask = null; step = lastPin = lastWord = ""; newKey = newFreeKey = pendingKey = null; sentKey = ""; done.Clear();
         asking = stopping = skipBrowser = skipProfile = update = activationOver = false;
         exitCode = 2;
         running = true;
@@ -308,6 +309,7 @@ partial class Wizard
             case "result":
                 done.Add(m.S("id"));
                 if (m.S("id") == "activate") lastPin = "";
+                if (m.S("id") == "freemodels" && pendingKey != null) { ClearCopied(pendingKey); pendingKey = null; }   // the key worked and is saved
                 if (stopping) break;
                 if (pageName == "install") DrawRows();
                 else if (plan != null && plan.Count > 0 && plan[plan.Count - 1].S("id") == m.S("id")) ShowLastCheck();
@@ -385,9 +387,16 @@ partial class Wizard
         }
         return false;
     }
-    static string Paste()
+    string Paste()
     {
+        if (script != null) return script.Clip;       // a test run never reads the person's clipboard
         try { return Clipboard.ContainsText() ? Clipboard.GetText() : ""; } catch (Exception) { return ""; }
+    }
+    void ClearCopied(string key)                      // only when the clipboard still holds that key
+    {
+        if (Paste().Trim() != key) return;
+        if (script != null) { script.Clip = ""; script.Cleared++; return; }
+        try { Clipboard.Clear(); } catch (Exception) { }
     }
 
     string Details()

@@ -31,6 +31,10 @@ PS = ["powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-STA", "-Execut
 NO_WINDOW = 0x08000000
 
 
+HUMAN_URL = "https://chatgpt.com/#relay-humanize=job-1"
+HUMAN_MESSAGE = "Rewrite this so it sounds human.\n\nThe answer."
+
+
 class FakeServer:
     """POST /route returns `reply` (dict) or HTTP 500 when None; /event and /draft are recorded;
     GET /api/status and /api/pause return `status` and `pause`."""
@@ -51,8 +55,7 @@ class FakeServer:
         self.drafts = []
         self.chat_turns = []                  # POST /chat_turn (desktop Chat tab capture)
         self.sent = []                        # POST /sent (the pick on screen when a Code tab message was sent)
-        self.rating_due = {"due": False}      # GET /rating_due (the Code tab rating)
-        self.rating_gets = 0
+        self.rating_gets = 0                  # GET /rating_due: the helper no longer asks it
         self.status = {"learning": {"shadow_until": "2026-12-04"}}
         self.pause = {"paused": False, "until": None}
         # Relay Memory (the two /memory routes J22 builds): None = HTTP 404, the same as a Relay without them
@@ -66,9 +69,16 @@ class FakeServer:
         # Free answer (rule 237): None = HTTP 404, the same as a Relay without that route
         self.free_brain = None                # POST /free_brain answer (dict); None = 404, the old offer rule stands
         self.free_brain_posts = []
+        self.free_hold = None                 # an Event: the /free_brain answer waits for it (7 s at most)
         self.free_answer_reply = None         # POST /free_answer op "answer" answer (dict); None = 404
         self.free_answer_posts = []           # every /free_answer body, the "verdict" ones included
         self.free_clients = []                # the X-Relay-Client header of every /free_* request
+        # Humanize (rule 247)
+        self.humanize_job = (200, {"id": "job-1", "url": HUMAN_URL, "message": HUMAN_MESSAGE})     # POST /humanize/job
+        self.humanize_result = {"state": "waiting", "text": None, "n": 0}                          # GET /humanize/result; None = 404
+        self.humanize_posts = []
+        self.humanize_gets = []               # the ids asked for
+        self.humanize_clients = []            # the X-Relay-Client header of every /humanize/* request
         outer = self
 
         class H(BaseHTTPRequestHandler):
@@ -100,7 +110,13 @@ class FakeServer:
                     data = json.dumps(outer.pause).encode()
                 elif self.path == "/rating_due":
                     outer.rating_gets += 1
-                    data = json.dumps(outer.rating_due).encode()
+                    data = b'{"due": true, "session": "s1", "model": "sonnet", "effort": "medium", "task": 1}'
+                elif parts.path == "/humanize/result":
+                    outer.humanize_gets.append((parse_qs(parts.query).get("id") or [""])[0])
+                    outer.humanize_clients.append(self.headers.get("X-Relay-Client"))
+                    if outer.humanize_result is None:
+                        self.send_response(404); self.end_headers(); return
+                    data = json.dumps(outer.humanize_result).encode()
                 else:
                     self.send_response(404); self.end_headers(); return
                 self.send_response(200)
@@ -145,10 +161,18 @@ class FakeServer:
                 elif self.path == "/chat_turn":
                     outer.chat_turns.append(body)
                     data = b'{"ok": true, "stored": true}'
+                elif self.path == "/humanize/job":
+                    outer.humanize_posts.append(body)
+                    outer.humanize_clients.append(self.headers.get("X-Relay-Client"))
+                    if outer.humanize_job[0] != 200:
+                        self.send_response(outer.humanize_job[0]); self.end_headers(); return
+                    data = json.dumps(outer.humanize_job[1]).encode()
                 elif self.path in ("/free_brain", "/free_answer"):
                     outer.free_clients.append(self.headers.get("X-Relay-Client"))
                     if self.path == "/free_brain":
                         outer.free_brain_posts.append(body)
+                        if outer.free_hold:
+                            outer.free_hold.wait(7)
                         answer = outer.free_brain
                     else:
                         outer.free_answer_posts.append(body)
@@ -210,9 +234,6 @@ EACH_BOX = "Each box: how sure Relay is · cost. 100 = Opus at high effort, your
 BORDER_LINE = "Gold box: Relay's pick. now: what you have selected."
 CACHE_LINE = "The costs compared assume this chat is still cached on the model you were on."
 RATINGS_LINE = "* from your ratings"
-DISLIKE_Q = "Didn't like this answer?"
-DISLIKE_BTN = "I didn't like it"
-THANKS = "Thanks, Relay will use this"
 CHAT_ONLY = "Helpers run only in the Code tab."
 BANNED = ("300", "used this month", "saving about")
 FAST_SHORT = "Relay cost: Rs 0 this message (Rs 61.4 total)"
@@ -304,7 +325,6 @@ class Base(unittest.TestCase):
                     "-RatedFile", str(self.tmp / "rated.json"), "-RatingPollMs", "300",
                     # never the real data dir: the heartbeat file there tells the Relay hook the chip is running
                     "-AliveFile", str(self.tmp / "alive.json"), "-ClipFile", str(self.tmp / "clip.txt"),
-                    "-CodePollMs", "400",
                     "-ConfigFile", str(self.config_file or (HERE / "config.json"))] + list(extra)
         if self.settle_ms is not None:
             cmd += ["-SettleMs", str(self.settle_ms)]
@@ -409,9 +429,6 @@ class Base(unittest.TestCase):
         except Exception:
             return {"raw": r.stdout, "err": r.stderr}
 
-    def press_pill(self, name):
-        return self.press(name, window=self.pill_title())
-
     def press(self, name, timeout=15, window=None):
         """Press a chip button and insist that the press landed. The chip can be rebuilt between the moment the state
         file shows its text and the moment its buttons exist as windows, so a single press may find no button; asking
@@ -430,16 +447,6 @@ class Base(unittest.TestCase):
 
     def chip_text(self):
         return (self.helper_state() or {}).get("chip_text", "")
-
-    def pill_title(self):
-        return self.chip_title + " dislike"
-
-    def pill_text(self):
-        """The text of the dislike line below the box ("" while it is hidden)."""
-        return (self.helper_state() or {}).get("pill_text", "")
-
-    def pill_rect(self):
-        return (self.helper_state() or {}).get("pill_rect")
 
     def chip_visible(self):
         """The chip shows content (picks, notices). The spinner alone does not count: see chip_shown."""
@@ -748,19 +755,7 @@ class DeskHelperTests(Base):
 
 
 class V4Tests(Base):
-    """Cost and effort on the chip, paused, the draft post and the rating after a reply."""
-
-    def rating_events(self):
-        return [e for e in self.server.events if e.get("event") in ("rating", "rating_dismissed", "dislike")]
-
-    def rating_ready(self, *helper_extra):
-        """Opus already fits (no pick chip), a conversation is open, the draft has been seen once, then a reply finishes."""
-        self.server.reply = plan("opus", 0.95, "high")
-        self.start_standin("-Messages", "2")
-        self.start_helper(None, *helper_extra)
-        self.set_draft(LONG_DRAFT)
-        self.wait(lambda: len(self.server.drafts) == 1, 20, "draft never reached the server")
-        self.send_and_finish_reply()
+    """Cost and effort on the chip, paused, the draft post, and nothing more after a reply."""
 
     def test_cost_and_effort_on_the_chip(self):
         self.server.reply = costed(plan("sonnet", 0.91, "medium"))
@@ -842,81 +837,24 @@ class V4Tests(Base):
         self.assertFalse(any(LONG_DRAFT in json.dumps(e) for e in self.server.events), "events never carry the draft")
         self.assertNoKeys()
 
-    def test_dislike_row_shown_after_reply_and_click_sends_dislike(self):
-        self.rating_ready()
-        self.wait(lambda: DISLIKE_Q in self.pill_text(), 20, "no dislike row")
-        self.assertFalse(self.chip_shown(), "the dislike line is not part of the chip")
-        texts = self.driver("texts", window=self.pill_title())
-        for b in (DISLIKE_BTN, "x"):
-            self.assertIn(b, texts)
-        ex = self.driver("exstyle", window=self.pill_title())
-        self.assertTrue(ex["noactivate"] and ex["topmost"], ex)
-        for old in ("Good", "OK", "Bad"):
-            self.assertNotIn(old, texts)
-        self.assertNotIn("How was this", self.pill_text())
-        self.assertEqual(self.rating_events(), [], "nothing sent before a click")
-        self.assertNotEqual(self.driver("foreground").get("pid"), self.helper.pid, "never takes the front")
-        self.press_pill(DISLIKE_BTN)
-        self.wait(lambda: len(self.events("dislike")) == 1, 10, "dislike not sent")
-        e = self.events("dislike")[0]
-        self.assertEqual((e["value"], e["model"], e["effort"], e["surface"]), ("bad", "opus", "high", "desktop"))
-        self.assertNotIn("task", e)
-        self.assertTrue(isinstance(e.get("ago_ms"), int) and 0 <= e["ago_ms"] < 60000, e)   # how long the row was up
-        self.wait(lambda: THANKS in self.pill_text(), 10, "no thanks line")
-        self.assertNotIn(DISLIKE_Q, self.pill_text())
-        self.wait(lambda: not self.pill_rect(), 10, "thanks stayed")
-        self.assertNoKeys()
-
-    def test_dislike_row_not_shown_while_reply_is_streaming(self):
-        self.server.reply = plan("opus", 0.95, "high")
+    def test_no_dislike_window_after_a_finished_reply_in_either_tab(self):
+        """Owner, 28 Dec 2026: the "Didn't like this answer?" line is gone; the server is not asked about a rating."""
+        self.server.reply = plan("opus", 0.95, "high")      # Opus already fits: no pick chip either
         self.start_standin("-Messages", "2")
         self.start_helper()
-        self.set_draft(LONG_DRAFT)
-        self.wait(lambda: len(self.server.drafts) == 1, 20)
-        self.cmd("send")
-        self.cmd("stream")
-        time.sleep(2.5)
-        self.assertFalse(self.chip_visible() or self.pill_rect(), self.chip_text())
-        self.cmd("done")
-        self.wait(lambda: DISLIKE_Q in self.pill_text(), 20, "no dislike row after the reply")
-
-    def test_dislike_close_sends_nothing(self):
-        self.rating_ready()
-        self.wait(lambda: DISLIKE_Q in self.pill_text(), 20, "no dislike row")
-        self.press_pill("x")
-        self.wait(lambda: not self.pill_rect(), 10)
-        time.sleep(0.5)
-        self.assertEqual(self.rating_events(), [])
-
-    def test_dislike_row_after_every_reply_not_once_per_chat(self):
-        self.rating_ready()
-        self.wait(lambda: DISLIKE_Q in self.pill_text(), 20, "no dislike row")
-        self.press_pill(DISLIKE_BTN)
-        self.wait(lambda: len(self.events("dislike")) == 1, 10)
-        self.wait(lambda: not self.pill_rect(), 10)
-        self.set_draft(LONG_DRAFT + " second")
-        self.wait(lambda: len(self.server.drafts) == 2, 15)
-        self.send_and_finish_reply()
-        self.wait(lambda: DISLIKE_Q in self.pill_text(), 20, "not shown after the second reply")
-
-    def test_dislike_row_goes_away_by_itself_and_sends_nothing(self):
-        self.rating_ready("-RatingHideMs", "1500")
-        self.wait(lambda: DISLIKE_Q in self.pill_text(), 20, "no dislike row")
-        self.wait(lambda: DISLIKE_Q not in self.pill_text(), 10, "row never expired")
-        time.sleep(0.5)
-        self.assertEqual(self.rating_events(), [])
-
-    def test_dislike_row_shown_even_after_the_old_testing_period(self):
-        self.server.status = {"learning": {"shadow_until": "2026-11-01", "shadow": False}}
-        self.rating_ready()
-        self.wait(lambda: DISLIKE_Q in self.pill_text(), 20, "testing-period gate still applies")
-
-    def test_no_dislike_row_while_paused(self):
-        self.server.pause = {"paused": True, "until": None}
-        self.rating_ready()
-        time.sleep(4)
-        self.assertFalse(self.chip_visible() or self.pill_rect(), self.chip_text())
-        self.assertEqual(self.rating_events(), [])
+        for tab in ("chat", "code"):
+            self.set_tab(tab)
+            self.wait(lambda: self.helper_state()["tab"] == tab, 10)
+            n = len(self.server.drafts)
+            self.set_draft(LONG_DRAFT + " in the " + tab)
+            self.wait(lambda: len(self.server.drafts) == n + 1, 20, "draft never reached the server")
+            self.send_and_finish_reply()
+            time.sleep(4)
+            self.assertFalse(self.driver("exists", window=self.chip_title + " dislike").get("exists"), tab)
+            self.assertFalse(self.chip_shown(), self.chip_text())
+        self.assertEqual(self.server.rating_gets, 0)
+        self.assertEqual(self.events("dislike"), [])
+        self.assertNoKeys()
 
 
 MODELS = ["haiku", "sonnet", "opus", "fable"]
@@ -1058,11 +996,6 @@ class NothingOnScreenTests(Base):
         key, alpha, flags = ctypes.c_uint(), ctypes.c_ubyte(255), ctypes.c_uint()
         self.assertTrue(user32.GetLayeredWindowAttributes(hwnd, ctypes.byref(key), ctypes.byref(alpha), ctypes.byref(flags)))
         self.assertEqual(alpha.value, 0, "the test chip can be seen")
-        hwnd = ctypes.c_void_p(user32.FindWindowW(None, self.pill_title()))
-        self.assertTrue(hwnd.value, "dislike window not found")
-        alpha = ctypes.c_ubyte(255)
-        self.assertTrue(user32.GetLayeredWindowAttributes(hwnd, ctypes.byref(key), ctypes.byref(alpha), ctypes.byref(flags)))
-        self.assertEqual(alpha.value, 0, "the test dislike window can be seen")
 
     def test_the_hidden_stand_in_can_never_take_his_keyboard(self):
         """28 Nov 2026: two tests saw 7 and 4 key presses that no code here can send. Without the no-activate style
@@ -1846,59 +1779,6 @@ class V41Tests(Base):
         self.assertLessEqual(gap, 13)
         self.assertIn('[int]$AliveMs = 10000', (HERE / "DeskHelper.ps1").read_text(encoding="utf-8"))
 
-    # ---- Code tab dislike row
-
-    def test_code_tab_dislike_from_rating_due_sends_dislike_with_task(self):
-        self.server.reply = grid_reply(rec=("opus", "high"))
-        self.start_standin("-Messages", "2")
-        self.start_helper()
-        self.set_tab("code")
-        self.wait(lambda: self.helper_state()["tab"] == "code", 10)
-        self.assertEqual(self.events("dislike"), [])
-        self.server.rating_due = {"due": True, "session": "s1", "model": "sonnet", "effort": "medium", "task": 42, "age_s": 3}
-        self.wait(lambda: DISLIKE_Q in self.pill_text(), 15, "no dislike row in the Code tab")
-        texts = self.driver("texts", window=self.pill_title())
-        for b in (DISLIKE_BTN, "x"):
-            self.assertIn(b, texts)
-        self.assertEqual(self.events("dislike"), [], "nothing sent before a click")
-        self.press_pill(DISLIKE_BTN)
-        self.wait(lambda: len(self.events("dislike")) == 1, 10, "dislike not sent")
-        e = self.events("dislike")[0]
-        self.assertEqual((e["value"], e["model"], e["effort"], e["surface"], e["task"]), ("bad", "sonnet", "medium", "code", 42))
-        self.wait(lambda: THANKS in self.pill_text(), 10)
-        self.wait(lambda: DISLIKE_Q not in self.pill_text(), 10)
-        # the server still says due for a moment: the same item is not shown again
-        time.sleep(4)
-        self.assertNotIn(DISLIKE_Q, self.pill_text())
-        # a new due item is shown again
-        self.server.rating_due = {"due": True, "session": "s1", "model": "sonnet", "effort": "medium", "task": 43, "age_s": 1}
-        self.wait(lambda: DISLIKE_Q in self.pill_text(), 15, "a new item was not shown")
-        # not shown in the Chat tab
-        self.press_pill("x")
-        self.server.rating_due = {"due": True, "session": "s2", "model": "haiku", "effort": None, "age_s": 1}
-        self.set_tab("chat")
-        self.wait(lambda: self.helper_state()["tab"] == "chat", 10)
-        time.sleep(1.5)
-        self.assertNotIn(DISLIKE_Q, self.pill_text())
-        self.assertNoKeys()
-
-    def test_code_tab_dislike_close_and_untouched_send_nothing(self):
-        self.server.reply = grid_reply(rec=("opus", "high"))
-        self.start_standin("-Messages", "2")
-        self.start_helper(None, "-RatingHideMs", "6000")
-        self.set_tab("code")
-        self.server.rating_due = {"due": True, "session": "s1", "model": "opus", "effort": "high", "age_s": 1}
-        self.wait(lambda: DISLIKE_Q in self.pill_text(), 15)
-        self.press_pill("x")
-        self.wait(lambda: DISLIKE_Q not in self.pill_text(), 10)
-        # another due session, left alone: goes away by itself, sends nothing, is not shown again
-        self.server.rating_due = {"due": True, "session": "s2", "model": "opus", "effort": "high", "age_s": 1}
-        self.wait(lambda: DISLIKE_Q in self.pill_text(), 15)
-        self.wait(lambda: DISLIKE_Q not in self.pill_text(), 12, "row never expired")
-        time.sleep(1.5)
-        self.assertNotIn(DISLIKE_Q, self.pill_text())
-        self.assertEqual([e for e in self.server.events if e.get("event") in ("rating", "rating_dismissed", "dislike")], [])
-
     # ---- split card
 
     def test_split_card_in_code_tab_adds_to_draft_only_on_click(self):
@@ -2266,8 +2146,6 @@ class FitTests(Base):
         (self.tmp / "own_config.json").write_text(json.dumps(c), encoding="utf-8")
         self.config_file = self.tmp / "own_config.json"
         self.server.reply = longest_reply()
-        # At 175% the chip is taller than the room above the box, so it lies down to about 920 px; the dislike line never
-        # lies on the chip, so the stand-in window has to reach below that: from 200 down to 1030 (a 1080 screen's room).
         self.start_standin("-Messages", "2", "-Missing", "Sonnet", "-Top", "200", "-Height", "830")
         self.start_helper(None, "-TestScale", str(scale), "-FailMs", "6000")
         self.set_draft(LONG_DRAFT)
@@ -2283,11 +2161,8 @@ class FitTests(Base):
         self.open_info()
         self.press("Copy")
         self.look("chat tab with Info", "Copied", LONG_ROUTER, LONG_SPLIT["text"], CHAT_ONLY, CACHE_LINE, RATINGS_LINE)
-        self.server.rating_due = {"due": True, "session": "s1", "model": "sonnet", "effort": "xhigh", "task": 7}
         self.set_tab("code")
         self.look("code tab with everything", LONG_SPLIT["title"], LONG_SPLIT["adds"], LONG_ROUTER, "Switched from")
-        self.wait(lambda: DISLIKE_Q in self.pill_text(), 15, "no dislike line")
-        self.assertEqual(self.helper_state()["pill_clipped"], [])
         self.server.reply = longest_old_reply()
         self.set_draft(LONG_DRAFT + " for an older server")
         self.look("older server", "Relay: Sonnet, extra effort, 91% sure", LONG_SPLIT["text"], LONG_COST, "Adds: Please do")
@@ -2470,179 +2345,6 @@ class DragTests(Base):
                 (self.tmp / name).unlink(missing_ok=True)
 
 
-class PillSpotTests(unittest.TestCase):
-    """Get-PillSpot, the placement maths of the dislike line, run on its own (no window)."""
-
-    def test_centred_free_spot_or_nothing(self):
-        harness = r"""
-param([string]$Script, [string]$Cases)
-$ast = [System.Management.Automation.Language.Parser]::ParseFile($Script, [ref]$null, [ref]$null)
-$fn = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-PillSpot' }, $true)
-Invoke-Expression $fn.Extent.Text
-$out = @()
-foreach ($c in @((Get-Content -LiteralPath $Cases -Raw | ConvertFrom-Json))) {
-    $s = Get-PillSpot $c.comp $c.area $c.obst $c.model $c.sizes 6
-    $out += $(if ($null -eq $s) { 'none' } else { $s -join ',' })
-}
-ConvertTo-Json -Compress @($out)
-"""
-        box, win = [100, 400, 700, 460], [0, 0, 800, 640]
-        full, short = [280, 24], [140, 24]
-
-        def case(obst=(), model=None, comp=box, area=win, sizes=(full, short)):
-            return {"comp": comp, "area": area, "obst": list(obst), "model": model, "sizes": list(sizes)}
-        model, send, perm = [560, 464, 650, 496], [655, 464, 700, 496], [100, 464, 220, 496]
-        cases = [
-            (case([perm, model, send], model), "260,468,0"),                              # the model strip has room
-            (case([[100, 464, 300, 496], model, send], model), "330,468,1"),              # a narrower gap: the buttons alone
-            (case([[100, 464, 360, 496], model, send], model, sizes=(full, short, [44, 24])), "378,468,2"),   # the icon
-            (case([[100, 464, 380, 496], model, send], model), "260,498,0"),              # centre taken: the gap under the strip
-            (case([[100, 464, 380, 496], model, send, [350, 500, 450, 524]], model), "260,526,0"),   # and under what is there
-            (case([[100, 464, 380, 496], model, send], model, area=[0, 0, 800, 505]), "none"),       # no room left: hidden
-            (case(), "260,462,0"),                                                        # no model button read
-            (case(model=[710, 410, 780, 440]), "260,462,0"),                              # a model button beside the box
-            (case(comp=[100, 400, 300, 460]), "130,462,1"),                               # never wider than the box
-            (case(comp=[100, 400, 220, 460]), "none"),
-            (case([[0, 200, 800, 640]]), "none"),                                         # a menu or a dialog over everything
-            (case(comp=[500, 400, 1100, 460]), "none"),                                   # the centre is outside the window
-        ]
-        with tempfile.TemporaryDirectory(prefix="deskhelper_spot_") as d:
-            (Path(d) / "harness.ps1").write_text(harness, encoding="ascii")
-            (Path(d) / "cases.json").write_text(json.dumps([c for c, _ in cases]), encoding="utf-8")
-            out = subprocess.run(PS + ["-File", str(Path(d) / "harness.ps1"), "-Script", str(HERE / "DeskHelper.ps1"),
-                                       "-Cases", str(Path(d) / "cases.json")],
-                                 capture_output=True, text=True, encoding="utf-8", errors="replace",
-                                 creationflags=NO_WINDOW, timeout=60)
-        self.assertEqual(out.returncode, 0, out.stderr)
-        self.assertEqual(json.loads(out.stdout), [w for _, w in cases], out.stderr)
-
-
-class PillTests(Base):
-    """Owner, 29 Nov 2026: the dislike line is always centred below the box and covers nothing; only the chip is dragged."""
-
-    def due(self, *standin_args, helper_args=()):
-        self.server.reply = grid_reply()
-        self.start_standin("-Messages", "2", "-Top", "200", "-Left", "400", *standin_args)
-        self.start_helper(None, *helper_args)
-        self.set_tab("code")
-        self.wait(lambda: self.helper_state()["tab"] == "code", 10)
-        self.server.rating_due = {"due": True, "session": "s1", "model": "sonnet", "effort": "medium", "task": 1, "age_s": 1}
-
-    def check(self, size=None):
-        """The real window is where the helper says, centred on the box, below it, inside the app and on no control."""
-        st, s = self.helper_state(), self.standin_state()
-        box, r = s["box"], self.pill_rect()       # screen pixels ("composer" has the size in WPF units)
-        win = self.driver("rect", ",".join(str(v) for v in r), self.pill_title())["window"]
-        self.assertEqual(win, r, "the window is not where the helper put it")
-        left, top, right, bottom = r[0], r[1], r[0] + r[2], r[1] + r[3]
-        self.assertLessEqual(abs((left + right) / 2 - (box[0] + box[2]) / 2), 1.5, (r, box))
-        self.assertGreaterEqual(top, box[3])
-        a = s["window"]
-        self.assertTrue(left >= a[0] and top >= a[1] and right <= a[2] and bottom <= a[3], (r, a))
-        for c in s["controls"]:
-            self.assertFalse(left < c[2] and right > c[0] and top < c[3] and bottom > c[1], "covers a control: %s %s" % (r, c))
-        self.assertEqual(st["pill_clipped"], [])
-        if size is not None:
-            self.assertEqual(st["pill_size"], size, "0: the question too, 1: the two buttons, 2: the icon")
-        return r, s
-
-    def settled(self, done):
-        self.wait(lambda: self.pill_rect() and done(self.pill_rect(), self.standin_state()), 15, "the line is not there")
-
-    def test_wide_strip_then_a_taller_box_a_moved_window_and_no_room(self):
-        self.due("-Strip", "130,150", "-BoxWidth", "700")
-        self.settled(lambda r, s: True)
-        r, s = self.check(size=0)
-        m = s["controls"][1]
-        self.assertTrue(m[1] <= r[1] and r[1] + r[3] <= m[3], "in the strip with the model name: %s %s" % (r, m))
-        for verb in ("tall", "move"):
-            before = r
-            self.cmd(verb)
-            self.settled(lambda q, s: q != before and s["controls"][1][1] <= q[1] < s["controls"][1][3])
-            time.sleep(0.8)
-            r, s = self.check(size=0)
-        # the app's window ends right under the strip: the strip still has room
-        self.cmd("cut")
-        time.sleep(1.5)
-        self.check(size=0)
-        self.press_pill(DISLIKE_BTN)
-        self.wait(lambda: len(self.events("dislike")) == 1, 10, "dislike not sent")
-        self.settled(lambda q, s: THANKS in self.pill_text())
-        self.check()
-        self.wait(lambda: not self.pill_rect(), 10, "thanks stayed")
-        self.assertNotEqual(self.driver("foreground").get("pid"), self.helper.pid, "never takes the front")
-        self.assertNoKeys()
-
-    def test_narrow_strip_shows_the_buttons_alone(self):
-        self.due("-Strip", "110,130", "-BoxWidth", "460")
-        self.settled(lambda r, s: True)
-        r, s = self.check(size=1)
-        m = s["controls"][1]
-        self.assertTrue(m[1] <= r[1] and r[1] + r[3] <= m[3], "in the strip with the model name: %s %s" % (r, m))
-        self.press_pill("x")
-        self.wait(lambda: not self.pill_rect(), 10)
-        self.assertEqual(self.events("dislike"), [])
-        self.assertNoKeys()
-
-    def test_full_strip_goes_below_the_controls_and_hides_when_the_window_ends(self):
-        self.due("-Strip", "290,290,120")
-        self.settled(lambda r, s: True)
-        r, s = self.check()
-        self.assertGreaterEqual(r[1], s["controls"][3][3], "under the strip and the branch label")
-        self.cmd("cut")
-        self.wait(lambda: not self.pill_rect() and not self.driver("exists", window=self.pill_title()).get("exists"), 10,
-                  "hidden rather than put over a control")
-        self.assertTrue(self.helper_state()["rating"], "still due")
-
-    def notice(self, *standin_args, size):
-        """The "can make mistakes" notice sits in the exact centre: it may be covered, the controls never."""
-        self.due("-Notice", *standin_args)
-        self.settled(lambda r, s: True)
-        time.sleep(0.8)
-        r, s = self.check(size=size)
-        m = s["controls"][1]
-        self.assertTrue(m[1] <= r[1] and r[1] + r[3] <= m[3], "in the strip with the model name: %s %s" % (r, m))
-
-    def test_notice_in_the_centre_of_a_wide_strip_is_covered(self):
-        self.notice("-Strip", "130,150", "-BoxWidth", "700", size=0)
-
-    def test_notice_in_the_centre_of_a_narrow_strip_is_covered(self):
-        self.notice("-Strip", "110,130", "-BoxWidth", "460", size=1)
-
-    def test_the_icon_alone_in_the_narrowest_strip_sends_the_dislike(self):
-        self.notice("-Strip", "185,185", "-BoxWidth", "460", size=2)
-        self.press_pill(DISLIKE_BTN)
-        self.wait(lambda: len(self.events("dislike")) == 1, 10, "dislike not sent")
-        self.assertEqual(self.events("dislike")[0]["value"], "bad")
-        self.assertNoKeys()
-
-    def test_at_150_percent(self):
-        self.due("-Strip", "130,150", "-BoxWidth", "700", helper_args=("-TestScale", "1.5"))
-        self.settled(lambda r, s: True)
-        self.check()
-
-    def test_a_drag_moves_only_the_chip_and_the_line_never_moves(self):
-        self.due("-Strip", "130,150", "-BoxWidth", "700")
-        self.set_draft(LONG_DRAFT)
-        self.wait(lambda: self.table_up() and self.pill_rect(), 20, "chip and line not both up")
-        time.sleep(1.0)
-        pill, _ = self.check()
-        x, y, w, h = self.helper_state()["chip_rect"]
-        self.assertTrue(self.driver("drag", "-60,-20").get("posted"))
-        self.wait(lambda: self.helper_state()["chip_rect"] == [x - 60, max(0, y - 20), w, h], 10, "the chip did not move")
-        self.assertEqual(self.pill_rect(), pill, "the line moved with the chip")
-        place = self.tmp / "deskhelper_place.json"
-        self.wait(place.exists, 5, "the place was not saved")
-        saved = place.read_text(encoding="utf-8")
-        self.assertTrue(self.driver("drag", "80,30", self.pill_title()).get("posted"))
-        self.assertTrue(self.driver("dragform", "80,30", self.pill_title()).get("posted"))
-        time.sleep(1.5)
-        self.assertEqual(self.pill_rect(), pill, "the line was dragged")
-        self.assertEqual(place.read_text(encoding="utf-8"), saved)
-        self.check()
-        self.assertNoKeys()
-
-
 class LoadingTests(Base):
     """Rule 97: the chip says it is loading while the full /route call is out."""
 
@@ -2735,6 +2437,283 @@ class LoadingTests(Base):
         self.assertFalse(self.chip_shown(), "server down: a retry must not flash the chip: " + self.chip_text())
         self.server.release.set()
         time.sleep(0.5)     # let the held answer reach the helper before the cleanup ends it
+
+
+class SlowOrFileTests(Base):
+    """28 Dec 2026, "the box often does not come": one slow or failed answer, a file without words, another page beside the chat."""
+
+    WORKING = LoadingTests.WORKING
+
+    def test_a_slow_answer_keeps_the_loading_words_and_is_asked_again(self):
+        self.server.reply = grid_reply()
+        self.server.delay = 0.1
+        self.server.release.clear()             # no answer within the 6 s
+        self.addCleanup(self.server.release.set)
+        self.start_standin("-Messages", "2")
+        self.start_helper()
+        self.set_draft(LONG_DRAFT)
+        self.wait(lambda: len(self.server.requests) == 2, 30, "not asked again")
+        time.sleep(1)
+        self.assertIn(self.WORKING, self.chip_text(), "the box went away because of one slow answer")
+        self.assertTrue(self.chip_shown())
+        self.server.release.set()
+        self.wait(lambda: self.table_up(), 15, "the pick never came")
+        self.assertNoKeys()
+
+    def test_a_server_that_never_answers_ends_the_loading_words(self):
+        self.server.reply = grid_reply()
+        self.server.delay = 60
+        self.start_standin("-Messages", "2")
+        self.start_helper()
+        self.set_draft(LONG_DRAFT)
+        self.wait(lambda: self.helper_state()["route"] == "down" and not self.chip_shown(), 45, "loading for ever")
+        self.assertEqual(len(self.server.requests), 3, "asked once and twice more")
+
+    def test_a_changed_draft_after_a_failure_is_a_fresh_start(self):
+        self.server.reply = None                # HTTP 500
+        self.start_standin("-Messages", "2")
+        self.start_helper()
+        self.set_draft(LONG_DRAFT)
+        self.wait(lambda: self.helper_state()["route"] == "down" and not self.chip_shown(), 20)
+        self.server.reply = grid_reply()
+        self.server.delay = 0.1
+        self.server.release.clear()
+        self.addCleanup(self.server.release.set)
+        self.set_draft(LONG_DRAFT + " and more")
+        self.wait(lambda: len(self.server.requests) == 2, 20, "the new draft was not asked")
+        time.sleep(0.8)
+        self.assertIn(self.WORKING, self.chip_text(), "the new draft loads unseen because the one before it failed")
+        self.server.release.set()
+        self.wait(lambda: self.table_up(), 15)
+
+    def test_a_file_without_words_gets_the_box(self):
+        self.server.reply = grid_reply()
+        self.start_standin("-Messages", "2", "-Attach", "Voice note 12.m4a|3.1 MB")
+        self.start_helper()
+        self.wait(lambda: self.table_up(), 25, "no box for a file alone")
+        req = self.server.requests[-1]
+        self.assertEqual((req["text"], req["attachments"]), ("", 1))
+        self.assertEqual(req["files"], [{"name": "Voice note 12.m4a", "kind": "", "bytes": int(3.1 * 1048576 + 0.5)}])
+        time.sleep(3)
+        self.assertEqual(len(self.server.requests), 1, "one file, one question")
+        self.set_draft(LONG_DRAFT)
+        self.wait(lambda: len(self.server.requests) == 2 and self.table_up(), 20)
+        self.assertEqual(self.server.requests[-1]["text"], LONG_DRAFT)
+        self.assertEqual([d["text"] for d in self.server.drafts], [LONG_DRAFT], "only his words are the draft")
+        self.assertNoKeys()
+
+    def test_a_file_name_in_the_chat_is_no_file_of_his(self):
+        self.server.reply = grid_reply()
+        self.start_standin("-Chat")
+        self.start_helper()
+        self.chat("user", "look at report.pdf and talk.mp3")
+        time.sleep(4)
+        self.assertEqual(self.server.requests, [], "a box for a file name in the chat")
+        self.set_draft(LONG_DRAFT)
+        self.wait(lambda: len(self.server.requests) == 1, 20)
+        self.assertEqual((self.server.requests[0]["attachments"], self.server.requests[0]["files"]), (0, []))
+
+    def test_another_page_beside_the_chat_is_not_read(self):
+        self.server.reply = grid_reply()
+        self.start_standin("-Messages", "2", "-SidePage")
+        self.start_helper()
+        self.set_draft(LONG_DRAFT)
+        self.wait(lambda: self.table_up(), 25, "no box")
+        req = self.server.requests[-1]
+        self.assertLess(req["chat_tokens"], 1000, "the other page's 40,000 characters were counted")
+        self.assertEqual((req["attachments"], req["files"]), (0, []))
+
+
+class StopHatchTests(Base):
+    """Rule 262: the glass over the app's Stop button. A click lands where Windows says it does (driver "at"); the stand-in lets
+    clicks through, so "Stop is free" means the point is no longer the glass's. The mouse itself is never moved."""
+
+    def start(self, *helper_args, server=None):
+        self.server.reply = grid_reply()
+        self.start_standin("-Messages", "2", "-Stop")
+        self.start_helper(server, *helper_args)
+        self.hatch_is("closed")
+        x, y, w, h = self.helper_state()["hatch_stop"]
+        self.mid = (x + w // 2, y + h // 2)
+
+    def hatch_is(self, state, timeout=15):
+        self.wait(lambda: self.helper_state()["hatch"] == state, timeout, "the glass is not " + state)
+
+    def covered(self):
+        return self.driver("at", name="%d,%d" % self.mid)["title"] == self.glass()
+
+    def glass(self):
+        return self.chip_title + " stop glass"
+
+    def slide(self, dy, let_go=True):
+        self.driver("slide", window=self.glass(), name="%d,%d,%d,%d" % (*self.mid, dy, let_go))
+
+    def test_a_click_shakes_a_slide_opens_and_it_falls_shut_by_itself(self):
+        self.start("-HatchOpenMs", "6000")
+        self.wait(self.covered, 5, "a click would reach Stop")
+        self.assertEqual(self.driver("exstyle", window=self.glass()), {"noactivate": True, "topmost": True})
+        self.slide(0)                       # a plain click
+        time.sleep(1)
+        self.assertEqual((self.helper_state()["hatch"], self.covered()), ("closed", True))
+        self.slide(-12)                     # let go too early
+        time.sleep(1)
+        self.assertEqual((self.helper_state()["hatch"], self.covered()), ("closed", True))
+        self.slide(-60, let_go=False)       # held open by hand: still not free
+        self.hatch_is("drag")
+        self.slide(-60)
+        self.hatch_is("open")
+        self.assertFalse(self.covered(), "open, but a click does not reach Stop")
+        self.hatch_is("closed", 12)
+        self.wait(self.covered, 5, "shut, but a click reaches Stop")
+        self.assertNoKeys()
+
+    def test_it_goes_with_stop_and_with_the_app_and_needs_no_server(self):
+        self.start(server="http://127.0.0.1:%d" % free_port())
+        self.cmd("stopgone")
+        self.hatch_is("hidden")
+        self.assertFalse(self.covered())
+        self.cmd("stopback")
+        self.hatch_is("closed")
+        (self.tmp / "pause.json").write_text('{"paused": true, "until": null}', encoding="utf-8")
+        self.hatch_is("hidden")
+        (self.tmp / "pause.json").unlink()
+        self.hatch_is("closed")
+        self.set_tab("code")
+        time.sleep(1.5)
+        self.hatch_is("closed")
+        self.standin.kill()
+        self.hatch_is("hidden")
+
+    def test_the_switch_in_info(self):
+        self.start()
+        self.set_draft(LONG_DRAFT)
+        self.wait(lambda: self.table_up(), 20)
+        self.open_info()
+        self.press("Uncover Stop")
+        self.hatch_is("hidden")
+        self.assertEqual(json.loads((self.tmp / "deskhelper_hatch.json").read_text(encoding="utf-8")), {"off": True})
+        time.sleep(1.5)
+        self.hatch_is("hidden")
+        self.press("Cover Stop")
+        self.hatch_is("closed")
+        self.assertNoKeys()
+
+    # The keys (hatch_keys: how many the helper holds). Tests hold F24, F23 and F22 with Ctrl, Alt, Shift and Win for Esc, Enter and
+    # Space, and a press is the WM_HOTKEY Windows would post.
+
+    def keys_are(self, n):
+        self.wait(lambda: self.helper_state()["hatch_keys"] == n, 10, "not %d keys held" % n)
+
+    def post(self, msg, wp=0):
+        h = ctypes.windll.user32.FindWindowW(None, self.glass())
+        self.assertTrue(h)
+        ctypes.windll.user32.PostMessageW(ctypes.c_void_p(h), msg, wp, 0)
+
+    def esc(self, times, key=0):
+        for _ in range(times):
+            self.post(0x0312, key)
+            time.sleep(0.1)
+
+    def hint_is(self, text):
+        self.wait(lambda: self.helper_state()["hatch_hint"] == text, 5, "the hint is not %r" % text)
+
+    def hint_window(self):
+        """The hint's window (the helper's only other one on screen without a draft): (rectangle, extended style), or None."""
+        u, found = ctypes.windll.user32, []
+        u.SetThreadDpiAwarenessContext(ctypes.c_void_p(-2))      # real pixels, as the helper's
+        glass, pid = u.FindWindowW(None, self.glass()), self.helper_state()["pid"]
+
+        @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+        def look(h, _):
+            p = ctypes.c_ulong()
+            u.GetWindowThreadProcessId(ctypes.c_void_p(h), ctypes.byref(p))
+            if p.value == pid and h != glass and u.IsWindowVisible(ctypes.c_void_p(h)):
+                r = (ctypes.c_long * 4)()
+                u.GetWindowRect(ctypes.c_void_p(h), r)
+                found.append((list(r), u.GetWindowLongW(ctypes.c_void_p(h), -20)))
+            return True
+        u.EnumWindows(look, 0)
+        return found[0] if found else None
+
+    def take_esc(self):
+        return bool(ctypes.windll.user32.RegisterHotKey(None, 1, 0x400F, 0x87))
+
+    def give_esc(self):
+        ctypes.windll.user32.UnregisterHotKey(None, 1)
+
+    def stop_presses(self):
+        return self.standin_state()["stop_presses"]
+
+    def test_five_esc_open_it_and_one_more_presses_stop_once(self):
+        self.start("-HatchOpenMs", "20000")
+        self.keys_are(1)
+        self.esc(4)
+        time.sleep(0.7)
+        self.assertEqual(self.helper_state()["hatch"], "closed")
+        time.sleep(2)                       # a pause: the count starts again
+        self.esc(4)
+        time.sleep(0.7)
+        self.assertEqual((self.helper_state()["hatch"], self.covered()), ("closed", True))
+        time.sleep(2)
+        self.esc(5)
+        self.hatch_is("open")
+        self.assertEqual(self.stop_presses(), 0)
+        self.esc(1)
+        self.wait(lambda: self.stop_presses() == 1, 5, "Stop was not pressed")
+        time.sleep(1)
+        self.assertEqual(self.stop_presses(), 1)
+        self.assertNoKeys()
+
+    def test_the_hint_shows_both_ways_while_the_mouse_is_on_the_glass(self):
+        both = "Slide up to stop, or press Esc 5 times"
+        self.start("-HatchOpenMs", "20000")
+        self.keys_are(1)
+        self.hint_is("")
+        self.post(0x0200)                   # the mouse comes onto the glass
+        self.hint_is(both)
+        (left, top, right, bottom), style = self.hint_window()
+        self.assertEqual(style & 0x08000020, 0x08000020, "the hint can take a click or the focus")
+        x, y, w, h = self.helper_state()["hatch_stop"]
+        self.assertTrue(left >= 0 and top >= 0 and right <= x and bottom <= y, (left, top, right, bottom))
+        self.post(0x02A3, 1)                # and leaves it
+        self.hint_is("")
+        self.assertIsNone(self.hint_window())
+        self.slide(0)                       # a click shakes it: the same words
+        self.hint_is(both)
+        self.esc(2)
+        self.hint_is("Esc 2 of 5")
+        self.hint_is(both)                  # the count lapsed, the mouse is still there
+        self.slide(-60)
+        self.hatch_is("open")
+        self.post(0x0200)
+        time.sleep(0.7)
+        self.assertEqual(self.helper_state()["hatch_hint"], "")
+
+    def test_esc_is_only_held_while_the_glass_is_there_and_never_in_a_menu(self):
+        self.start()
+        self.keys_are(1)
+        self.assertFalse(self.take_esc(), "the helper says it holds the key, but Windows gave it away")
+        self.cmd("focusmenu")
+        self.keys_are(0)
+        self.assertEqual(self.helper_state()["hatch"], "closed")
+        self.cmd("focusstop")              # Enter and Space would press it too
+        self.keys_are(3)
+        self.esc(5, key=1)
+        self.hatch_is("open")
+        self.cmd("stopgone")
+        self.hatch_is("hidden")
+        self.keys_are(0)
+        self.assertTrue(self.take_esc(), "the glass is gone, but the key is still held")
+        self.addCleanup(self.give_esc)
+        self.cmd("focusbox")               # now another program owns the key: the glass goes on without it
+        self.cmd("stopback")
+        self.hatch_is("closed")
+        time.sleep(1)
+        self.keys_are(0)
+        self.post(0x0200)
+        self.hint_is("Slide up to stop")
+        self.slide(-60)
+        self.hatch_is("open")
 
 
 class V6Tests(Base):
@@ -3230,7 +3209,7 @@ def free_reply(eligible=True, reason=FREE_REASON):
 
 class FreeAnswerTests(Base):
     """Rule 237 in the desktop Chat tab: the "Free answer" row on the chip, the brain's word on it, and the answer panel
-    beside the composer with Copy, "Ask Claude instead" (closes only) and "Not good". Nothing is typed or sent: the free
+    beside the composer with Copy, "Ask Claude instead" (closes only). Nothing is typed or sent: the free
     answer is only shown, and Copy writes the test clip file."""
 
     def free_title(self):
@@ -3250,7 +3229,7 @@ class FreeAnswerTests(Base):
         self.wait(lambda: self.table_up(), 20, "the table never appeared")
 
     def open_panel(self):
-        self.wait(lambda: self.st("free_row") == "lit", 10, "the Free answer row is not lit")
+        self.wait(lambda: "free" in self.layout(), 10, "no Free answer row")
         self.press("Free answer")
         self.wait(lambda: self.st("free_state") == "ok", 15, "no free answer in the panel")
         self.wait(lambda: self.driver("exists", window=self.free_title()).get("exists"), 10, "the panel window is missing")
@@ -3258,54 +3237,52 @@ class FreeAnswerTests(Base):
     def verdicts(self):
         return [p for p in self.server.free_answer_posts if p.get("op") == "verdict"]
 
-    def test_the_lit_row_comes_first_with_the_saving(self):
+    def assertNoRow(self):
+        time.sleep(1.5)
+        self.assertNotIn("free", self.layout())
+        self.assertNotIn("Free answer", self.driver("texts"))
+        self.assertEqual(self.server.free_answer_posts, [])
+
+    def test_the_row_comes_first_with_one_small_line(self):
         self.ready()
-        self.wait(lambda: self.st("free_row") == "lit", 10, "the row is not lit")
+        self.wait(lambda: "free" in self.layout(), 10, "no Free answer row")
         lay = self.layout()
         self.assertEqual(lay[:2], ["header", "free"], lay)
         texts = self.driver("texts")
         self.assertIn("Free answer", texts)
-        self.assertTrue(any("saves about Rs 0.42" in t for t in texts), texts)
+        self.assertIn("A free model can do this. Saves your Claude usage.", texts)
         self.assertEqual(self.server.free_answer_posts, [], "nothing is asked before his click")
         self.assertNoKeys()
 
-    def test_a_dimmed_row_says_why_after_the_table(self):
+    def test_no_row_when_a_free_model_cannot_do_it(self):
         self.ready(reply=free_reply(False, "It needs the earlier chat."))
-        self.wait(lambda: self.st("free_row") == "dim", 10, "the row is not dimmed")
-        lay = self.layout()
-        self.assertGreater(lay.index("free"), lay.index("table"), lay)
-        self.assertIn("It needs the earlier chat.", self.driver("texts"))
-        self.press("Free answer")          # a dimmed button looks pressable but does nothing
-        time.sleep(1.0)
-        self.assertFalse(self.st("free_open"))
-        self.assertEqual(self.server.free_answer_posts, [])
-        self.assertNoKeys()
+        self.wait(lambda: len(self.server.free_brain_posts) == 1, 10, "the brain was never asked")
+        self.assertNoRow()
+
+    def test_the_row_waits_for_the_brain_and_never_appears_when_it_says_claude(self):
+        self.server.free_hold = threading.Event()
+        self.ready(brain={"verdict": "claude", "kind": None, "reason": "This needs Claude's judgement.", "pieces": [],
+                          "context_needed": False, "private": False, "offer": False})
+        self.wait(lambda: len(self.server.free_brain_posts) == 1, 10, "the brain was never asked")
+        self.assertNoRow()                 # the offer says yes, the brain has not answered: nothing yet
+        self.server.free_hold.set()
+        self.wait(lambda: self.st("free_brain") == "claude", 10, "the brain's word never arrived")
+        self.assertNoRow()
 
     def test_without_the_brain_route_the_old_offer_stands(self):
         self.ready(brain=None)
         self.wait(lambda: len(self.server.free_brain_posts) == 1, 10, "the brain was never asked")
-        time.sleep(1.0)
-        self.assertEqual(self.st("free_row"), "lit")
+        self.wait(lambda: "free" in self.layout(), 10, "no Free answer row")
         self.assertEqual(self.st("free_brain"), "")
         b = self.server.free_brain_posts[0]
         self.assertEqual(b["text"], LONG_DRAFT)
         self.assertEqual(b["surface"], "desktop_chat")
         self.assertIn("deskhelper", self.server.free_clients)
 
-    def test_the_brain_saying_claude_dims_the_row_with_its_reason(self):
-        self.ready(brain={"verdict": "claude", "kind": None, "reason": "This needs Claude's judgement.", "pieces": [],
-                          "context_needed": False, "private": False, "offer": False})
-        self.wait(lambda: self.st("free_brain") == "claude", 10, "the brain's word never arrived")
-        self.wait(lambda: self.st("free_row") == "dim", 10, "the brain's no did not dim the row")
-        self.assertIn("This needs Claude's judgement.", self.driver("texts"))
-
-    def test_the_brain_saying_free_shows_its_reason(self):
-        self.ready(brain={"verdict": "free", "kind": "rewrite", "reason": "Short and self-contained.", "pieces": [],
-                          "context_needed": False, "private": False, "offer": True})
-        self.wait(lambda: self.st("free_brain") == "free", 10, "the brain's word never arrived")
-        self.wait(lambda: any("Saves about Rs 0.42. Short and self-contained." in t for t in self.driver("texts")), 10,
-                  "the brain's reason is not on the row")
-        self.assertEqual(self.st("free_row"), "lit")
+    def test_the_brain_saying_free_shows_the_row(self):
+        self.ready(reply=free_reply(False, "x"), brain={"verdict": "free", "kind": "rewrite", "reason": "Short and self-contained.",
+                   "pieces": [], "context_needed": False, "private": False, "offer": True})
+        self.wait(lambda: self.st("free_brain") == "free" and "free" in self.layout(), 10, "no row after the brain's yes")
 
     def test_the_panel_shows_the_answer_and_copy_sends_copied(self):
         self.ready()
@@ -3317,8 +3294,9 @@ class FreeAnswerTests(Base):
         self.assertNotIn("prior_turns", ask)
         self.assertTrue(all(c == "deskhelper" for c in self.server.free_clients), self.server.free_clients)
         texts = self.driver("texts", window=self.free_title())
-        for t in (FREE_ANSWER, "Copy", "Ask Claude instead", "Not good", "From groq. Not sent to Claude."):
+        for t in (FREE_ANSWER, "Copy", "Ask Claude instead", "From groq. Not sent to Claude."):
             self.assertIn(t, texts)
+        self.assertNotIn("Not good", texts)
         self.assertEqual(self.st("free_answer_chars"), len(FREE_ANSWER))
         self.press("Copy", window=self.free_title())
         self.wait(lambda: (self.tmp / "clip.txt").exists(), 10, "Copy wrote nothing")
@@ -3326,18 +3304,6 @@ class FreeAnswerTests(Base):
         self.wait(lambda: len(self.verdicts()) == 1, 10, "no verdict was sent")
         self.assertEqual(self.verdicts()[0], {"op": "verdict", "id": 7, "verdict": "copied"})
         self.wait(lambda: "Copied" in (self.st("free_buttons") or []), 10, "Copy did not say Copied")
-        self.assertNoKeys()
-
-    def test_not_good_is_sent_once(self):
-        self.ready()
-        self.open_panel()
-        self.press("Not good", window=self.free_title())
-        self.wait(lambda: len(self.verdicts()) == 1, 10, "no verdict was sent")
-        self.assertEqual(self.verdicts()[0]["verdict"], "not_good")
-        self.wait(lambda: "Noted" in (self.st("free_buttons") or []), 10, "Not good did not say Noted")
-        self.press("Not good", window=self.free_title())   # pressed again (it reads Noted now): still one verdict
-        time.sleep(1.0)
-        self.assertEqual(len(self.verdicts()), 1)
         self.assertNoKeys()
 
     def test_ask_claude_instead_only_closes_the_panel(self):
@@ -3352,7 +3318,7 @@ class FreeAnswerTests(Base):
     def test_a_refusal_shows_its_reason_and_no_copy(self):
         self.ready()
         self.server.free_answer_reply = {"ok": False, "code": "no_model", "reason": "No free model took it."}
-        self.wait(lambda: self.st("free_row") == "lit", 10)
+        self.wait(lambda: "free" in self.layout(), 10)
         self.press("Free answer")
         self.wait(lambda: self.st("free_state") == "error", 15, "no error in the panel")
         self.wait(lambda: "Ask Claude instead" in (self.st("free_buttons") or []), 10)
@@ -3400,17 +3366,15 @@ class FreeAnswerTests(Base):
         ask = [p for p in self.server.free_answer_posts if p.get("op") == "answer"][-1]
         self.assertNotIn("prior_turns", ask)
 
-    def test_a_temporary_chat_sends_nothing_to_the_brain_and_dims_the_row(self):
+    def test_a_temporary_chat_sends_nothing_to_the_brain_and_has_no_row(self):
         self.ready({"verdict": "free", "kind": "rewrite", "reason": "x", "pieces": [], "context_needed": True,
                     "private": False, "offer": True}, None, "-Chat", "-Url", CHAT_URL)
         self.chat("private", "on")
         n = len(self.server.free_brain_posts)
         self.set_draft(LONG_DRAFT + " in a temporary chat")
-        self.wait(lambda: self.st("free_row") == "dim" and
-                  "It holds private details, which stay on this PC." in self.driver("texts"), 20, "the row was not dimmed")
-        time.sleep(1.0)
+        self.wait(lambda: any(r["text"].endswith("in a temporary chat") for r in self.server.requests) and self.table_up(), 20)
+        self.assertNoRow()
         self.assertEqual(len(self.server.free_brain_posts), n, "a temporary chat's words went to the brain")
-        self.assertEqual(self.server.free_answer_posts, [])
         self.assertNoKeys()
 
     def test_no_free_row_in_the_code_tab(self):
@@ -3421,10 +3385,7 @@ class FreeAnswerTests(Base):
         self.wait(lambda: self.standin_state()["tab"] == "code", 5)
         self.set_draft(LONG_DRAFT)
         self.wait(lambda: self.table_up(), 20, "the table never appeared in the Code tab")
-        time.sleep(1.0)
-        self.assertEqual(self.st("free_row"), "")
-        self.assertNotIn("free", self.layout())
-        self.assertNotIn("Free answer", self.driver("texts"))
+        self.assertNoRow()
         self.assertEqual(self.server.free_brain_posts, [])
 
     def test_the_panel_cannot_be_seen_in_tests(self):
@@ -3441,6 +3402,257 @@ class FreeAnswerTests(Base):
         self.assertTrue(ex["noactivate"], ex)
         self.assertNotEqual(self.driver("foreground").get("pid"), self.helper.pid, "the panel must never be the front window")
 
+
+class HumanizeTests(Base):
+    """Rule 247: "Humanize" on the chip takes Claude's whole last answer to ChatGPT through the Relay server, and what he
+    picks there comes back into the helper's panel. The address goes to a test file, the clipboard is the test clip file."""
+
+    PARTS = ["First part of the answer.", "Second part, with an address me@example.com and 98765 43210."]
+
+    def st(self, key):
+        return (self.helper_state() or {}).get(key)
+
+    def title(self):
+        return self.chip_title + " humanize"
+
+    def texts(self):
+        return self.driver("texts", window=self.title())
+
+    def says(self, words, timeout=10):
+        self.wait(lambda: any(words in t for t in self.texts()), timeout, "the panel never said: " + words)
+
+    def clip(self):
+        return self.tmp / "clip.txt"
+
+    def opened(self):
+        f = self.tmp / "opened.txt"
+        return f.read_text(encoding="utf-8").split() if f.exists() else []
+
+    def ready(self, *helper_args, seen=True, parts=None, draft=None, config=None):
+        """One question and Claude's finished answer on the page."""
+        if seen:
+            (self.tmp / "deskhelper_humanize.json").write_text('{"seen": true, "hidden": false}', encoding="utf-8")
+        if config:
+            self.config_file = self.tmp / "human_config.json"
+            self.config_file.write_text(json.dumps(config), encoding="utf-8")
+        self.server.reply = grid_reply()
+        self.start_standin("-Chat", "-Url", CHAT_URL)
+        self.start_helper(None, "-OpenFile", str(self.tmp / "opened.txt"), *helper_args)
+        self.chat("user", "Earlier question about tea")
+        self.chat("claude", "Earlier answer about tea")
+        self.chat("user", "A question about rain")
+        self.chat("claude", (parts or self.PARTS)[0])
+        for p in (parts or self.PARTS)[1:]:
+            self.chat("append", p)
+        if draft:
+            self.set_draft(draft)
+            self.wait(lambda: self.table_up(), 20, "the table never appeared")
+        self.wait(lambda: self.st("human_ready") and "human" in self.layout(), 20, "no Humanize button")
+
+    def go(self):
+        self.press("Humanize")
+        self.wait(lambda: self.st("human_open"), 10, "no panel")
+
+    def log_all(self):
+        return (self.tmp / "helper.log").read_text(encoding="utf-8")
+
+    def test_the_button_shows_for_a_finished_answer_only(self):
+        self.ready()
+        self.assertEqual(self.layout(), ["human"], "an empty box: the button alone")
+        self.chat("user", "Another question")
+        self.wait(lambda: not self.chip_shown(), 10, "the button stayed under a message without an answer")
+        self.chat("begin")
+        self.chat("append", self.PARTS[0])
+        time.sleep(3)
+        self.assertFalse(self.chip_shown(), "the button shows while Claude is still writing")
+        self.chat("stop", "off")
+        self.wait(lambda: self.layout() == ["human"], 10, "no button after the answer finished")
+        (self.tmp / "pause.json").write_text('{"paused": true, "until": null}', encoding="utf-8")
+        self.wait(lambda: not self.chip_shown(), 10, "the button stayed while Relay is paused")
+        self.assertEqual(self.server.humanize_posts, [])
+        self.assertNoKeys()
+
+    def test_first_click_explains_then_the_whole_answer_goes_even_with_the_capture_off(self):
+        long_parts = ["Part %d. " % n + "several plain words here " * 1200 for n in range(3)]      # 90,000 characters: over the capture's own limit
+        self.ready(seen=False, parts=long_parts, config={"capture_chat": False})
+        self.go()
+        self.says("Humanize opens ChatGPT in a new tab and asks it to make this answer sound more human. It uses your own "
+                  "ChatGPT account, free or paid. The text goes to OpenAI.")
+        self.assertEqual(self.server.humanize_posts, [], "sent before he agreed")
+        self.press("Continue", window=self.title())
+        self.wait(lambda: self.opened() == [HUMAN_URL], 20, "ChatGPT was not opened")
+        self.assertEqual(squeeze(self.server.humanize_posts[0]["text"]), squeeze(" ".join(long_parts)))
+        self.press("Close", window=self.title())
+        self.wait(lambda: not self.st("human_open"), 10)
+        self.go()                            # the second click: no explanation
+        self.wait(lambda: len(self.opened()) == 2, 20, "the second click did not go straight on")
+        self.assertEqual(set(self.server.humanize_clients), {"deskhelper"})
+        self.assertEqual(self.server.chat_turns, [])
+        self.assertNotIn("several plain words", self.log_all())
+        self.assertNotIn("several plain words", (self.tmp / "helper.json").read_text(encoding="utf-8"))
+        self.assertNoKeys()
+
+    def test_hide_this_button_and_the_way_back_in_info(self):
+        self.ready(seen=False, draft=LONG_DRAFT)
+        self.go()
+        self.press("Hide this button", window=self.title())
+        self.says("The button is hidden.")
+        self.wait(lambda: "human" not in self.layout(), 10, "the button stayed")
+        self.press("Close", window=self.title())
+        self.assertEqual(json.loads((self.tmp / "deskhelper_humanize.json").read_text(encoding="utf-8")), {"seen": True, "hidden": True})
+        time.sleep(2)
+        self.assertNotIn("human", self.layout())
+        self.open_info()
+        self.press("Show Humanize")
+        self.wait(lambda: "human" in self.layout(), 10, "the button did not come back")
+        self.press("Hide Humanize")
+        self.wait(lambda: "human" not in self.layout(), 10, "Info did not hide it")
+        self.assertEqual(self.server.humanize_posts, [])
+
+    def test_waiting_puts_the_request_on_the_clipboard_then_results_come_and_go_into_the_box(self):
+        self.ready(draft=LONG_DRAFT)
+        self.go()
+        self.says("ChatGPT is opening.")
+        self.assertFalse(self.clip().exists(), "the clipboard was used too early")
+        self.says("ChatGPT is open. Press Ctrl+V there, then Enter.", 20)
+        self.assertEqual(self.clip().read_text(encoding="utf-8"), HUMAN_MESSAGE)
+        self.server.humanize_result = {"state": "sent", "text": "A human line.", "n": 1}
+        self.says("A human line.")
+        self.assertIn("Human version", self.texts())
+        second = "Better:\n\nit reads like a person."
+        self.server.humanize_result = {"state": "sent", "text": second, "n": 2}
+        self.wait(lambda: self.st("human_n") == 2, 10, "the newer one never came")
+        self.assertNotIn("A human line.", self.texts())
+        self.press("Copy", window=self.title())
+        self.wait(lambda: self.clip().read_text(encoding="utf-8") == second, 10, "Copy wrote something else")
+        self.press("Put in message box", window=self.title())
+        self.wait(lambda: self.standin_state()["draft"].replace("\r", "") == LONG_DRAFT + "\n\n" + second, 10, self.standin_state())
+        self.wait(lambda: "Added" in self.texts(), 10)
+        self.assertEqual(self.st("human_clipped"), [])
+        self.press("Close", window=self.title())
+        self.wait(lambda: not self.driver("exists", window=self.title()).get("exists"), 10, "the panel stayed")
+        time.sleep(1)
+        n = len(self.server.humanize_gets)
+        time.sleep(3)
+        self.assertEqual(len(self.server.humanize_gets), n, "still asking after Close")
+        self.assertEqual(self.server.chat_turns, [])
+        self.assertNoKeys()
+
+    def test_sign_in_sent_and_expired_are_said(self):
+        self.ready()
+        self.go()
+        for state, words in (("signin", "Sign in to ChatGPT and Relay will carry on"), ("sent", "Sent. ")):
+            self.server.humanize_result = {"state": state, "text": None, "n": 0}
+            self.says(words)
+        self.assertFalse(self.clip().exists(), "the clipboard is only for a tab that never answers")
+        self.server.humanize_result = None
+        self.says("This request has expired.")
+        n = len(self.server.humanize_gets)
+        time.sleep(3)
+        self.assertEqual(len(self.server.humanize_gets), n, "still asking after a 404")
+
+    def test_no_answer_from_chatgpt_is_said(self):
+        self.ready("-HumanSlowMs", "4000")
+        self.go()
+        self.server.humanize_result = {"state": "sent", "text": None, "n": 0}
+        self.says("Nothing has come back from ChatGPT yet.", 20)
+        self.server.humanize_result = {"state": "sent", "text": "A human line.", "n": 1}
+        self.says("A human line.")
+
+    def test_an_answer_that_cannot_be_read_whole_is_not_sent_and_copied_text_is(self):
+        self.ready()
+        self.chat("statusopen", "Thinking about rain")       # an unfolded part: what is the answer is unclear
+        self.go()
+        self.says("Relay could not read the answer. Copy it in Claude, then click Use copied text")
+        self.press("Use copied text", window=self.title())
+        self.says("There is no copied text.")
+        self.assertEqual(self.server.humanize_posts, [])
+        self.clip().write_text("The answer, copied by hand.", encoding="utf-8")
+        self.press("Use copied text", window=self.title())
+        self.wait(lambda: self.opened() == [HUMAN_URL], 10, "ChatGPT was not opened")
+        self.assertEqual(self.server.humanize_posts, [{"text": "The answer, copied by hand."}])
+
+    def test_a_password_or_card_asks_first_and_too_long_is_refused(self):
+        self.ready(parts=["Use the password: hunter2024 to sign in."])
+        self.go()
+        self.says("Send it anyway?")
+        self.press("Cancel", window=self.title())
+        self.wait(lambda: not self.st("human_open"), 10)
+        self.assertEqual(self.server.humanize_posts, [])
+        self.go()
+        self.clip().write_text("Card 4111 1111 1111 1111 please", encoding="utf-8")
+        self.press("Use copied text", window=self.title())
+        time.sleep(1.5)
+        self.assertEqual((self.st("human_state"), self.server.humanize_posts), ("secret", []))
+        self.press("Send it anyway", window=self.title())
+        self.wait(lambda: len(self.server.humanize_posts) == 1, 10)
+        blob = "x1" * 45000                  # no space anywhere: the secret check must not freeze the helper on it
+        self.clip().write_text(blob, encoding="utf-8")
+        self.press("Use copied text", window=self.title())
+        self.wait(lambda: len(self.server.humanize_posts) == 2, 15, "a long text without spaces froze the helper")
+        self.assertEqual(self.server.humanize_posts[1]["text"], blob)
+        self.clip().write_text("b" * 100001, encoding="utf-8")
+        self.press("Use copied text", window=self.title())
+        self.says("too long for one ChatGPT message")
+        self.assertEqual(len(self.server.humanize_posts), 2)
+        self.assertNotIn("hunter2024", self.log_all())
+
+    def test_a_wrong_address_a_paused_relay_and_no_relay_open_nothing(self):
+        self.ready()
+        for url in ("https://chatgpt.com.example.org/#x", "http://chatgpt.com/", 'https://chatgpt.com/" calc'):
+            self.server.humanize_job = (200, {"id": "job-1", "url": url, "message": "m"})
+            self.go()
+            self.says("Relay could not open ChatGPT.")
+            self.press("Close", window=self.title())
+            self.wait(lambda: not self.st("human_open"), 10)
+        self.server.humanize_job = (403, None)
+        self.go()
+        self.says("Relay is paused or not activated.")
+        self.press("Close", window=self.title())
+        self.server.stop()
+        self.wait(lambda: not self.st("human_open"), 10)
+        self.go()
+        self.says("Relay did not answer. Is it running?", 20)
+        self.assertEqual(self.opened(), [])
+
+    def test_code_tab_info_opens_it_for_copied_text(self):
+        """The Code tab's own messages are not known to be readable: there Info opens the panel."""
+        (self.tmp / "deskhelper_humanize.json").write_text('{"seen": true}', encoding="utf-8")
+        self.server.reply = grid_reply()
+        self.start_standin("-Messages", "2")
+        self.start_helper(None, "-OpenFile", str(self.tmp / "opened.txt"))
+        self.set_tab("code")
+        self.set_draft(LONG_DRAFT)
+        self.wait(lambda: self.table_up() and self.st("tab") == "code", 20, "no table")
+        self.assertNotIn("human", self.layout())
+        self.open_info()
+        self.press("Open Humanize")
+        self.says("Relay could not read the answer.")
+        self.clip().write_text("Copied in the Code tab.", encoding="utf-8")
+        self.press("Use copied text", window=self.title())
+        self.wait(lambda: self.server.humanize_posts == [{"text": "Copied in the Code tab."}], 10)
+
+    def test_a_long_result_fits_at_150_percent_and_the_panel_never_takes_the_focus(self):
+        self.ready("-TestScale", "1.5")
+        self.go()
+        long_text = "\n".join("Line %d of a long human version." % n for n in range(2000))
+        self.server.humanize_result = {"state": "sent", "text": long_text, "n": 1}
+        self.says("Only the start is shown here.", 20)
+        self.assertEqual(self.st("human_clipped"), [])
+        r = self.driver("rect", "%d,%d,%d,%d" % tuple(self.standin_state()["composer"]), self.title())
+        (x, y, w, h), (ax, ay, aw, ah) = r["window"], r["area"]
+        self.assertTrue(x >= ax and y >= ay and x + w <= ax + aw and y + h <= ay + ah, r)
+        self.press("Copy", window=self.title())
+        self.wait(lambda: self.clip().exists() and self.clip().read_text(encoding="utf-8") == long_text, 10, "Copy is not the whole text")
+        ex = self.driver("exstyle", window=self.title())
+        self.assertTrue(ex["noactivate"] and ex["topmost"], ex)
+        self.assertNotEqual(self.driver("foreground").get("pid"), self.helper.pid, "the panel must never be the front window")
+        user32 = ctypes.windll.user32
+        user32.FindWindowW.restype = ctypes.c_void_p
+        hwnd = ctypes.c_void_p(user32.FindWindowW(None, self.title()))
+        key, alpha, flags = ctypes.c_uint(), ctypes.c_ubyte(255), ctypes.c_uint()
+        self.assertTrue(user32.GetLayeredWindowAttributes(hwnd, ctypes.byref(key), ctypes.byref(alpha), ctypes.byref(flags)))
+        self.assertEqual(alpha.value, 0, "the test panel can be seen")
 
 
 if __name__ == "__main__":

@@ -5,9 +5,13 @@ While you type a message on claude.ai, a small chip above the message box says w
 in the message box, and an Undo button appears. It never opens claude.ai's menu by itself (until 28 Nov 2026 it
 switched a new chat by itself, which took the cursor out of the box while you were typing).
 
-It never sends your message, never touches the Enter key in the message box, and holds no API key. It reads the message box, the
-model picker, each finished turn on the page (see "Learning from your chats") and, for long chats, the chat text
+It never sends your message, never touches the Enter key in the message box, and holds no API key. The only keys it takes
+are Alt+M, the keys typed in its own panels, and, while the glass is over Stop, Escape and a held Enter on Stop.
+It reads the message box, the model picker, each finished turn on the page (see "Learning from your chats") and, for long chats, the chat text
 through claude.ai's own page. All of it is read only.
+
+It also has access to chatgpt.com, for one thing: only when you click **Humanize** under an answer, that answer is
+handed to your own ChatGPT tab and sent there (see "Humanize" below).
 
 ## Put it on the desktop (this PC)
 
@@ -54,7 +58,7 @@ in the box, you press send, then click **Use this summary**.
 - **"This chat is long"**: over about 60,000 tokens. The button starts a fresh chat with a short summary in the box.
   You read it and send it yourself. Files from the old chat are listed so you can attach them again.
 
-## Cost, effort, drafts and ratings (v4)
+## Cost, effort and drafts (v4)
 
 - Without a table (older server or built-in rules) the chip line shows effort and the usage index, for example "Relay:
   Sonnet, medium effort, 91% sure, uses about 19% of an Opus reply", and each button shows its own effort and index
@@ -63,14 +67,38 @@ in the box, you press send, then click **Use this summary**.
 - When Relay is paused (by voice: "pause Relay"), the chip shows nothing and no draft is sent.
 - Once you stop typing for a moment and the draft is 40 characters or more, the draft goes to the local server
   (`POST /draft`, once per distinct draft, kept in its memory only) so Second Brain can offer a better prompt.
-- After every finished reply (the page's stop button gone and the reply text unchanged for 1.5 s) the chip shows one
-  optional row: "Didn't like this answer?" with an "I didn't like it" button and a close x. There is no once-per-chat
-  limit and no testing-period gate. A click posts `/event` with event "dislike", value "bad", the model, the effort,
-  `ago_ms` (how long the row had been up, so the server can find that turn) and
-  surface "extension", then shows "Thanks, Relay will use this" for about 2 seconds. Closing it or leaving it alone
-  sends nothing and means the answer was fine. It never takes focus. Relay's own judge (`relay/judge.py`) checks a few
-  answers a day on the API by itself. Unverified live: the page selectors for the stop button and the reply (`SEL.stop`,
-  `SEL.reply` in `content.js`); if they do not match, the row simply never appears.
+
+## A new version (rule 253)
+
+- When the Relay server says a newer Relay is ready, the chip carries one slim line, "Relay 5.4 is ready", with **Update
+  now**: it opens the Relay page, where the update is installed (or the download page). The x hides it until the next day.
+  The question goes to the local server at most once an hour and not while you type.
+
+## The glass over Stop (rule 262)
+
+- While Claude answers, a small glass hatch lies on the Stop button (`stopguard.js`). A click on it only shakes it. Slide it
+  up, then press Stop; it falls shut after 5 seconds. Turn it off or on in the box's Info. Resting the mouse on it says
+  how.
+- Keys: Escape five times in a row (under 1.5 s apart) lifts it step by step and opens it; a sixth Escape presses Stop.
+  Enter or Space on Stop counts the same way. A held key counts once. One press on the open Stop shuts the glass again.
+  While Relay is paused there is no glass. Escape is left alone in other text fields, inside menus, lists and
+  dialogs, while a menu or dialog is open, while typing with an input method, and when there is no glass.
+
+## Humanize (rule 247)
+
+- Every finished Claude answer has a small **Humanize** button in its action row. A click opens ChatGPT in a new tab next
+  to this one, types the request in `humanize_prompt.txt` with the answer under it, and sends it once. It uses your own
+  ChatGPT account, free or paid; no key. The first click explains this and offers "Hide this button"; the button can be
+  hidden or shown again under **Info** on the chip.
+- An answer that seems to hold a password, a key or a card number is not sent before you say so.
+- In that ChatGPT tab each finished answer gets **Use in Claude** (it is copied, the Claude tab comes back and shows it in a
+  "Human version" card under the answer it came from) and **Copy**. Nothing is typed into the Claude message box unless
+  you press "Put in message box", and that never sends.
+- If you are signed out, sign in: Relay waits up to 10 minutes and carries on. If ChatGPT does not take the text, it is put
+  on the clipboard and the line at the top says to press Ctrl+V, then Enter (Cmd+V on a Mac).
+- `humanize.js` runs on chatgpt.com but does nothing in a tab without a Relay job. The job is in `chrome.storage.session`
+  (memory, gone with the tab); the text goes to ChatGPT and nowhere else. The page marks it relies on are in `SEL` at the
+  top of `humanize.js` (seen live on 28 Dec 2026).
 
 ## Waiting, the table, files and split advice
 
@@ -85,7 +113,7 @@ in the box, you press send, then click **Use this summary**.
   and max as rows, every cell "93% · 13" (confidence and index). It is a heat map: the recommended cell has the
   deepest blue, and cells get fainter the further they are from it (columns away plus rows away, four steps). The pick
   also has a 3 px gold border, a "best" tag and bold numbers 2 px larger; the cell you have selected says "now" and has a dim dashed
-  border. A small `*` marks a cell whose confidence comes from your own ratings. One click sets the model and the effort
+  border. One click sets the model and the effort
   in the page's picker. Nothing is switched until you click.
 - **Nothing outside its box.** When the table does not fit (a narrow window, larger text) its cells slim down and
   wrap their words. `python ext/test/run_dom_tests.py --only text_fits` checks every chip state at several window
@@ -120,7 +148,8 @@ in the box, you press send, then click **Use this summary**.
 - **Temporary (incognito) chats (28 Nov 2026).** Nothing typed there goes to the server: no `/route` (which may call
   Haiku), no `/draft`, no handover (the summary is asked for inside the chat). The built-in rules (`engine.js` with
   `policy.json`) pick the model, so the chip shows a pick without the server's table. Turns are not captured either.
-  Test `incognito_no_route_no_draft` (written, not run when it was added).
+  Test `incognito_no_route_no_draft`. Where the incognito page shows the model as plain text (seen 28 Dec 2026), the chip
+  gives its pick with "The model cannot be switched in this incognito chat." and no "claude.ai changed" alarm.
 - **Thinking and tool-use text in captured replies (28 Nov 2026, guesses).** `SEL.notAnswer` also skips elements whose
   `data-testid` contains thinking, thought, tool-use, tool-call or tool-result. If a button or summary in the reply
   is headed like "Thought process" or "Searched the web" and was not skipped, the whole turn is not sent. Neither the

@@ -265,11 +265,13 @@ test("without effort, an install's efforts are added before its cap; other keys 
 
 // ---- pickers (4.15)
 const counts = (o = {}) => ({ n: 3, asked: 1, failed: 0, haiku: 1, sonnet: 1, opus: 1, weaker: 0, same: 3, stronger: 0,
-  disliked: 0, right: 2, wrong: 1, paise: 40, ...o });
+  right: 2, wrong: 1, paise: 40, ...o });
 test("picker counts: whole numbers under fixed names only, optional, stored with the snapshot even with no ratings", async () => {
   const ok = validateBatch({ ...batch(), pickers: { "10p": counts() } });
   assert.deepEqual(ok.value.pickers, { "10p": counts() });
   assert.equal("pickers" in validateBatch(batch()).value, false);
+  // copies from before 28 Dec 2026 send "disliked": taken, not kept
+  assert.deepEqual(validateBatch({ ...batch(), pickers: { "10p": counts({ disliked: 2 }) } }).value.pickers, { "10p": counts() });
   for (const p of [null, [], { "9p": counts() }, { "7p": 5 }, { "7p": counts({ n: -1 }) }, { "7p": counts({ n: 1.5 }) },
     { "7p": counts({ n: "3" }) }, { "7p": counts({ text: "hello" }) }, { "7p": { n: 1 } }, { "7p": counts({ paise: 2e6 }) }]) {
     assert.equal(validateBatch({ ...batch(), pickers: p }).ok, false);

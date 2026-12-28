@@ -69,15 +69,11 @@ static class Checks
         foreach (string r in new[] { "busy", "offline", "unknown" }) ask("05_key_" + r, Ask("key_unreachable", "{\"reason\":\"" + r + "\"}"));
         ask("06_choices", Ask("free"));
         add("06_choices_own").Then = w => { w.Feed(Msg.Parse(Ask("free"))); w.Press("custom"); };
-        foreach (string who in new[] { "groq", "gemini" })
-        {
-            string d = "\"provider\":\"" + who + "\",\"label\":\"" + (who == "groq" ? "Groq" : "Google Gemini") + "\"";
-            ask("07_free_" + who, Ask("freekey", "{" + d + ",\"saved\":false}"));
-            if (who == "gemini") continue;
-            ask("07_free_groq_saved", Ask("freekey", "{" + d + ",\"saved\":true}"));
-            ask("07_free_groq_refused", Ask("freekey_refused", "{" + d + "}"));
-            ask("07_free_groq_offline", Ask("freekey_failed", "{" + d + ",\"reason\":\"offline\"}"));
-        }
+        const string groq = "\"provider\":\"groq\",\"label\":\"Groq\"";
+        ask("07_free_groq", Ask("freekey", "{" + groq + ",\"saved\":false}"));
+        ask("07_free_groq_saved", Ask("freekey", "{" + groq + ",\"saved\":true}"));
+        ask("07_free_groq_refused", Ask("freekey_refused", "{" + groq + "}"));
+        ask("07_free_groq_offline", Ask("freekey_failed", "{" + groq + ",\"reason\":\"offline\"}"));
         ask("08_tools", Ask("tools", "{\"missing\":[\"Git (keeps versions of your files)\",\"Node.js\",\"Plugin claude-mem (memory for Claude)\"]}"));
         var go = add("09_installing");
         foreach (string s in new[] { "copy", "shortcuts", "settings", "agents", "claudemd", "skills" }) { go.Feed.Add(Step(s)); go.Feed.Add(Result(s)); }
@@ -304,6 +300,8 @@ class Script
     readonly int timeout;
     readonly List<object> seen = new List<object>();
     public readonly List<string> Opened = new List<string>(), Copied = new List<string>(), Started = new List<string>();
+    public string Clip = "";                          // stands in for the clipboard
+    public int Cleared;
     Wizard w;
     int serial;
 
@@ -362,13 +360,14 @@ class Script
             if (one == "close") w.Close();
             else if (one.StartsWith("type:")) { w.Type(one.Substring(5)); w.Press("primary"); }
             else if (one.StartsWith("click:")) w.Press(one.Substring(6));
+            else if (one.StartsWith("clip:")) Clip = one.Substring(5);
         }
     }
 
     void Write(int code)
     {
         if (report == "") return;
-        File.WriteAllText(report, Json.Write(new Dictionary<string, object> { { "code", code }, { "pages", seen }, { "opened", Opened }, { "copied", Copied }, { "started", Started }, { "details", w.DetailText() } }), new UTF8Encoding(false));
+        File.WriteAllText(report, Json.Write(new Dictionary<string, object> { { "code", code }, { "pages", seen }, { "opened", Opened }, { "copied", Copied }, { "started", Started }, { "cleared", Cleared }, { "details", w.DetailText() } }), new UTF8Encoding(false));
     }
 }
 

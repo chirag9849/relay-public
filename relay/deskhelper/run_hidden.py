@@ -21,7 +21,7 @@ import time
 from ctypes import wintypes
 from pathlib import Path
 
-NAME = "RelayDeskTests"
+NAME = os.environ.setdefault("RELAY_TEST_DESKTOP", f"RelayDeskTests-{os.getpid()}")   # a desktop per run, so groups can run side by side
 HERE = Path(__file__).resolve().parent
 GENERIC_ALL = 0x10000000
 CREATE_NO_WINDOW = 0x08000000

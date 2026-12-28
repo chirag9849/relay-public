@@ -38,8 +38,8 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(m["manifest_version"], 3)
         # 4 Dec 2026: alarms, scripting and claude.ai let it reload itself after an update and put the new chip into
         # claude.ai tabs that are already open. claude.ai was already reachable through the content script.
-        self.assertEqual(m["host_permissions"], ["http://127.0.0.1:8765/*", "https://claude.ai/*"])
-        self.assertEqual([c["matches"] for c in m["content_scripts"]], [["https://claude.ai/*"]])
+        self.assertEqual(m["host_permissions"], ["http://127.0.0.1:8765/*", "https://claude.ai/*", "https://chatgpt.com/*"])
+        self.assertEqual([c["matches"] for c in m["content_scripts"]], [["https://claude.ai/*"], ["https://chatgpt.com/*"]])
         # 14 Dec 2026: sidePanel for the Relay Free Chat page (free models only); it adds no site access.
         self.assertEqual(m["permissions"], ["storage", "alarms", "scripting", "sidePanel"])
         self.assertEqual(m["side_panel"], {"default_path": "freechat.html"})
@@ -78,7 +78,7 @@ class ManifestTests(unittest.TestCase):
         self.assertNotIn("sk-ant", src)
 
     def test_no_dashes_or_control_characters_in_shipped_text(self):
-        for name in ("manifest.json", "background.js", "content.js", "chip.css", "logic.js", "README.md", "build_zip.py",
+        for name in ("manifest.json", "background.js", "content.js", "stopguard.js", "humanize.js", "humanize_prompt.txt", "chip.css", "logic.js", "README.md", "build_zip.py",
                      "freechat.html", "freechat.js", "freechat.css"):
             text = (EXT / name).read_text(encoding="utf-8")
             self.assertNotIn("—", text, name)
@@ -295,16 +295,17 @@ class LogicTests(unittest.TestCase):
         self.assertTrue(r["paused"])
         self.assertIsNone(r["rec"])
 
-    def test_rating_period(self):
-        day = "Date.parse('2026-12-04')"
-        self.assertTrue(self.run_node(f"L.ratingOn(Date.parse('2026-11-28'),null)"))
-        self.assertTrue(self.run_node(f"L.ratingOn({day}+3600000,null)"), "the last day counts")
-        self.assertFalse(self.run_node(f"L.ratingOn({day}+90000000,null)"))
-        self.assertFalse(self.run_node("L.ratingOn(Date.parse('2026-11-28'),{learning:{shadow_until:'2026-11-01'}})"))
-        self.assertTrue(self.run_node("L.ratingOn(Date.parse('2026-12-20'),{learning:{shadow:true}})"))
-        self.assertFalse(self.run_node("L.ratingOn(Date.parse('2026-11-28'),{learning:{shadow:false}})"))
-        self.assertTrue(self.run_node("L.ratingOn(Date.parse('2026-11-28'),{other:1})"))
-
+    def test_secrets_are_noticed_and_contact_details_are_not(self):
+        yes = ("password: hunter22", "Your PIN is 4821", "key sk-ant-api03-" + "a1B2" * 10, "AQ." + "Ab8R" * 12,
+               "https://bob:pw12@" + "host.example/x", "4111 1111 1111 1111")
+        no = ("the password is required", "token = getToken()", "write to me@example.com or 98765 43210", "4111 1111 1111 1112",
+              "order 1234567890123456789")
+        for text in yes:
+            self.assertTrue(self.run_node(f"L.hasSecret({json.dumps(text)})"), text)
+        for text in no:
+            self.assertFalse(self.run_node(f"L.hasSecret({json.dumps(text)})"), text)
+        # took 13 seconds before 28 Dec 2026 and froze the page
+        self.assertLess(self.run_node("(function(){var t=Date.now();L.hasSecret('a'.repeat(100000));return Date.now()-t})()"), 2000)
 
 if __name__ == "__main__":
     unittest.main()

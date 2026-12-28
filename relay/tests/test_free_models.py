@@ -119,13 +119,31 @@ class PackedCopyTests(Base):
 
     def test_file_on_with_a_key_is_on(self):
         self.packed()
-        for var in ("GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY"):
+        self.keys("GROQ_API_KEY")
+        free_models.write(True)
+        self.assertTrue(free_models.allowed(False))
+        self.assertTrue(free_answer.enabled({"free_answer": {"enabled": False}}))
+        self.assertTrue(free_brain.enabled({"free_brain": {"enabled": False}}))
+
+    def test_an_older_key_only_needs_a_groq_key_and_nothing_is_deleted(self):
+        """28 Dec 2026, rule 250: a friend who linked only Gemini or OpenRouter is told, not left with silence."""
+        self.packed()
+        self.assertEqual(free_models.state(fake_lookup("GEMINI_API_KEY"))["state"], "off")
+        free_models.data_dir().mkdir(parents=True, exist_ok=True)
+        old = '{"on": true, "providers": ["gemini"], "ts": 1}'          # written before the change
+        free_models.path().write_text(old, encoding="utf-8")
+        for var in ("GEMINI_API_KEY", "OPENROUTER_API_KEY"):
             free_models._cache.clear()
-            self.keys(var)
-            free_models.write(True)
-            self.assertTrue(free_models.allowed(False), var)
-            self.assertTrue(free_answer.enabled({"free_answer": {"enabled": False}}))
-            self.assertTrue(free_brain.enabled({"free_brain": {"enabled": False}}))
+            self.assertFalse(free_models.opted_in(fake_lookup(var)))
+            got = free_models.state(fake_lookup(var))
+            self.assertEqual(got["state"], "needs_key")
+            self.assertIn("only Groq", got["text"])
+            out = io.StringIO()
+            self.assertEqual(free_models.cli("status", key_lookup=fake_lookup(var), out=out), 0)
+            self.assertIn("Needs a Groq key", out.getvalue())
+        self.assertEqual(free_models.path().read_text(encoding="utf-8"), old)
+        self.assertEqual(free_models.state(fake_lookup("GROQ_API_KEY")), {"state": "on", "text": ""})
+        self.assertIn("none is saved", free_models.state(fake_lookup())["text"])
 
     def test_file_off_with_a_key_is_off(self):
         self.packed()
@@ -187,20 +205,25 @@ class CliTests(Base):
         self.packed()
         rc, text = self.run_cli("on")
         self.assertEqual(rc, 1)
-        self.assertIn("No free key", text)
+        self.assertIn("No Groq key", text)
         self.assertIsNone(free_models.read())
 
     def test_on_then_off(self):
         self.packed()
-        rc, text = self.run_cli("on", "GEMINI_API_KEY")
+        rc, text = self.run_cli("on", "GROQ_API_KEY", "GEMINI_API_KEY")
         self.assertEqual(rc, 0)
-        self.assertEqual(free_models.read()["providers"], ["gemini"])
+        self.assertEqual(free_models.read()["providers"], ["groq"])
         self.assertTrue(free_models.read()["on"])
         self.assertIs(offload.switch_state(), True)
-        rc, text = self.run_cli("off", "GEMINI_API_KEY")
+        rc, text = self.run_cli("off", "GROQ_API_KEY")
         self.assertEqual(rc, 0)
         self.assertFalse(free_models.read()["on"])
         self.assertIs(offload.switch_state(), False)
+
+    def test_models_prints_the_monthly_check(self):
+        rc, text = self.run_cli("models")
+        self.assertEqual(rc, 0)
+        self.assertIn("once a month", text)
 
     def test_bad_action(self):
         self.assertEqual(self.run_cli("maybe")[0], 2)
@@ -212,7 +235,7 @@ class CliTests(Base):
         free_models.write(True)
         text = self.run_cli("status")[1]
         self.assertTrue(text.startswith("Free models: off"))
-        self.assertIn("No free key is saved", text)
+        self.assertIn("Needs a Groq key", text)
 
     def test_relay_cli_has_the_command(self):
         import relay as relay_core
@@ -243,7 +266,7 @@ class InstallerApplyTests(Base):
             return 0
         self.rs.free_models_apply(self.dir, owner=False, cli=cli, providers=["groq", "made-up", "gemini"])
         self.assertEqual(seen, [(["offload", "on"], None)])          # nothing was "on" before the switch ran
-        self.assertEqual(self.choice()["providers"], ["groq", "gemini"])
+        self.assertEqual(self.choice()["providers"], ["groq"])
         self.assertIs(self.choice()["on"], True)
         cfg = json.loads(Path(self.dir, "config.json").read_text(encoding="utf-8"))
         self.assertEqual(cfg["offload"]["privacy"], "strict")       # a friend copy keeps strict
@@ -335,7 +358,8 @@ class WordingTests(unittest.TestCase):
         import free_keys
         ps = (PACK / "src" / "Relay-Common.ps1").read_text(encoding="utf-8")
         self.assertIn("$FreeTitle = '" + free_keys.TITLE + "'", ps)
-        self.assertIn(free_keys.GOOGLE_NOTE.replace("'", "''"), ps)
+        for step in free_keys.PROVIDERS[0]["steps"]:
+            self.assertIn(step.replace("'", "''"), ps)
         for line in free_keys.WORDS[:3]:           # the last line names each system's own off switch
             self.assertIn(line.replace("this computer", "this PC").replace("'", "''"), ps)
 

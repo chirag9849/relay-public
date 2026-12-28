@@ -22,7 +22,8 @@ ZIP = DIST / "relay-brave.zip"
 ICONS = ("icon16.png", "icon32.png", "icon48.png", "icon128.png")   # the Relay mark the owner picked (option C, 4 Dec 2026)
 # The Relay Free Chat page (14 Dec 2026): the manifest's side_panel, also opened as a small window where there is none
 FREE_CHAT = ("freechat.html", "freechat.js", "freechat.css")
-FILES = ("manifest.json", "background.js", "content.js", "chip.css", "engine.js", "logic.js", "policy.json") + FREE_CHAT + ICONS
+HUMANIZE = ("humanize.js", "humanize_prompt.txt")   # rule 247: the chatgpt.com script and the request text
+FILES = ("manifest.json", "background.js", "content.js", "stopguard.js", "chip.css", "engine.js", "logic.js", "policy.json") + HUMANIZE + FREE_CHAT + ICONS
 FIXED_TIME = (2026, 11, 27, 0, 0, 0)
 
 

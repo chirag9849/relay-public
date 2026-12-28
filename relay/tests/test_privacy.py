@@ -51,6 +51,8 @@ POSITIVE = [
     ("key sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWx", "api_key"),
     ("AIza" + "SyA1234567890abcdefghijklmnopqrstuv", "api_key"),
     ("gsk_abcdefghijklmnopqrstuv1234", "api_key"),
+    ("AQ." + "Ab8RN6x_-" * 5 + "Zz12", "api_key"),                       # Google's new keys, about 53 characters
+    ("use AQ." + "Ab8RN6x_-" * 5 + "Zz12.", "api_key"),
     ("gh" + "p_abcdefghijklmnopqrstuvwxyz0123456789", "api_key"),
     ("xo" + "xb-1234567890-abcdefghij", "api_key"),
     ("api key: " + "0123456789abcdef" * 2, "api_key"),
@@ -99,6 +101,8 @@ NEGATIVE = [
     "the PAN card is required for KYC",
     "what is an IFSC code used for",
     "password manager comparison",
+    "read the FAQ. Then ask on the AQ.forum or mail the team",
+    "FAQ." + "averylongwordwithoutanyspaces" * 2,
     "password is required",
     "reset your password from settings",
     "the otp flow is slow",

@@ -163,14 +163,15 @@ function Read-CaptureRow($el) {
         if ($null -ne $bottom -and -not $r.IsEmpty -and $r.Top -ge $bottom - 2) { [void]$sb.Append("`n") }
         if (-not $r.IsEmpty) { $bottom = $r.Bottom }
         [void]$sb.Append($name)
-        $m = [regex]::Match($name, [string]$cfg.attach_file_rx, 'IgnoreCase')
-        if (($m.Success -and $m.Value.Trim().Length -eq $name.Trim().Length) -or $name -match [string]$cfg.pasted_rx) { $res.files++ }
+        $m = $null      # a file name is short; on a long paragraph the pattern takes seconds (23 s for 28,800 characters)
+        if ($name.Length -le 300) { $m = [regex]::Match($name, [string]$cfg.attach_file_rx, 'IgnoreCase') }
+        if (($m -and $m.Success -and $m.Value.Trim().Length -eq $name.Trim().Length) -or $name -match [string]$cfg.pasted_rx) { $res.files++ }
     }
     $res.text = $sb.ToString().Trim()
     return $res
 }
 
-# Called every tick in the Chat tab with the trimmed draft (after Update-Rating). Never throws out of here: Tick wraps it.
+# Called every tick in the Chat tab with the trimmed draft. Never throws out of here: Tick wraps it.
 function Update-Capture([string]$d) {
     $now = [DateTime]::Now
     if ($d.Length -gt 0) {
@@ -185,10 +186,11 @@ function Update-Capture([string]$d) {
         if ($script:paused -or -not $script:cur) { return }
         $base = Get-DoneCount
         if ($base -lt 0) { return }
-        $unread = ($draft -ne $script:queried)
+        $asked = Get-KeyText $script:queried
+        $unread = ($draft -ne $asked)
         if ($script:lastAttach -and (($script:lastAttach.attachments -gt 0) -or ($script:lastAttach.pasted_chars -gt 0))) { $unread = $true }
         # the chat's size is the pick's own figure, known only when the full pick was worked out for this very draft
-        $tokens = $null; if ($draft -eq $script:queried -and $script:lastScanInfo) { $tokens = [int]$script:lastScanInfo.tokens }
+        $tokens = $null; if ($draft -eq $asked -and $script:lastScanInfo) { $tokens = [int]$script:lastScanInfo.tokens }
         $script:cap = @{ prompt = $draft; at = $now; url = (Get-CaptureUrl); model = [string]$script:cur.family; effort = [string]$script:cur.effort
                          shown = $script:sentPick; tokens = $tokens
                          unread = $unread; base = $base; seen = 0; checkAt = $now.AddMilliseconds($RatingPollMs); sig = ''; sigAt = $now }

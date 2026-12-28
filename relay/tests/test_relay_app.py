@@ -1,4 +1,5 @@
 """The Relay window (app/RelayApp.ps1) on a fake install, with no window: -Shot draws to a file. And Start-RelayApp.vbs."""
+import importlib.util
 import json
 import os
 import shutil
@@ -9,6 +10,9 @@ import unittest
 from pathlib import Path
 
 RELAY = Path(__file__).resolve().parent.parent
+_hidden = importlib.util.spec_from_file_location("_hidden_desktop", Path(__file__).resolve().parent / "hidden_desktop.py")
+hidden_desktop = importlib.util.module_from_spec(_hidden)
+_hidden.loader.exec_module(hidden_desktop)
 CHECKS = [("python", "OK", "found"), ("key", "NOT TESTED", "saved"), ("server", "OK", "answers"), ("hooks", "OK", "in settings"),
           ("activation", "OK", "activated."), ("extension", "NOT YET", "not loaded in the browser yet."),
           ("tools", "NOT YET", "missing: uv"), ("profile", "OK", "saved")]
@@ -59,10 +63,9 @@ class RelayAppTests(unittest.TestCase):
 
     def shot(self, press="", env=None):
         png = self.dir / "shot.png"
-        p = subprocess.run(["powershell.exe", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File",
-                            str(self.dir / "app/RelayApp.ps1"), "-Shot", str(png), "-Press", press],
-                           capture_output=True, text=True, timeout=120, creationflags=0x08000000,
-                           env={**os.environ, **env} if env else None)
+        p = hidden_desktop.run(["powershell.exe", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File",
+                                self.dir / "app/RelayApp.ps1", "-Shot", png, "-Press", press],
+                               env={**os.environ, **env} if env else None, timeout=120)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         self.assertGreater(png.stat().st_size, 5000)
         got = json.loads(Path(str(png) + ".json").read_text(encoding="utf-8"))
@@ -73,6 +76,12 @@ class RelayAppTests(unittest.TestCase):
 
     def calls(self):
         return (self.dir / "calls.txt").read_text().splitlines()
+
+    def test_the_window_tests_run_on_a_desktop_nobody_sees(self):
+        code = ("import importlib.util,sys;s=importlib.util.spec_from_file_location('h',sys.argv[1]);"
+                "h=importlib.util.module_from_spec(s);s.loader.exec_module(h);print(h.desktop_name())")
+        p = hidden_desktop.run([sys.executable, "-c", code, RELAY / "deskhelper" / "run_hidden.py"], timeout=60)
+        self.assertEqual(p.stdout.strip(), "RelayWindowTests", p.stderr)
 
     def test_a_friends_window_shows_status_update_and_setup_and_never_tests_the_key_by_itself(self):
         self.friend(newer="4.22")
@@ -256,7 +265,7 @@ class RelayAppTests(unittest.TestCase):
     def test_the_free_models_card_shows_off_and_what_it_can_do(self):
         self.free()
         got = self.shot()["texts"]
-        for t in ("Free models", "Off", "[Switch on]", "[Add or change a key]", "Claude does side tasks itself."):
+        for t in ("Free models", "Off", "[Switch on]", "[Change the Groq key]", "Claude does side tasks itself."):
             self.assertIn(t, got)
         self.assertNotIn("Free models: off (optional)", got)          # the check row is not repeated under the card
         self.assertEqual(self.relay_calls(), ["free status", "offload status"])   # the owner's copy keeps the offload switch
@@ -282,7 +291,7 @@ class RelayAppTests(unittest.TestCase):
         self.free()
         got = self.shot("", {"FAKE_PACKED": "1", "FAKE_NO_FREE_KEY": "1"})["texts"]
         self.assertEqual(self.relay_calls(), ["free status"])
-        for t in ("Off", "[Switch on]", "[Add or change a key]", "Off. To use it, add a free Groq or Gemini key, then switch it on."):
+        for t in ("Off", "[Switch on]", "[Set it up]", "Off. To use it, set up a free Groq key."):
             self.assertIn(t, got)
 
     def test_a_friend_copy_switches_on_with_relay_free_and_off_again(self):
@@ -303,10 +312,10 @@ class RelayAppTests(unittest.TestCase):
     def test_a_free_key_is_passed_in_the_environment_and_never_in_a_file_or_on_a_command_line(self):
         self.free()
         key = "gsk_" + "pretend-window-key"
-        got = self.shot("FreeKeyOpen,FreeGemini,FreeKeySave", {"RELAY_TEST_FREE_KEY": key})["texts"]
-        self.assertIn("Saved. Relay uses it at once.", got)
+        got = self.shot("FreeKeyOpen,FreeKeySave", {"RELAY_TEST_FREE_KEY": key})["texts"]
+        self.assertIn("Done. Free models are on.", got)
         calls = self.calls()
-        self.assertIn("json=False only=freekey provider=gemini keylen=%d" % len(key), calls)
+        self.assertIn("json=False only=freekey provider=groq keylen=%d" % len(key), calls)
         for p in self.dir.rglob("*"):
             if p.is_file() and p.suffix in (".txt", ".json", ".py", ".ps1"):
                 self.assertNotIn(key, p.read_text(errors="replace"), str(p))
@@ -314,9 +323,36 @@ class RelayAppTests(unittest.TestCase):
     def test_a_refused_free_key_says_nothing_was_saved_and_an_empty_box_asks_for_a_key(self):
         self.free()
         got = self.shot("FreeKeyOpen,FreeKeySave", {"RELAY_TEST_FREE_KEY": "gsk_" + "pretend-bad", "FAKE_FREE_EXIT": "3"})["texts"]
-        self.assertIn("That provider does not accept this key. Nothing was saved.", got)
+        self.assertIn("Groq does not accept this key: it is wrong, cut short or deleted. Nothing was saved. Copy a new key.", got)
         got = self.shot("FreeKeyOpen,FreeKeySave")["texts"]
         self.assertIn("Paste a key first.", got)
+
+    def test_a_copied_groq_key_is_taken_only_while_the_steps_are_open(self):
+        self.free()
+        key = "gsk_" + "madeUpWatchKey00000001"                       # a fake, the shape of a real one; a fake clipboard
+        env = {"FAKE_PACKED": "1", "FAKE_NO_FREE_KEY": "1"}
+        tested = lambda: [c for c in self.calls() if "only=freekey" in c]
+        # not open, closed again with Skip, or other text with a key inside it: nothing is taken
+        for press in ("Clip:" + key, "FreeKeyOpen,FreeSkip,Clip:" + key, "FreeKeyOpen,Clip:hello " + key):
+            got = self.shot(press, env)
+            self.assertEqual(tested(), [], press)
+            self.assertNotEqual(got["clip"], "", press)
+        self.assertIn("Waiting for the key you copy (10 minutes at most). Anything else you copy is ignored and never kept.",
+                      got["texts"])
+        got = self.shot("FreeKeyOpen,FreeSignUp,Clip:" + key, env)
+        self.assertEqual(tested(), ["json=False only=freekey provider=groq keylen=%d" % len(key)])
+        self.assertEqual((got["clip"], got["opened"]), ("", ["https://console.groq.com/keys"]))       # emptied once saved
+        self.assertIn("free on", self.relay_calls())
+        for p in self.dir.rglob("*"):
+            if p.is_file() and p.suffix in (".txt", ".json", ".py", ".ps1") and p.name != "shot.png.json":
+                self.assertNotIn(key, p.read_text(errors="replace"), str(p))
+
+    def test_an_old_gemini_key_alone_is_said_in_one_line_with_the_guide(self):
+        self.free()
+        (self.dir / "data" / "free_models.json").write_text('{"on": true, "providers": ["gemini"], "set": "install"}', encoding="ascii")
+        got = self.shot("", {"FAKE_PACKED": "1", "FAKE_NO_FREE_KEY": "1", "GEMINI_API_KEY": "made-up-old-key"})["texts"]
+        self.assertTrue(any(t.startswith("Free models need a Groq key. Relay now uses only Groq for them;") for t in got), got)
+        self.assertIn("[Set it up]", got)
 
     # ---- contrast: shot() checks it on every picture; these reach the texts no test above shows
     def measured(self, got):
@@ -328,7 +364,7 @@ class RelayAppTests(unittest.TestCase):
         self.checks(CHECKS, self.PARTS)                      # after free(): it writes its own stand-in checker
         self.parts_tool()
         seen = self.measured(self.shot("FreeKeyOpen", {"FAKE_PACKED": "1"}))
-        for what in ("Groq", "Gemini", "OpenRouter", "Test and save", "Remove", "Pause"):
+        for what in ("Open the sign-up page", "Skip", "Test and save", "Remove", "Pause"):
             for state in ("shown", "hover", "disabled"):
                 self.assertIn((what, state), seen)
         for state in ("shown", "selected"):
@@ -375,6 +411,13 @@ class RelayAppTests(unittest.TestCase):
         t = (RELAY / "Start-RelayApp.vbs").read_text(encoding="ascii")
         self.assertIn("%WINDIR%", t)
         self.assertNotIn(":\\", t)
+
+
+class FreeSkipTests(unittest.TestCase):
+    def test_skip_is_off_exactly_while_a_free_key_is_being_tested(self):
+        t = (RELAY / "app" / "RelayApp.ps1").read_text(encoding="ascii")
+        for state in ("$false", "$true"):
+            self.assertEqual(t.count("$ui.FreeSkip.IsEnabled = " + state), t.count("$ui.FreeKeySave.IsEnabled = " + state), state)
 
 
 class NoVbscriptTests(unittest.TestCase):

@@ -170,6 +170,28 @@ class WatcherTests(unittest.TestCase):
         self.assertEqual(st["stops"], 0)
         self.assertTrue((tmp / "gaming.json").exists())
 
+    def test_a_process_is_looked_at_once(self):
+        w, state, _, _ = make([Proc(1, "a.exe", "/a.exe")], names=["game.exe"])
+        w.tick()
+        with mock.patch.object(gamewatch, "is_game", wraps=gamewatch.is_game) as asked:
+            w.tick()
+            state["procs"] = state["procs"] + [Proc(2, "game.exe", None)]
+            w.tick()
+        self.assertEqual((asked.call_count, w.current["game"]), (1, "game.exe"))
+        state["procs"] = []
+        w.tick()
+        self.assertEqual(w.known, {})
+
+    @unittest.skipUnless(gamewatch.os.name == "nt", "lists Windows processes")
+    def test_a_path_is_asked_for_once(self):
+        me = gamewatch.os.getpid()
+        first = {p.pid: p.path for p in gamewatch.list_processes()}
+        key = next(k for k in gamewatch._paths if k[0] == me)
+        with mock.patch.dict(gamewatch._paths, {key: "kept"}):
+            again = {p.pid: p.path for p in gamewatch.list_processes()}
+        self.assertTrue(first[me].lower().endswith(".exe"))
+        self.assertEqual(again[me], "kept")
+
     def test_lister_failure_keeps_state_and_does_not_raise(self):
         w, st, _, tmp = make([self.GAME], roots=[r"C:\SteamLibrary"])
         w.tick()

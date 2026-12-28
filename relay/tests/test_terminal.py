@@ -90,6 +90,7 @@ class TestShownLine(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
         (self.base / "turn_model").mkdir()
+        smart_route.LAST.clear()        # an earlier test file in the same run may have left a cost there
 
     def write_plan(self, session="s1", **kw):
         body = {**PLAN, "ts": time.time(), **kw}

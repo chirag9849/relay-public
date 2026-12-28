@@ -1040,6 +1040,19 @@ class TestLocal(RelayTestBase):
 # =========================================================================== 5. handoff
 
 
+class TestClosedPort(unittest.TestCase):
+    def test_an_ai_that_is_off_answers_at_once(self):
+        """Windows tries a closed port for 2 s, so the status page took that long while Ollama was off (28 Dec 2026)."""
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        began = time.monotonic()
+        with self.assertRaises(relay.ProviderError) as e:
+            relay.get_json(f"http://127.0.0.1:{port}/api/version", {}, 5)
+        self.assertLess(time.monotonic() - began, 1)
+        self.assertEqual(e.exception.kind, "offline")
+
+
 class TestHandoff(RelayTestBase):
 
     def test_single_message(self):

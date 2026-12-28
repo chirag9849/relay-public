@@ -52,8 +52,8 @@
   var LEARN = name.indexOf('learn_') === 0;
   if (name === 'learn_new_chat') PATHS[name] = '/new';
   var QUICK = { quick_first_paint: 300, timing_probe: 600, late_full_answer_keeps_table: 300 };
-  window.RELAY_TEST = { armMs: 250, longStableMs: 900, anchorMs: 300, search: '', auto: !LEARN && name !== 'click_only_new_chat', path: PATHS[name] || CHAT, openTab: function (u) { TEST.tabs = (TEST.tabs || []).concat([u]); }, quick: QUICK[name] != null ? QUICK[name] : 1e9, debounce: NO_SETTLE[name] ? undefined : 50, settle: SETTLE[name], stepWait: 400, attPoll: ATT_POLL[name], lateMs: 300, selfWait: 300, navigate: function (u) { TEST.nav = u; },
-                        stableMs: 150, replyPoll: 40, rateMs: name === 'dislike_expires' ? 700 : 60000, thanksMs: 500,
+  window.RELAY_TEST = { armMs: 250, longStableMs: 900, anchorMs: 300, search: '', auto: !LEARN && name !== 'click_only_new_chat' && name !== 'incognito_no_picker', path: PATHS[name] || CHAT, openTab: function (u) { TEST.tabs = (TEST.tabs || []).concat([u]); }, quick: QUICK[name] != null ? QUICK[name] : 1e9, debounce: NO_SETTLE[name] ? undefined : 50, settle: SETTLE[name], stepWait: 400, attPoll: ATT_POLL[name], lateMs: 300, selfWait: 300, navigate: function (u) { TEST.nav = u; },
+                        stableMs: 150, replyPoll: 40,
                         routeLimit: ['server_down_spinner_ends', 'server_hang_local', 'late_full_answer_keeps_table'].indexOf(name) >= 0 ? 1500 : undefined };
 
   window.chrome = {
@@ -90,7 +90,8 @@
         } else if (msg.type === 'draft') {
           TEST.drafts.push(msg.body); setTimeout(function () { cb({ ok: true }); }, 1);
         } else if (msg.type === 'get') {
-          var g = msg.body && msg.body.path === '/api/pause' ? TEST.pauseStatus : msg.body && msg.body.path === '/api/status' ? TEST.status : { ok: false };
+          var g = msg.body && msg.body.path === '/api/pause' ? TEST.pauseStatus : msg.body && msg.body.path === '/api/status' ? TEST.status : msg.body.path === '/api/update' ? TEST.update || { ok: false } : { ok: false };
+          if (msg.body.path === '/api/update') TEST.updateAsks = (TEST.updateAsks || 0) + 1;
           setTimeout(function () { cb(JSON.parse(JSON.stringify(g))); }, 5);
         } else if (msg.type === 'memory_status') {
           TEST.memStatusCalls = (TEST.memStatusCalls || 0) + 1;
@@ -114,6 +115,9 @@
         } else if (msg.type === 'free_chat_open') {
           TEST.openCalls = (TEST.openCalls || 0) + 1;
           setTimeout(function () { cb({ ok: true, data: { where: 'side_panel' } }); }, 5);
+        } else if (msg.type === 'humanize_open') {
+          TEST.humanCalls = (TEST.humanCalls || []).concat([JSON.parse(JSON.stringify(msg.body))]);
+          setTimeout(function () { cb(TEST.humanReply || { ok: true }); }, 5);
         } else if (msg.type === 'policy') {
           var pol = TEST.policy || window.TEST_POLICY;
           setTimeout(function () { cb(pol ? { ok: true, data: pol } : { ok: false }); }, 5);
@@ -161,10 +165,9 @@
     c.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
   }
   function stats() { return window.pageStats; }
-  function rateEl() { return document.getElementById('relay-rate'); }
   function exactButton(label) {
-    var c = chipEl(), r = rateEl();
-    var all = (c ? Array.prototype.slice.call(c.querySelectorAll('button')) : []).concat(r ? Array.prototype.slice.call(r.querySelectorAll('button')) : []);
+    var c = chipEl();
+    var all = c ? Array.prototype.slice.call(c.querySelectorAll('button')) : [];
     return all.filter(function (b) { return b.textContent === label; })[0] || null;
   }
   function priced(model, conf) {
@@ -173,10 +176,6 @@
     return p;
   }
   var LONG_DRAFT = 'please review this paragraph and tell me what is unclear';   // over 40 characters
-  function rateText() { var r = rateEl(); return r && r.getAttribute('data-show') === '1' ? r.textContent : ''; }
-  function ratingShown() { return rateText().indexOf("Didn't like this answer?") >= 0; }
-  function thanksShown() { return rateText().indexOf('Thanks, Relay will use this') >= 0; }
-  function ratingEvents() { return TEST.events.filter(function (e) { return e.event === 'dislike' || e.event === 'rating' || e.event === 'rating_dismissed'; }); }
   async function replyOnce(pieces) { await window.pageApi.streamReply(pieces || 4, 60); }
 
   var S = {};
@@ -307,6 +306,18 @@
     var n = (chipText().match(/routing paused/g) || []).length;
     check('said once', n === 1, n);
     check('only the dismiss button', !chipButton('Sonnet'));
+  };
+
+  // 28 Dec 2026, seen on the real page: the page loaded slowly, the warning came, and it stayed although all was there.
+  S.paused_slow_page = async function () {
+    check('the warning comes', await until(function () { return chipText().indexOf('routing paused') >= 0; }), chipText());
+    type('please write a short poem about rain');
+    var p = document.createElement('button'); p.setAttribute('data-testid', 'model-selector-dropdown'); p.setAttribute('aria-haspopup', 'menu');
+    p.setAttribute('aria-label', 'Model: Opus 5.5 High'); p.textContent = 'Opus 5.5 High';
+    document.getElementById('pickerslot').appendChild(p);
+    check('the page is there now: the warning goes', await until(function () { return chipText().indexOf('routing paused') < 0; }), chipText());
+    check('and the draft gets its pick', await until(function () { return TEST.routeCalls.length > 0; }), TEST.routeCalls.length);
+    check('never sent', stats().sends === 0);
   };
 
   S.enter_untouched = async function () {
@@ -452,7 +463,7 @@
     check('request in the box, not sent', composer().textContent.indexOf('handover note') >= 0 && stats().sends === 0);
   };
 
-  // ---- v4: cost and effort on the chip, paused, draft, rating
+  // ---- v4: cost and effort on the chip, paused, draft
 
   S.cost_and_effort_shown = async function () {
     type('please refactor this module');
@@ -464,7 +475,7 @@
     check('no rupee price on any model', chipText().indexOf('Rs ') < 0, chipText());
     check('no table: the Info part is there and closed', !!infoButton() && !infoBox() && chipText().indexOf('Lower costs less') < 0, chipText());
     openInfo();
-    check('no table: Info explains the index without talking about boxes', infoText() === '100 = Opus at your usual effort. Lower costs less.' + PAUSE_ROW, infoText());
+    check('no table: Info explains the index without talking about boxes', infoText() === '100 = Opus at your usual effort. Lower costs less.' + PAUSE_ROW + HUMAN_ROW, infoText());
     check('the chip stays inside the window', chipEl().getBoundingClientRect().right <= window.innerWidth + 1);
     exactButton('Haiku low 2').click();
     check('a click still switches with its effort', await until(function () { return label() === 'Model: Haiku 5.5 Low'; }), label());
@@ -522,6 +533,31 @@
     check('never sent', stats().sends === 0);
   };
 
+  // 28 Dec: the incognito page shows its model as plain text, without the picker: no alarm, the pick without buttons.
+  S.incognito_no_picker = async function () {
+    var alarm = function () { return chipText().indexOf('claude.ai changed') >= 0 || window.__relay.state.paused; };
+    await sleep((window.RELAY_TEST.selfWait || 0) + 400);
+    check('quiet before he types', !alarm() && !chipShown(), chipText());
+    async function looks(what, draft) {
+      type(draft);
+      check(what + ': the pick and one short line', await until(function () { return /Relay: (Haiku|Sonnet|Opus)/.test(chipText()) && chipText().indexOf('The model cannot be switched in this incognito chat.') > 0; }), chipText());
+      check(what + ': no alarm, no model button', !alarm() && !chipButton('Haiku') && !chipButton('Sonnet') && !chipButton('Opus'), chipText());
+    }
+    await looks('no picker', LONG_DRAFT);
+    var p = document.createElement('div'); p.setAttribute('data-testid', 'model-selector-dropdown'); p.textContent = 'Opus 5.5 High';
+    document.getElementById('pickerslot').appendChild(p);
+    await looks('plain text', LONG_DRAFT + ' again');
+    p.remove();
+    p = document.createElement('button'); p.setAttribute('data-testid', 'model-selector-dropdown'); p.setAttribute('aria-haspopup', 'menu'); p.disabled = true; p.textContent = 'Opus 5.5 High';
+    document.getElementById('pickerslot').appendChild(p);
+    await looks('a dead button', LONG_DRAFT + ' once more');
+    p.remove();
+    check('nothing went to the server', TEST.routeCalls.length === 0 && TEST.drafts.length === 0);
+    window.RELAY_TEST.search = '';
+    type(LONG_DRAFT + ' on a normal page');
+    check('the alarm stays for a normal page', await until(function () { return chipText().indexOf('claude.ai changed') >= 0; }), chipText());
+  };
+
   // 28 Nov: in a temporary (incognito) chat the draft goes nowhere: no /route, no /draft; the built-in rules answer.
   S.incognito_no_route_no_draft = async function () {
     window.RELAY_TEST.search = '?incognito';
@@ -536,86 +572,23 @@
     check('and its draft is posted', await until(function () { return TEST.drafts.length === 1; }), TEST.drafts.length);
   };
 
-  S.dislike_shown_and_sent = async function () {
-    composer().focus();
-    var pending = window.pageApi.streamReply(5, 80);
-    await sleep(120);
-    check('not shown while the answer streams', !ratingShown(), rateText());
-    await pending;
-    check('dislike row shown after the reply', await until(function () { return ratingShown(); }, 4000), rateText());
-    check('old Good, OK, Bad buttons are gone', !exactButton('Good') && !exactButton('OK') && !exactButton('Bad'));
-    check('one dislike button', !!exactButton("I didn't like it"));
-    check('close button', !!exactButton('x'));
-    check('focus stays in the message box', document.activeElement === composer() && !chipEl().contains(document.activeElement) && !rateEl().contains(document.activeElement), String(document.activeElement && document.activeElement.id));
-    check('nothing sent before a click', ratingEvents().length === 0);
-    exactButton("I didn't like it").click();
-    check('dislike event sent at once', await until(function () { return ratingEvents().length === 1; }), JSON.stringify(ratingEvents()));
-    var e = ratingEvents()[0] || {};
-    check('event fields', e.event === 'dislike' && e.value === 'bad' && e.model === 'opus' && e.effort === 'high' && e.surface === 'extension', JSON.stringify(e));
-    check('says how long the row was up', typeof e.ago_ms === 'number' && e.ago_ms >= 0 && e.ago_ms < 10000, e.ago_ms);
-    check('thanks shown', await until(function () { return thanksShown(); }, 1000), rateText());
-    check('question gone while thanking', !ratingShown(), rateText());
-    check('thanks hides by itself', await until(function () { return !thanksShown(); }, 3000), rateText());
-    check('still only one event', ratingEvents().length === 1);
-    check('no dashes in the row text', !/[–—]/.test(rateText()), rateText());
-    check('never sent', stats().sends === 0);
+  // Owner, 28 Dec 2026: the "Didn't like this answer?" line is gone.
+  S.no_dislike_line = async function () {
+    var old = document.createElement('div');             // one an older copy of the extension left on the page
+    old.id = 'relay-rate'; old.textContent = "Didn't like this answer?";
+    document.body.appendChild(old);
+    check('a line an older copy adds is removed', await until(function () { return !document.getElementById('relay-rate'); }));
+    await replyOnce();
+    check('the finished reply is seen (it has its Humanize button)', await until(function () { return hzButtons().length === 1; }));
+    await sleep(500);                                    // longer than the stable wait in these tests (150 ms)
+    check('no such line appears', !document.getElementById('relay-rate') && document.body.innerText.indexOf("Didn't like") < 0 &&
+      document.body.innerText.indexOf("I didn't like it") < 0, document.body.innerText.slice(0, 300));
+    check('no dislike event', !TEST.events.some(function (e) { return e.event === 'dislike'; }), JSON.stringify(TEST.events));
   };
 
-  S.dislike_closed_sends_nothing = async function () {
-    await replyOnce();
-    check('dislike row shown', await until(function () { return ratingShown(); }, 4000), rateText());
-    exactButton('x').click();
-    await sleep(300);
-    check('row gone', !ratingShown() && !thanksShown(), rateText());
-    check('nothing sent', ratingEvents().length === 0, JSON.stringify(ratingEvents()));
-  };
+  // ---- 29 Nov 2026: where things sit. The table chip sits at the box's top right corner, dragged places remembered.
+  // Page option: strip=roomy (a stub model name and disclaimer under the box with a gap).
 
-  S.dislike_every_reply = async function () {
-    await replyOnce();
-    check('shown after the first reply', await until(function () { return ratingShown(); }, 4000), rateText());
-    exactButton('x').click();
-    await sleep(100);
-    await replyOnce();
-    check('shown again after the second reply, same chat and model', await until(function () { return ratingShown(); }, 4000), rateText());
-    check('nothing stored about earlier asks', !TEST.storage.relayRated);
-    exactButton("I didn't like it").click();
-    await until(function () { return ratingEvents().length === 1; });
-    await until(function () { return !thanksShown(); }, 3000);
-    await replyOnce();
-    check('and after a third reply', await until(function () { return ratingShown(); }, 4000), rateText());
-    check('one dislike recorded', ratingEvents().length === 1 && ratingEvents()[0].event === 'dislike', JSON.stringify(ratingEvents()));
-  };
-
-  S.dislike_expires = async function () {
-    await replyOnce();
-    check('dislike row shown', await until(function () { return ratingShown(); }, 4000), rateText());
-    check('disappears by itself when untouched', await until(function () { return !ratingShown(); }, 3000), rateText());
-    await sleep(200);
-    check('and sends nothing', ratingEvents().length === 0, JSON.stringify(ratingEvents()));
-  };
-
-  S.dislike_ignores_testing_period = async function () {
-    TEST.status = { ok: true, data: { learning: { shadow_until: '2026-11-01' } } };
-    await replyOnce();
-    check('shown even after the old testing period', await until(function () { return ratingShown(); }, 4000), rateText());
-  };
-
-  S.dislike_hidden_when_paused = async function () {
-    TEST.pauseStatus = { ok: true, data: { paused: true, until: null } };
-    await replyOnce();
-    await sleep(900);
-    check('no row while Relay is paused', !ratingShown() && rateText() === '' && chipText() === '', rateText());
-    check('nothing sent', ratingEvents().length === 0);
-  };
-
-  // ---- 29 Nov 2026: where things sit. The dislike line is its own element, always centred under the box, never
-  // dragged. The table chip sits at the box's top right corner, dragged places remembered.
-  // Page options: pos=bottom|mid (an existing chat, a new chat page), strip=roomy|full (a stub model name and
-  // disclaimer under the box with a gap, or a strip with no gap at all).
-
-  function rateRect() { return rateEl().getBoundingClientRect(); }
-  function rateVisible() { var r = rateEl(); return !!r && r.getAttribute('data-show') === '1' && getComputedStyle(r).visibility === 'visible' && getComputedStyle(r).display !== 'none'; }
-  function overlap(a, b) { return a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5; }
   function stubBox(id, text, tag, top, h) {
     var box = document.getElementById('box').getBoundingClientRect(), d = document.createElement(tag);
     d.id = id; d.textContent = text;
@@ -626,92 +599,13 @@
   function layoutPage() {
     var box = document.getElementById('box');
     if (window.innerWidth < 700) { box.style.left = '8px'; box.style.right = '8px'; }
-    if (q.get('pos') === 'mid') { box.style.bottom = 'auto'; box.style.top = Math.round(window.innerHeight * 0.38) + 'px'; }
-    else if (q.get('strip') === 'roomy') box.style.bottom = '96px';
-    else if (q.get('strip') === 'none') box.style.bottom = '60px';
+    if (q.get('strip') === 'roomy') box.style.bottom = '96px';
     var r = box.getBoundingClientRect();
     if (q.get('strip') === 'roomy') {
       stubBox('stubpicker', 'Opus 5.5', 'button', r.bottom + 40, 22);          // the model name under the box, centred
       stubBox('stubdisc', 'Claude can make mistakes. Please double-check responses.', 'p', r.bottom + 66, 16);
-    } else if (q.get('strip') === 'chat') {          // as on the real page: icons left, the notice in the centre, model right
-      box.style.bottom = '40px'; r = box.getBoundingClientRect();
-      stubBox('stubdisc', 'Claude is AI and can make mistakes.', 'a', r.bottom + 10, 18).href = '#';
-      [['stubleft', 0], ['stubpicker', r.width - 190]].forEach(function (s) {
-        var d = stubBox(s[0], s[0] === 'stubleft' ? '+ mic' : 'Opus 5.5 Medium Auto', 'button', r.bottom + 8, 22);
-        d.style.left = (r.left + s[1]) + 'px'; d.style.width = s[1] ? '190px' : '90px';
-      });
-    } else if (q.get('strip') === 'full') {
-      var bar = document.createElement('p');                                  // a strip with no free gap at all
-      bar.id = 'stubdisc'; bar.textContent = 'Press Shift and Enter for a new line in this box.';
-      bar.style.cssText = 'position:fixed;left:0;right:0;top:' + r.bottom + 'px;bottom:0;margin:0;padding:6px 0 0;text-align:center;font-size:12px;background:#fff;';
-      document.body.appendChild(bar);
     }
   }
-  async function showRate() {
-    layoutPage();
-    await replyOnce();
-    return await until(function () { return ratingShown(); }, 4000);
-  }
-  function placementChecks(tag) {
-    var box = document.getElementById('box').getBoundingClientRect(), r = rateRect();
-    check(tag + ' the line is shown', rateVisible(), JSON.stringify(r));
-    check(tag + ' centred on the box', Math.abs((r.left + r.right) / 2 - (box.left + box.right) / 2) <= 2, [r.left, r.right, box.left, box.right].join(' '));
-    check(tag + ' below the box', r.top >= box.bottom, [r.top, box.bottom].join(' '));
-    check(tag + ' on screen', r.left >= 0 && r.right <= window.innerWidth && r.bottom <= window.innerHeight, JSON.stringify(r));
-    ['stubpicker', 'send', 'composer'].forEach(function (id) {
-      var e = document.getElementById(id);
-      if (e) check(tag + ' clear of ' + id, !overlap(r, e.getBoundingClientRect()), JSON.stringify(e.getBoundingClientRect()));
-    });
-    var pk = document.querySelector('[data-testid="model-selector-dropdown"]');
-    if (pk) check(tag + ' clear of the model picker', !overlap(r, pk.getBoundingClientRect()));
-  }
-
-  S.rate_place = async function () {
-    check('shown after the reply', await showRate(), rateText());
-    placementChecks(q.get('pos') + '/' + q.get('strip') + ' ' + window.innerWidth + ' px:');
-    check('own element, not inside the chip', !chipEl().contains(rateEl()) && chipEl().textContent.indexOf("Didn't like") < 0);
-    var at = rateRect();
-    dragBy(rateEl(), -60, -40);
-    check('it cannot be dragged', Math.abs(rateRect().left - at.left) < 1 && Math.abs(rateRect().top - at.top) < 1, JSON.stringify([at.left, at.top, rateRect().left, rateRect().top]));
-    exactButton("I didn't like it") ? exactButton("I didn't like it").click() : rateEl().querySelector('button').click();
-    check('dislike event as before', await until(function () { return ratingEvents().length === 1; }) && ratingEvents()[0].event === 'dislike' && ratingEvents()[0].value === 'bad', JSON.stringify(ratingEvents()));
-    check('thanks stays centred too', await until(function () { return thanksShown(); }, 1000) && Math.abs((rateRect().left + rateRect().right) / 2 - (document.getElementById('box').getBoundingClientRect().left + document.getElementById('box').getBoundingClientRect().right) / 2) <= 2, rateText());
-    check('never sent', stats().sends === 0);
-  };
-
-  S.rate_beside_notice = async function () {
-    check('shown over the notice', await showRate(), rateText());
-    var box = document.getElementById('box').getBoundingClientRect(), r = rateRect();
-    check('in the row under the box', r.top >= box.bottom && r.bottom <= window.innerHeight, JSON.stringify(r));
-check('exactly centred', Math.abs((r.left + r.right) / 2 - (box.left + box.right) / 2) <= 2, [r.left, r.right, box.left, box.right].join(' '));
-    ['stubleft', 'stubpicker'].forEach(function (id) {
-      check('clear of ' + id, !overlap(r, document.getElementById(id).getBoundingClientRect()), id + JSON.stringify(r));
-    });
-  };
-
-  S.rate_hidden_without_gap = async function () {
-    layoutPage();
-    await replyOnce();
-    check('the reply is rated (state)', await until(function () { return !!window.__relay.state.rating; }, 4000));
-    await sleep(200);
-    check('hidden rather than laid over the strip', !rateVisible(), rateEl() && rateEl().style.visibility);
-    check('nothing sent', ratingEvents().length === 0);
-  };
-
-  S.rate_follows_box_growth = async function () {
-    check('shown', await showRate(), rateText());
-    var box = document.getElementById('box');
-    composer().style.minHeight = '160px';                      // a multi-line message: the box grows upwards
-    await sleep(300);
-    var b = box.getBoundingClientRect(), r = rateRect();
-    check('still centred and below the box', rateVisible() && r.top >= b.bottom && Math.abs((r.left + r.right) / 2 - (b.left + b.right) / 2) <= 2, JSON.stringify([r.top, b.bottom]));
-    box.style.left = '300px'; box.style.right = '60px';        // a side panel opened: the box moves and narrows
-    window.dispatchEvent(new Event('resize'));
-    await sleep(300);
-    b = box.getBoundingClientRect(); r = rateRect();
-    check('follows the box to its new centre', rateVisible() && Math.abs((r.left + r.right) / 2 - (b.left + b.right) / 2) <= 2, JSON.stringify([r.left, r.right, b.left, b.right]));
-  };
-
   S.chip_top_right = async function () {
     layoutPage();
     TEST.routePlan = gridPlan('sonnet', 'medium');
@@ -721,21 +615,6 @@ check('exactly centred', Math.abs((r.left + r.right) / 2 - (box.left + box.right
     check('right edges lined up with the box', Math.abs(c.right - box.right) <= 2 || (c.left <= 9 && c.right <= box.right + 1), [c.left, c.right, box.right].join(' '));
     check('above the box', c.bottom <= box.top + 0.5, [c.bottom, box.top].join(' '));
     check('on screen', onScreen(), JSON.stringify(c));
-  };
-
-  S.chip_drag_and_dislike_stay_apart = async function () {
-    layoutPage();
-    check('line shown', await showRate(), rateText());
-    TEST.routePlan = gridPlan('sonnet', 'medium');
-    type(LONG_DRAFT);
-    check('table shown', await until(tableShown), chipText());
-    var r0 = rateRect(), c0 = chipRect();
-    dragBy(document.querySelector('#relay-chip .relay-bar'), -150, -60);
-    var c1 = chipRect(), r1 = rateRect();
-    check('the chip moved', Math.abs(c1.left - c0.left + 150) <= 2, [c0.left, c1.left].join(' '));
-    check('the dislike line did not', Math.abs(r1.left - r0.left) < 1 && Math.abs(r1.top - r0.top) < 1, JSON.stringify([r0.left, r0.top, r1.left, r1.top]));
-    check('the chip place is remembered', await until(function () { return !!TEST.storage.relayPos && Math.abs(TEST.storage.relayPos.left - c1.left) <= 2; }), JSON.stringify(TEST.storage.relayPos));
-    check('no place is stored for the line', Object.keys(TEST.storage).filter(function (k) { return /rate|dislike/i.test(k); }).length === 0, Object.keys(TEST.storage).join());
   };
 
   S.chip_place_from_other_tab = async function () {
@@ -766,7 +645,7 @@ check('exactly centred', Math.abs((r.left + r.right) / 2 - (box.left + box.right
       EFFS.forEach(function (e, i) {
         var inr = BASE_COST[m] * MULT[e];
         grid.push({ model: m, effort: e, effort_label: LAB[e], conf: Math.min(0.98, Math.round((BASE_CONF[m] + (i - 1) * 0.02) * 100) / 100),
-                    basis: m === 'sonnet' && e === 'high' ? 'your ratings' : 'estimate', cost_inr: inr, idx: Math.round(inr / (BASE_COST.opus * MULT.high) * 100),
+                    basis: 'your ratings', cost_inr: inr, idx: Math.round(inr / (BASE_COST.opus * MULT.high) * 100),
                     own: (m === 'haiku' && e === 'low') || (m === 'sonnet' && e === 'medium') || (m === 'opus' && e === 'high') || (m === 'fable' && e === 'high'),
                     rec: m === recModel && e === recEffort });
       });
@@ -784,8 +663,9 @@ check('exactly centred', Math.abs((r.left + r.right) / 2 - (box.left + box.right
   // The Info part and the footer (chip clean-up, 28 Nov 2026).
   function q1(sel) { return document.querySelector('#relay-chip ' + sel); }
   function infoButton() { return q1('button.relay-info-btn'); }
-  // Info's last row since the Pause button (rule 202, 30 Nov): the button's label, then how to start Relay again.
+  // Info's last rows: Pause (rule 202, 30 Nov) and Humanize (rule 247), each the button's label, then its words.
   var PAUSE_ROW = 'Pause Relay' + 'Start it again from Relay on the desktop.';
+  var HUMAN_ROW = 'Hide Humanize' + 'The button under Claude\'s answers.';
   function infoBox() { return q1('.relay-info'); }
   function infoText() { var b = infoBox(); return b ? b.textContent : ''; }
   function footText() { var f = q1('.relay-foot'); return f ? f.textContent : ''; }
@@ -949,8 +829,8 @@ check('exactly centred', Math.abs((r.left + r.right) / 2 - (box.left + box.right
     check('cell sentence', !!cellByTitle('Sonnet, medium, 90%, uses about 10% of an Opus reply') && !!cellByTitle('Opus, high, 97%, about the same as an Opus reply'));
     var rec = gridButtons().filter(function (b) { return b.classList.contains('relay-rec'); });
     check('exactly one highlighted, the recommended one', rec.length === 1 && rec[0].title.indexOf('Sonnet, medium, 90%, uses about 10%') === 0, rec.map(function (b) { return b.title; }).join(','));
-    var mark = gridButtons().filter(function (b) { return b.querySelector('.relay-mark'); });
-    check('a small mark only on the cell from his ratings', mark.length === 1 && mark[0].title.indexOf('Sonnet, high') === 0, mark.map(function (b) { return b.title; }).join(','));
+    check('no mark or word about ratings (an older server still sends it)', !document.querySelector('#relay-chip .relay-mark') &&
+      !gridButtons().some(function (b) { return /ratings/.test(b.title); }));
     check('the cell he is on says now', saysNow(cellByTitle('Opus, high')) && chipText().indexOf('current') < 0 && currentCells().length === 1);
     var rows = document.querySelectorAll('#relay-chip .relay-grid tr');
     var heads = Array.prototype.slice.call(document.querySelectorAll('#relay-chip .relay-grid tr:first-child th')).map(function (t) { return t.textContent; }).join(',');
@@ -1006,6 +886,7 @@ check('exactly centred', Math.abs((r.left + r.right) / 2 - (box.left + box.right
     check('never sent', stats().sends === 0);
   };
 
+  var FREE_LINE = 'A free model can do this. Saves your Claude usage.';
   // Rule 237: the Free answer button. Lit and first when the server says the draft is eligible; a click asks Relay
   // (the fake background here), the panel shows the answer as text, Copy records a verdict, nothing reaches the box.
   S.free_answer = async function () {
@@ -1016,10 +897,13 @@ check('exactly centred', Math.abs((r.left + r.right) / 2 - (box.left + box.right
     var draft = 'Rewrite this more politely: send me the report by tomorrow';
     type(draft);
     check('the table shows', await until(tableShown), chipText());
+    await until(function () { return !!q1('.relay-free-row'); });
     var row = q1('.relay-free-row'), b = q1('.relay-free-btn');
     check('Free answer is lit and the first row', !!b && b.classList.contains('relay-free-lit') && row === row.parentNode.querySelector('.relay-row'),
       row ? row.className : 'none');
-    check('it says what Claude would cost', chipText().indexOf('saves about Rs 1.6') >= 0, chipText());
+    check('one very small line beside it', row.textContent === 'Free answer' + FREE_LINE &&
+      parseFloat(css(row.querySelector('.relay-note')).fontSize) <= 11, row.textContent);
+    check('what Claude would cost is in its tooltip', b.title.indexOf('saves about Rs 1.6') >= 0, b.title);
     b.click();
     var panel = function () { return document.getElementById('relay-free'); };
     check('the panel opens beside the composer', await until(panel), '');
@@ -1031,24 +915,19 @@ check('exactly centred', Math.abs((r.left + r.right) / 2 - (box.left + box.right
     check('his question heads the thread', panel().querySelector('.relay-free-me .relay-free-text').textContent === draft);
     check('it names the free model and says it was not sent to Claude', panel().textContent.indexOf('From Groq. Not sent to Claude.') >= 0, panel().textContent);
     var fbtn = function (t) { return Array.prototype.slice.call(panel().querySelectorAll('button')).filter(function (x) { return x.textContent === t; })[0]; };
-    check('Copy, Continue in Claude, Not good and a follow-up box', !!fbtn('Copy') && !!fbtn('Continue in Claude') && !!fbtn('Not good') &&
+    check('Copy, Continue in Claude and a follow-up box, no Not good', !!fbtn('Copy') && !!fbtn('Continue in Claude') && !fbtn('Not good') &&
       !!fbtn('Ask') && !!panel().querySelector('textarea.relay-free-input') && !fbtn('Ask Claude instead'));
-    fbtn('Not good').click();
-    check('Not good records a verdict for that answer', await until(function () { return TEST.freeCalls.some(function (c) { return c.op === 'verdict' && c.id === 7 && c.verdict === 'not_good'; }); }),
-      JSON.stringify(TEST.freeCalls));
-    check('no draft text in the verdict', JSON.stringify(TEST.freeCalls.filter(function (c) { return c.op === 'verdict'; })).indexOf('report') < 0);
     fbtn('Close').click();
     check('Close only closes the panel', !panel() && composer().textContent === draft, composer().textContent);
     check('never sent, the message box untouched', stats().sends === 0 && composer().textContent === draft);
-    // An ineligible draft: the button is dimmed, after the table, with the reason, and a click asks nothing.
+    // An ineligible draft: no row and no dimmed button at all (owner, 28 Dec 2026).
     TEST.routePlan = gridPlan('sonnet', 'medium', { free_answer: { eligible: false, kind: null, code: 'code', reason: 'Code questions stay with Claude.' } });
+    var asked = TEST.routeCalls.length;
     type('write a python function that reverses a linked list');
-    check('the dimmed button with its reason', await until(function () { return tableShown() && !!q1('.relay-free-off'); }) &&
-      chipText().indexOf('Code questions stay with Claude.') >= 0, chipText());
-    var n = TEST.freeCalls.length;
-    q1('.relay-free-btn').click();
-    await sleep(150);
-    check('a dimmed button asks nothing', TEST.freeCalls.length === n && !panel());
+    check('Claude should answer it: only the model pick shows', await until(function () { return TEST.routeCalls.length > asked && tableShown() && !spinning(); }) &&
+      !q1('.relay-free-row') && chipText().indexOf('Code questions') < 0, chipText());
+    await sleep(200);
+    check('and no Free answer button comes later', !q1('.relay-free-btn'), chipText());
   };
 
   // Rule 237: a Relay that refuses (paused, or a caller it does not know) says so in the panel.
@@ -1056,7 +935,7 @@ check('exactly centred', Math.abs((r.left + r.right) / 2 - (box.left + box.right
     TEST.routePlan = gridPlan('sonnet', 'medium', { free_answer: { eligible: true, kind: 'define', code: '', reason: 'A free model can define this.' } });
     TEST.freeReply = { ok: false, status: 403 };
     type('what does amortisation mean');
-    check('the table shows', await until(tableShown), chipText());
+    check('the table shows', await until(function () { return tableShown() && !!q1('.relay-free-btn'); }), chipText());
     q1('.relay-free-btn').click();
     var body = function () { var p = document.getElementById('relay-free'); return p && p.querySelector('.relay-free-status'); };
     check('the refusal is said', await until(function () { return body() && body().textContent.indexOf('Relay refused this (paused, or not allowed).') === 0; }), body() && body().textContent);
@@ -1097,7 +976,7 @@ check('exactly centred', Math.abs((r.left + r.right) / 2 - (box.left + box.right
       return typeof TEST.followReply === 'function' ? TEST.followReply(body) : TEST.followReply;
     };
     type(draft);
-    check('the table shows', await until(tableShown), chipText());
+    check('the table shows', await until(function () { return tableShown() && !!q1('.relay-free-btn'); }), chipText());
     q1('.relay-free-btn').click();
     check('the first answer shows', await until(function () { return freeTurns().length === 2 && !!freeBtn('Ask') && !freeBtn('Ask').disabled; }),
       freePanel() && freePanel().textContent);
@@ -1127,7 +1006,7 @@ check('exactly centred', Math.abs((r.left + r.right) / 2 - (box.left + box.right
       ts[3].textContent.indexOf('Please send the report') >= 0, freePanel().textContent);
     check('model text is text only', !freePanel().querySelector('.relay-free-turn i') && ts[3].textContent.indexOf('<i>Thanks</i>') >= 0, ts[3].innerHTML);
     check('each answer names its model', ts[1].textContent.indexOf('llama-x') >= 0 && ts[3].textContent.indexOf('gemini-y') >= 0, freePanel().textContent);
-    check('Not good on each answer', freePanel().querySelectorAll('.relay-free-ai button').length === 2);
+    check('no buttons on the answers themselves', freePanel().querySelectorAll('.relay-free-ai button').length === 0);
     // A third question: the fake turns past the limit are cut to the newest six.
     for (var i = 0; i < 3; i++) {
       TEST.followReply = { ok: true, data: { ok: true, answer: 'Answer ' + i, provider: 'Gemini', id: 20 + i, kind: 'followup' } };
@@ -1214,7 +1093,7 @@ check('exactly centred', Math.abs((r.left + r.right) / 2 - (box.left + box.right
 
   // Rule 237 addition (13 Dec 2026): the free brain's word. A follow-up the old rule turns down is offered when the
   // brain says free models can take it with the chat so far; the last visible turns go with the brain's question and,
-  // since it says they are needed, with the click. "part" and a private message dim the button with the reason.
+  // since it says they are needed, with the click. "part" and a private message show no button.
   S.free_brain = async function () {
     clearThread();
     oldTurn('Here is my note to the landlord about the leak in the kitchen', 'Here is a cleaner version: Dear Mr Rao, the kitchen tap leaks.');
@@ -1230,42 +1109,82 @@ check('exactly centred', Math.abs((r.left + r.right) / 2 - (box.left + box.right
     check('the last visible turns go with it, oldest first', turns.length === 2 && turns[0].role === 'user' &&
       turns[0].text.indexOf('landlord') >= 0 && turns[1].role === 'assistant' && turns[1].text.indexOf('Dear Mr Rao') >= 0, JSON.stringify(turns));
     check('without the screen-reader heading', turns.length === 2 && turns[1].text.indexOf('Claude responded') < 0, JSON.stringify(turns));
-    check('the brain lights the button first, with its reason', await until(function () { return !!q1('.relay-free-lit'); }) &&
+    check('the brain shows the button first, its reason in the tooltip', await until(function () { return !!q1('.relay-free-lit'); }) &&
       q1('.relay-free-row') === q1('.relay-free-row').parentNode.querySelector('.relay-row') &&
-      chipText().indexOf('A short rewrite of the note above.') >= 0, chipText());
+      q1('.relay-free-btn').title.indexOf('A short rewrite of the note above.') === 0 && chipText().indexOf('A short rewrite') < 0, chipText());
     q1('.relay-free-btn').click();
     check('the click carries the turns the brain asked for', await until(function () { return (TEST.freeCalls || []).length === 1; }) &&
       (TEST.freeCalls[0].prior_turns || []).length === 2, JSON.stringify(TEST.freeCalls));
     var panel = function () { return document.getElementById('relay-free'); };
     check('the answer shows', await until(function () { return panel() && panel().textContent.indexOf('Hi Mr Rao') >= 0; }), panel() && panel().textContent);
     Array.prototype.slice.call(panel().querySelectorAll('button')).filter(function (x) { return x.textContent === 'Close'; })[0].click();
-    // "part": dimmed, after the table, saying how many pieces could go free.
+    // "part": no button.
     TEST.brainReply = { ok: true, data: { verdict: 'part', kind: null, reason: '', pieces: [{ kind: 'summary' }, { kind: 'format' }],
       context_needed: false, private: false, offer: false } };
     type('summarise the report above and then decide which vendor we should pick');
-    check('part is dimmed with its pieces', await until(function () { return !!q1('.relay-free-off') && chipText().indexOf('Part: 2 pieces can go free') >= 0; }), chipText());
+    check('part shows no button', await until(function () { return TEST.brainCalls.length === 2 && tableShown() && !spinning(); }) && !q1('.relay-free-row'), chipText());
+    await sleep(100);
+    check('nor when the brain has answered', !q1('.relay-free-row'), chipText());
     var n = TEST.freeCalls.length;
-    q1('.relay-free-btn').click(); await sleep(150);
-    check('a dimmed button asks nothing', TEST.freeCalls.length === n && !panel());
     // A private message is never offered, whatever the rest of the answer says.
     TEST.brainReply = { ok: true, data: { verdict: 'free', kind: 'rewrite', reason: 'Easy.', pieces: [], context_needed: true, private: true, offer: true } };
     TEST.routePlan = gridPlan('sonnet', 'medium', { free_answer: { eligible: true, kind: 'rewrite', code: '', reason: 'A free model can rewrite this.' } });
     type('rewrite my note with my account number in it');
-    check('private: dimmed with the privacy reason', await until(function () { return !!q1('.relay-free-off') && chipText().indexOf('private details') >= 0; }), chipText());
+    await until(function () { return TEST.brainCalls.length === 3; });
+    await sleep(150);
+    check('private: no button', tableShown() && !q1('.relay-free-row') && chipText().indexOf('private details') < 0, chipText());
     // The brain says it needs no earlier turn: the click sends none.
     TEST.brainReply = { ok: true, data: { verdict: 'free', kind: 'define', reason: 'A plain definition.', pieces: [], context_needed: false, private: false, offer: true } };
     type('what does amortisation mean in simple words');
-    check('lit again', await until(function () { return !!q1('.relay-free-lit') && chipText().indexOf('A plain definition.') >= 0; }), chipText());
+    check('shown again', await until(function () { return !!q1('.relay-free-lit') && q1('.relay-free-lit').title.indexOf('A plain definition.') === 0; }), chipText());
     q1('.relay-free-btn').click();
     check('no turns when none are needed', await until(function () { return TEST.freeCalls.length === n + 1; }) && !TEST.freeCalls[n].prior_turns, JSON.stringify(TEST.freeCalls[n]));
     check('never sent', stats().sends === 0);
+  };
+
+  // The first rule says yes, the free brain takes its time: nothing about it on the chip until the final word, so the
+  // row never comes and goes; and when it comes, the table stays where it is.
+  S.free_waits_for_the_word = async function () {
+    var word = null, seen = 0;
+    window.chrome.runtime.sendMessage = (function (real) {
+      return function (msg, cb) {
+        if (msg.type !== 'free_brain') return real(msg, cb);
+        word = function (verdict) { cb({ ok: true, data: { verdict: verdict, kind: 'rewrite', reason: 'r', pieces: [], context_needed: false, private: false, offer: verdict === 'free' } }); };
+      };
+    })(window.chrome.runtime.sendMessage);
+    new MutationObserver(function () { if (q1('.relay-free-row')) seen++; }).observe(document.body, { childList: true, subtree: true });
+    TEST.routePlan = gridPlan('sonnet', 'medium', { free_answer: { eligible: true, kind: 'rewrite', code: '', reason: 'A free model can rewrite this.' } });
+    type('Rewrite this more politely: send me the report by tomorrow');
+    check('the model pick is there while the verdict is out', await until(function () { return tableShown() && !!word; }), chipText());
+    await sleep(200);
+    check('and nothing about a free answer', !q1('.relay-free-row') && seen === 0, chipText());
+    word('claude');
+    await sleep(200);
+    check('Claude should do it: the row never appeared', !q1('.relay-free-row') && seen === 0, chipText());
+    word = null;
+    type('Rewrite this more politely: send me the slides by tomorrow');
+    await until(function () { return tableShown() && !!word; });
+    var at = document.querySelector('#relay-chip .relay-grid').getBoundingClientRect().top;
+    word('free');
+    check('a free model can do it: the row comes', await until(function () { return !!q1('.relay-free-row'); }), chipText());
+    check('the table did not move under the mouse', Math.abs(document.querySelector('#relay-chip .relay-grid').getBoundingClientRect().top - at) <= 1,
+      at + ' ' + document.querySelector('#relay-chip .relay-grid').getBoundingClientRect().top);
+    // the same where he dragged the chip to: its top is fixed there
+    dragBy(document.querySelector('#relay-chip .relay-bar'), -60, -40);
+    word = null;
+    type('Rewrite this more politely: send me the notes by tomorrow');
+    await until(function () { return tableShown() && !!word && !q1('.relay-free-row'); });
+    at = document.querySelector('#relay-chip .relay-grid').getBoundingClientRect().top;
+    word('free');
+    check('nor on a dragged chip', await until(function () { return !!q1('.relay-free-row'); }) &&
+      Math.abs(document.querySelector('#relay-chip .relay-grid').getBoundingClientRect().top - at) <= 1, at);
   };
 
   // A Relay without the brain (404): the old offer rule stands, and the brain is not asked again for a while.
   S.free_brain_absent = async function () {
     TEST.routePlan = gridPlan('sonnet', 'medium', { free_answer: { eligible: true, kind: 'rewrite', code: '', reason: 'A free model can rewrite this.', claude_inr: 1.6 } });
     type('Rewrite this more politely: send me the report by tomorrow');
-    check('the old offer is lit', await until(function () { return !!q1('.relay-free-lit'); }) && chipText().indexOf('saves about Rs 1.6') >= 0, chipText());
+    check('the old offer shows', await until(function () { return !!q1('.relay-free-lit'); }) && q1('.relay-free-lit').title.indexOf('saves about Rs 1.6') >= 0, chipText());
     check('the brain was asked once', await until(function () { return (TEST.brainCalls || []).length === 1; }), JSON.stringify(TEST.brainCalls));
     await sleep(100);
     type('Rewrite this more kindly: send me the slides by tonight');
@@ -1417,6 +1336,179 @@ check('exactly centred', Math.abs((r.left + r.right) / 2 - (box.left + box.right
     check('no attachments: zero and no extra fields', r.attachments === 0 && r.pasted === undefined && r.pasted_chars === undefined && r.files === undefined, JSON.stringify(r));
   };
 
+  // 28 Dec 2026: a draft claude.ai puts back, dictated speech and some pastes change the box without an input event.
+  S.draft_without_input_event = async function () {
+    var picker = document.querySelector('[data-testid="model-selector-dropdown"]'), slot = picker.parentNode;
+    picker.remove();                                 // still loading
+    composer().textContent = 'please refactor this module';
+    await sleep(900);
+    check('a restored draft waits for the model picker: no call, no pause', TEST.routeCalls.length === 0 && !window.__relay.state.paused, chipText());
+    slot.appendChild(picker);
+    check('text that came without typing gets its pick', await until(function () { return chipText().indexOf('Relay: Sonnet') >= 0; }), chipText());
+    check('one call', TEST.routeCalls.length === 1, TEST.routeCalls.length);
+    type('please refactor this other module');
+    await until(function () { return TEST.routeCalls.length === 2; });
+    await sleep(900);
+    check('typed text is asked once, not again by the poll', TEST.routeCalls.length === 2, TEST.routeCalls.length);
+  };
+
+  // Rule 262: the glass over Stop. A press on Stop does nothing until the glass was slid up.
+  S.stop_hatch = async function () {
+    window.RELAY_TEST.hatchOpen = 700;
+    await new Promise(function (r) { var s = document.createElement('script'); s.src = 'stopguard.js'; s.onload = r; document.body.appendChild(s); });
+    function hatch() { return document.getElementById('relay-hatch'); }
+    function glass() { return hatch().querySelector('.relay-hatch-glass'); }
+    function at(type, y) { glass().dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, button: 0, pointerId: 1, clientX: 210, clientY: y })); }
+    function slide(from, to) { at('pointerdown', from); at('pointermove', to); at('pointerup', to); }
+    await sleep(120);
+    check('no Stop, no glass', !hatch());
+    var stops = 0, stop = document.createElement('button');
+    stop.setAttribute('aria-label', 'Stop response');
+    stop.style.cssText = 'position:fixed;left:200px;top:300px;width:28px;height:28px';
+    stop.addEventListener('click', function () { stops++; });
+    document.body.appendChild(stop);
+    function mouse() { stop.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 })); }
+    mouse();
+    check('a press before the first look is held', stops === 0 && !!hatch(), stops);
+    var r = hatch().getBoundingClientRect();
+    check('the glass covers Stop and stays off Dictate, 8 px to its left', r.left <= 200 && r.right >= 228 && r.top <= 300 && r.bottom >= 328 && r.left > 192, JSON.stringify(r));
+    check('the glass is what a click there meets', document.elementFromPoint(214, 314) === glass());
+    slide(320, 320);
+    check('a plain click says how it opens', hatch().classList.contains('hint') && !hatch().classList.contains('open'));
+    slide(320, 310);
+    check('a short slide falls shut', !hatch().classList.contains('open'));
+    slide(320, 290);
+    check('a slide up opens it', hatch().classList.contains('open'));
+    check('Stop is free', document.elementFromPoint(214, 314) === stop, document.elementFromPoint(214, 314).outerHTML.slice(0, 80));
+    stop.click();
+    check('Stop works', stops === 1, stops);
+    check('a press on the open Stop shuts it', !hatch().classList.contains('open'));
+    slide(320, 290);
+    check('it shuts by itself', await until(function () { return !hatch().classList.contains('open'); }, 2000));
+    mouse();
+    check('held again', stops === 1, stops);
+    function isOpen() { return hatch().classList.contains('open'); }
+    function says(t) { return hatch().classList.contains('hint') && hatch().textContent.indexOf(t) >= 0; }
+    function times(n, f) { for (var i = 0; i < n; i++) f(); }
+    function key(k, init, on, type) {
+      var e = new KeyboardEvent(type || 'keydown', Object.assign({ key: k, bubbles: true, cancelable: true }, init));
+      (on || composer()).dispatchEvent(e);
+      return e;
+    }
+    function passes(init, on) { var e = key('Escape', init, on); return !e.defaultPrevented; }
+    times(4, function () { stop.click(); });         // Enter or Space on Stop: a click with detail 0
+    check('four Enters do not open', stops === 1 && !isOpen() && says('Press 4 of 5'), stops + ' ' + hatch().textContent);
+    stop.click();
+    check('the fifth Enter opens', stops === 1 && isOpen(), stops);
+    check('a held Enter on Stop cannot click again', key('Enter', { repeat: true }, stop).defaultPrevented);
+    check('Enter elsewhere is left alone', !key('Enter', { repeat: true }).defaultPrevented && !key('Enter', {}, stop).defaultPrevented);
+    stop.click();
+    check('the sixth stops', stops === 2, stops);
+    check('and the glass is shut at once', !isOpen());
+
+    var seen = stats().docKeys, esc;
+    times(4, function () { esc = key('Escape'); });
+    check('four Escapes do not open, and the page sees none', !isOpen() && stops === 2 && esc.defaultPrevented && stats().docKeys === seen && says('Esc 4 of 5'), hatch().textContent);
+    check('the glass is part way up', /rotateX\(121/.test(glass().style.transform), glass().style.transform);
+    check('the keyup is taken too', key('Escape', {}, null, 'keyup').defaultPrevented);
+    await sleep(1700);
+    check('a pause drops it shut', !hatch().classList.contains('hint') && !glass().style.transform, glass().style.transform);
+    key('Escape');
+    check('the count starts again', says('Esc 1 of 5'), hatch().textContent);
+    times(8, function () { key('Escape', { repeat: true }); });
+    check('a held key counts once', says('Esc 1 of 5') && !isOpen(), hatch().textContent);
+    times(4, function () { key('Escape'); });
+    check('the fifth Escape opens and says what is next', isOpen() && stops === 2 && says('Esc once more to stop'), stops);
+    key('Escape', { repeat: true });
+    check('a held key never presses Stop', stops === 2, stops);
+    key('Escape');
+    check('the sixth Escape presses Stop once', stops === 3, stops);
+    check('and the glass is shut at once', !isOpen());
+    key('Escape');
+    check('one Escape more only starts a new count', stops === 3 && says('Esc 1 of 5'), stops + ' ' + hatch().textContent);
+    await sleep(1700);
+
+    function popup(role) {
+      var d = document.createElement('div'), inner = d.appendChild(document.createElement('button'));
+      d.setAttribute('role', role);
+      d.style.cssText = 'position:fixed;left:0;top:0';
+      inner.textContent = 'x';
+      document.body.appendChild(d);
+      return d;
+    }
+    ['menu', 'listbox', 'dialog'].forEach(function (role) {
+      var d = popup(role);
+      check('Escape inside a ' + role + ' passes', passes({}, d.firstChild) && !!hatch() && !says('of 5'));
+      if (role !== 'listbox') check('Escape elsewhere passes while a ' + role + ' is open', passes());
+      d.remove();
+    });
+    check('Escape while composing passes', passes({ isComposing: true }));
+    ['input', 'textarea', 'div'].forEach(function (tag) {          // editing a sent message, renaming a chat
+      var f = document.body.appendChild(document.createElement(tag));
+      if (tag === 'div') f.setAttribute('contenteditable', 'true');
+      f.style.cssText = 'position:fixed;left:0;top:0';
+      check('Escape in another text field (' + tag + ') passes', passes({}, f) && !says('of 5'));
+      f.remove();
+    });
+    check('none of that counted', !says('of 5') && stops === 3);
+    var dialog = document.createElement('div');
+    dialog.style.cssText = 'position:fixed;inset:0';
+    document.body.appendChild(dialog);
+    check('a dialog over Stop: no glass above it', await until(function () { return !hatch(); }));
+    dialog.remove();
+    check('dialog gone, glass back', await until(function () { return !!hatch(); }));
+    TEST.storageListeners.forEach(function (f) { f({ relayHatch: { newValue: { off: true } } }, 'local'); });
+    check('turned off: no glass', await until(function () { return !hatch(); }));
+    seen = stats().docKeys;
+    check('no glass: Escape passes', passes() && stats().docKeys === seen + 1);
+    stop.click();
+    check('turned off: Stop works', stops === 4, stops);
+    TEST.storageListeners.forEach(function (f) { f({ relayHatch: { newValue: null } }, 'local'); });
+    check('on again', await until(function () { return !!hatch(); }));
+    hatch().remove();                                // claude.ai redraws the page
+    var before = stops;
+    mouse();
+    check('the page removed the glass: a new one comes, Stop stays held', await until(function () { return !!hatch(); }) && stops === before, stops);
+    var css = document.head.appendChild(document.createElement('style'));
+    css.textContent = '#relay-hatch { display: none }';
+    mouse();
+    check('no glass to see: Stop is not held', stops === before + 1, stops);
+    check('no glass to see: Escape passes', passes());
+    css.remove();
+    var relay = window.__relay.state;
+    relay.serverPaused = true;
+    check('Relay paused: no glass', await until(function () { return !hatch(); }));
+    mouse();
+    check('Relay paused: Stop and Escape are left alone', stops === before + 2 && passes(), stops);
+    window.RELAY_TEST.path = '/chat/99999999-1111-2222-3333-444455556666';
+    await sleep(1300);
+    check('a new address does not bring it back', relay.serverPaused && !hatch());
+    relay.serverPaused = false;
+    check('started again: the glass is back', await until(function () { return !!hatch(); }));
+    function tip() { return hatch().querySelector('.relay-hatch-hint'); }
+    async function shows(on) { return until(function () { return +getComputedStyle(tip()).opacity === (on ? 1 : 0); }, 1500); }
+    async function mouse_to(x, y) { window.__mouse = [x, y]; await until(function () { return !window.__mouse; }); }
+    await sleep(120);
+    check('no hint by itself', tip().textContent === 'Slide up to stop, or press Esc 5 times' && await shows(false), tip().textContent);
+    await mouse_to(214, 314);
+    check('resting on the glass shows the hint', await shows(true), getComputedStyle(tip()).opacity);
+    var box = tip().getBoundingClientRect();
+    check('inside the window, and it takes no pointer', box.left >= 0 && box.right <= innerWidth && box.top >= 0 && getComputedStyle(tip()).pointerEvents === 'none', JSON.stringify(box));
+    await mouse_to(2, 2);
+    check('leaving hides it', await shows(false), getComputedStyle(tip()).opacity);
+    composer().focus();
+    glass().focus({ focusVisible: true });
+    check('keyboard focus shows it', await shows(true), getComputedStyle(tip()).opacity);
+    times(5, function () { glass().click(); });
+    check('an open glass says only what is next', isOpen() && tip().textContent === 'Press once more to stop', tip().textContent);
+    before = stops;
+    glass().click();
+    check('the sixth press on the glass itself stops', stops === before + 1 && !isOpen(), stops);
+    glass().blur();
+    stop.remove();
+    check('Stop gone, glass gone', await until(function () { return !hatch(); }));
+  };
+
   S.attachments_restart_settle = async function () {
     type(LONG_DRAFT);
     await sleep(150);
@@ -1530,7 +1622,7 @@ check('exactly centred', Math.abs((r.left + r.right) / 2 - (box.left + box.right
     check('a click opens Info', openInfo() && infoButton().getAttribute('aria-expanded') === 'true' && infoButton().textContent === 'Info ▴', chipText());
     var lines = Array.prototype.slice.call(infoBox() ? infoBox().children : []).map(function (e) { return e.textContent; });
     check('its lines, in order', lines.join('\n') === ['Each box: how sure Relay is · cost. 100 = Opus at extra effort, your usual. Lower costs less.',
-          'Gold box: Relay\'s pick. now: what you have selected.', '* from your ratings', ROUTER_DETAIL, PAUSE_ROW].join('\n'), JSON.stringify(lines));
+          'Gold box: Relay\'s pick. now: what you have selected.', ROUTER_DETAIL, PAUSE_ROW, HUMAN_ROW].join('\n'), JSON.stringify(lines));
     check('Info sits under the footer', infoBox().previousElementSibling === q1('.relay-foot') && infoBox() === chipEl().lastElementChild);
     check('no score, limit or month figure while open', banned() === '', banned());
     check('opening Info does not widen the chip', Math.abs(chipEl().clientWidth - closedWidth) <= 1, closedWidth + ' ' + chipEl().clientWidth);
@@ -1612,15 +1704,14 @@ check('exactly centred', Math.abs((r.left + r.right) / 2 - (box.left + box.right
   };
 
   S.footer_without_short = async function () {
-    // A server that sends no `short` and no ratings basis: the footer is the Info button alone.
+    // A server that sends no `short`: the footer is the Info button alone.
     var p = gridPlan('sonnet', 'medium', { router_cost: { router: 'rules', called_api: false, month_inr: 4.2, cap_inr: 300 } });
-    p.grid.forEach(function (c) { c.basis = 'estimate'; });
     TEST.routePlan = p;
     type('please refactor this module');
     check('table shown', await until(tableShown), chipText());
     check('only the Info button', footText() === 'Info ▾', footText());
     openInfo();
-    check('no ratings line without a ratings cell', !!infoBox() && infoText().indexOf('from your ratings') < 0, infoText());
+    check('no line about ratings', !!infoBox() && infoText().indexOf('ratings') < 0, infoText());
     check('no month or limit', banned() === '', banned());
   };
 
@@ -1780,6 +1871,10 @@ check('exactly centred', Math.abs((r.left + r.right) / 2 - (box.left + box.right
     check('back for the next message', await until(tableShown), chipText());
     closeButton().click();
     check('closes with the table showing', chipHidden());
+    var calls = TEST.routeCalls.length;
+    history.replaceState(null, '', location.search + '&tab=1#x');
+    await sleep(1800);                               // the address is looked at once a second
+    check('a new ?query or #hash keeps it closed, with no new call', chipHidden() && TEST.routeCalls.length === calls, TEST.routeCalls.length + ' ' + calls);
     composer().textContent = '';                       // sending empties the box without an input event
     check('sending reopens it', await until(function () { return window.__relay.state.closed === null; }), JSON.stringify(window.__relay.state.closed));
     type(LONG_DRAFT + ' second message');
@@ -1965,7 +2060,7 @@ check('exactly centred', Math.abs((r.left + r.right) / 2 - (box.left + box.right
 
   function longPlan(recModel, recEffort) {
     var p = gridPlan(recModel, recEffort, { router: 'haiku', router_cost: LONG_COST, base: { model: 'opus', effort: 'xhigh' } });
-    p.grid.forEach(function (c) { c.conf = 1; c.idx = 9999; c.basis = 'your ratings'; });
+    p.grid.forEach(function (c) { c.conf = 1; c.idx = 9999; });
     return p;
   }
   function tableState(recModel, recEffort, current, effort) {
@@ -1996,11 +2091,12 @@ check('exactly centred', Math.abs((r.left + r.right) / 2 - (box.left + box.right
     long_chat: function () { return { long: { tokens: 12345000, files: [LONG_FILE, LONG_FILE] } }; },
     awaiting: function () { return { awaiting: { files: [] } }; },
     busy: function () { return { busy: true, notice: 'Asking for a summary...' }; },
+    update_line: function () { return { pick: tableState('sonnet', 'medium', 'opus', 'high'), update: { version: '5.4', href: 'http://127.0.0.1:8765/' } }; },
 
   };
   function showState(key) {
-    var blank = { pick: null, msg: null, prev: null, notice: null, long: null, awaiting: null, busy: false, rating: null, offer: null,
-                  infoOpen: false, split: null, copied: false, settling: false };
+    var blank = { pick: null, msg: null, prev: null, notice: null, long: null, awaiting: null, busy: false, offer: null,
+                  infoOpen: false, split: null, copied: false, settling: false, update: null };
     Object.assign(window.__relay.state, blank, FIT_STATES[key]());
     if (chipEl()) chipEl().style.fontSize = '';        // the chip itself is kept between renders: never scale it twice
     window.__relay.render();
@@ -2888,6 +2984,222 @@ check('exactly centred', Math.abs((r.left + r.right) / 2 - (box.left + box.right
     // :focus only matches while the headless page itself has the focus; without it there is nothing to see here
     check('a visible focus ring on the box', !memBox().matches(':focus') || getComputedStyle(memBox()).boxShadow !== 'none',
       getComputedStyle(memBox()).boxShadow);
+  };
+
+  // ---- "Relay 5.4 is ready" (rule 253): one slim line in the chip
+  function updateAnswer(o) { return { ok: true, data: Object.assign({ installed: '5.3', newest: '5.4', whats_new: ['x'], can_update: true, page: '', updating: false }, o || {}) }; }
+  function updateEl() { return q1('.relay-update'); }
+  SETUP.incognito_no_picker = function () { window.RELAY_TEST.search = '?incognito'; window.RELAY_TEST.path = '/new'; };
+  SETUP.update_line = function () { TEST.update = updateAnswer(); };
+  S.update_line = async function () {
+    TEST.routePlan = gridPlan('sonnet', 'medium');
+    await sleep(100);
+    check('the news alone opens no chip', TEST.updateAsks === 1 && !chipShown(), TEST.updateAsks);
+    composer().focus();
+    var box = JSON.stringify(document.getElementById('box').getBoundingClientRect());
+    type(LONG_DRAFT);
+    check('the line is in the chip', await until(function () { return tableShown() && !!updateEl(); }), chipText());
+    check('slim, in these words', updateEl().textContent === 'Relay 5.4 is readyUpdate now×' && updateEl().getBoundingClientRect().height < 34, updateEl().textContent + ' ' + updateEl().getBoundingClientRect().height);
+    check('the message box did not move and keeps the cursor', JSON.stringify(document.getElementById('box').getBoundingClientRect()) === box && document.activeElement === composer());
+    check('nothing of the page is covered', chipRect().bottom <= document.getElementById('box').getBoundingClientRect().top + 0.5);
+    exactButton('Update now').click();
+    check('the button opens the Relay page in a new tab', (TEST.tabs || []).join() === 'http://127.0.0.1:8765/', (TEST.tabs || []).join());
+    var x = updateEl().querySelector('.relay-x');
+    check('the x says what it does', x.getAttribute('aria-label') === 'Hide until tomorrow');
+    x.click();
+    check('the x hides the line, not the chip', !updateEl() && tableShown());
+    check('kept for this version and day', await until(function () { return TEST.storage.relayUpdateHidden && TEST.storage.relayUpdateHidden.version === '5.4'; }));
+    window.__relay.state.updateHidden = { version: '5.4', day: '2020-1-1' }; window.__relay.render();
+    check('back the next day', !!updateEl());
+    window.__relay.state.updateHidden = Object.assign({}, TEST.storage.relayUpdateHidden, { version: '5.3' }); window.__relay.render();
+    check('and for a newer version', !!updateEl());
+    check('asked once only', TEST.updateAsks === 1, TEST.updateAsks);
+  };
+  SETUP.update_line_none = function () {                 // each look asks again here, so every kind of answer is seen
+    TEST.update = { ok: false, status: 404 }; window.RELAY_TEST.updateGap = 0; window.RELAY_TEST.updateLook = 60; window.RELAY_TEST.typingMs = 400;
+  };
+  S.update_line_none = async function () {
+    TEST.routePlan = gridPlan('sonnet', 'medium');
+    type(LONG_DRAFT);
+    await until(tableShown);
+    var cases = { 'an older server': { ok: false, status: 404 }, 'a server that is off': { ok: false, error: 'TypeError' }, 'nothing new': updateAnswer({ newest: '' }),
+      'no way to get it': updateAnswer({ can_update: false }), 'an address that is not https': updateAnswer({ can_update: false, page: 'javascript:alert(1)' }), 'junk': { ok: true, data: 'x' } };
+    await sleep(450);
+    for (var k in cases) {
+      TEST.update = cases[k]; await sleep(150);
+      window.__relay.render();
+      check(k + ': no line', !updateEl() && tableShown(), chipText());
+    }
+    TEST.update = updateAnswer({ can_update: false, page: 'https://example.com/latest' }); await sleep(150);
+    window.__relay.render();
+    exactButton('Update now').click();
+    check('only a download page: that page opens', (TEST.tabs || []).join() === 'https://example.com/latest', (TEST.tabs || []).join());
+    type(LONG_DRAFT + ' and');
+    var n = TEST.updateAsks;
+    await sleep(250);
+    check('not asked while he types', TEST.updateAsks === n, TEST.updateAsks - n);
+    check('asked again after it', await until(function () { return TEST.updateAsks > n; }));
+  };
+
+  // ---- Humanize (rule 247): the button under every finished answer, its cards, and the human version coming back
+  function hzButtons() { return Array.prototype.slice.call(document.querySelectorAll('.relay-hz-btn')); }
+  function hzEl() { return document.getElementById('relay-human'); }
+  function hzBtn(label) { return hzEl() && Array.prototype.slice.call(hzEl().querySelectorAll('button')).filter(function (b) { return b.textContent === label; })[0]; }
+  function hzReplies() { return Array.prototype.slice.call(document.querySelectorAll('[data-testid="assistant-message"]')); }
+  function hzAnswer(html) {            // a finished answer with this markup
+    oldTurn('a question', 'x');
+    var reply = hzReplies().pop(), row = reply.querySelector('[data-testid="message-actions"]');
+    Array.prototype.slice.call(reply.childNodes).forEach(function (n) { if (n !== row && !(n.nodeType === 1 && n.contains(row))) n.remove(); });
+    var body = document.createElement('div');
+    body.innerHTML = html;
+    reply.insertBefore(body, reply.firstChild);
+    return reply;
+  }
+  function human(text, answer, from) {
+    var got = null;
+    TEST.workerListeners[0]({ type: 'relay_human', text: text, answer: answer }, from || { id: 'test' }, function (r) { got = r; });
+    return got;
+  }
+  var HZ_DARK = q.get('dark') === '1';
+
+  S.hz_button = async function () {
+    composer().focus();
+    clearThread();
+    oldTurn('first question', 'First answer.'); oldTurn('second question', 'Second answer.');
+    check('one on every finished answer', await until(function () { return hzButtons().length === 2; }), hzButtons().length);
+    check('in the action row', hzButtons().every(function (b) { return !!b.closest('[data-testid="message-actions"]'); }));
+    var b = hzButtons()[0];
+    check('its name and tooltip say what it does', b.textContent === 'Humanize' && b.title === 'Rewrite this answer with your own ChatGPT so it sounds human' &&
+      b.getAttribute('aria-label').indexOf('Humanize') === 0 && b.getAttribute('aria-label').indexOf(b.title) > 0, b.getAttribute('aria-label'));
+    var going = window.pageApi.streamReply(5, 80);
+    await sleep(200);
+    check('none on the answer still coming', !hzReplies().pop().querySelector('.relay-hz-btn'));
+    await going;
+    check('one on it when it is finished', await until(function () { return hzButtons().length === 3 && !!hzReplies().pop().querySelector('.relay-hz-btn'); }), hzButtons().length);
+    var row = hzReplies()[0].querySelector('[data-testid="message-actions"]'), again = row.cloneNode(true);
+    again.querySelector('.relay-hz-btn').remove();
+    row.replaceWith(again);                              // the page draws the row again
+    check('back after a redraw', await until(function () { return hzButtons().length === 3; }), hzButtons().length);
+    await sleep(300);
+    check('never twice', hzReplies().every(function (r) { return r.querySelectorAll('.relay-hz-btn').length === 1; }));
+    check('the cursor stays in the message box', document.activeElement === composer());
+  };
+
+  S.hz_text = async function () {
+    TEST.storage.relayHumanize = { seen: true, hidden: false };
+    TEST.storageListeners.forEach(function (fn) { fn({ relayHumanize: { newValue: { seen: true } } }, 'local'); });
+    clearThread();
+    hzAnswer('<div data-testid="thinking-block"><p>secret thoughts</p></div><h2>The <em>plan</em></h2><p>First line with <strong>bold</strong> and <code>x = 1</code>.<br>Second line.</p>' +
+      '<ol start="2"><li><p>Two</p><ul><li>inner</li></ul></li><li>Three</li></ol><p>See <a href="https://example.com/a">the page</a> and <a href="https://example.com/b">https://example.com/b</a>.</p>' +
+      '<div><div>python</div><button>Copy code</button><pre><code class="language-python">def f():\n    return 1\n</code></pre></div>' +
+      '<table><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td>1</td><td>x|y</td></tr></tbody></table><blockquote><p>Quoted</p></blockquote>');
+    check('the button is there', await until(function () { return hzButtons().length === 1; }));
+    hzButtons()[0].click();
+    check('the answer goes to the worker at once (the card was seen before)', await until(function () { return (TEST.humanCalls || []).length === 1; }) && !hzEl());
+    var want = ['## The plan', 'First line with bold and `x = 1`.\nSecond line.', '2. Two\n   - inner\n3. Three',
+      'See the page (https://example.com/a) and https://example.com/b.', '```python\ndef f():\n    return 1\n```',
+      '| A | B |\n| --- | --- |\n| 1 | x\\|y |', '> Quoted'].join('\n\n');
+    check('as clean text, without the thinking block and the buttons', TEST.humanCalls[0].text === want, JSON.stringify(TEST.humanCalls[0].text));
+    var ref = TEST.humanCalls[0].answer;
+    check('with a mark of the answer that holds none of its words', ref.path === CHAT && ref.n === 0 && /^\d+\.\w+$/.test(ref.print), JSON.stringify(ref));
+    check('never sent, the box untouched', stats().sends === 0 && composer().textContent === '');
+  };
+
+  S.hz_first_click = async function () {
+    if (HZ_DARK) document.body.style.cssText = 'background:#262624;color:#eee';
+    clearThread(); oldTurn('a question', 'The answer.');
+    await until(function () { return hzButtons().length === 1; });
+    hzButtons()[0].click();
+    check('the card says what happens', !!hzEl() && hzEl().textContent.indexOf('It uses your own ChatGPT account, free or paid. The text goes to OpenAI.') > 0 &&
+      !(TEST.humanCalls || []).length, hzEl() && hzEl().textContent);
+    check('under its answer', hzReplies()[0].contains(hzEl()));
+    if (q.get('stop') === '1') return;
+    hzBtn('Hide this button').click();
+    check('hidden', hzButtons().length === 0);
+    check('and it says where to show it again', hzEl().textContent.indexOf('open Info on the Relay box') > 0, hzEl().textContent);
+    check('kept', await until(function () { return TEST.storage.relayHumanize && TEST.storage.relayHumanize.hidden === true; }));
+    await sleep(200);
+    check('it stays hidden', hzButtons().length === 0);
+    hzBtn('Close').click();
+    TEST.routePlan = gridPlan('sonnet', 'medium');
+    type(LONG_DRAFT);
+    await until(tableShown);
+    openInfo();
+    check('Info on the chip offers it', !!exactButton('Show Humanize'), infoText());
+    exactButton('Show Humanize').click();
+    check('back again', await until(function () { return hzButtons().length === 1; }) && !!exactButton('Hide Humanize'));
+    TEST.storage.relayHumanize = { seen: false, hidden: false };
+    TEST.storageListeners.forEach(function (fn) { fn({ relayHumanize: {} }, 'local'); });
+    await sleep(50);
+    exactButton('Hide Humanize').click(); exactButton('Show Humanize').click();
+    check('Hide and Show in Info do not count as the explanation', await until(function () { return hzButtons().length === 1; }) && TEST.storage.relayHumanize.seen === false, JSON.stringify(TEST.storage.relayHumanize));
+    hzButtons()[0].click();
+    hzBtn('Continue').click();
+    check('Continue opens ChatGPT once', await until(function () { return (TEST.humanCalls || []).length === 1; }) && TEST.humanCalls[0].text === 'The answer.', JSON.stringify(TEST.humanCalls));
+    check('the card goes', await until(function () { return !hzEl(); }));
+    await sleep(50);
+    hzButtons()[0].click();
+    check('the next click asks nothing', await until(function () { return TEST.humanCalls.length === 2; }) && !hzEl());
+    TEST.humanReply = { ok: false, error: 'long' };
+    await sleep(50);
+    hzButtons()[0].click();
+    check('too long is said', await until(function () { return hzEl() && hzEl().textContent.indexOf('too long') > 0; }));
+  };
+
+  S.hz_secret = async function () {
+    TEST.storage.relayHumanize = { seen: true, hidden: false };
+    TEST.storageListeners.forEach(function (fn) { fn({ relayHumanize: {} }, 'local'); });
+    clearThread();
+    oldTurn('q', 'Write to me@example.com or call 98765 43210.');
+    oldTurn('q', 'Your new password: hunter22');
+    await until(function () { return hzButtons().length === 2; });
+    hzButtons()[0].click();
+    check('an email and a phone number need no question', await until(function () { return (TEST.humanCalls || []).length === 1; }) && !hzEl());
+    await sleep(50);
+    hzButtons()[1].click();
+    check('a password is asked about first', !!hzEl() && !!hzBtn('Send it anyway') && TEST.humanCalls.length === 1, hzEl() && hzEl().textContent);
+    hzBtn('Cancel').click();
+    check('Cancel sends nothing', !hzEl() && TEST.humanCalls.length === 1);
+    hzButtons()[1].click();
+    hzBtn('Send it anyway').click();
+    check('a yes sends it', await until(function () { return TEST.humanCalls.length === 2; }));
+  };
+
+  S.hz_result = async function () {
+    if (HZ_DARK) document.body.style.cssText = 'background:#262624;color:#eee';
+    TEST.storage.relayHumanize = { seen: true, hidden: false };
+    TEST.storageListeners.forEach(function (fn) { fn({ relayHumanize: {} }, 'local'); });
+    clearThread();
+    oldTurn('q1', 'The first answer.'); oldTurn('q2', 'The second answer.');
+    await until(function () { return hzButtons().length === 2; });
+    hzButtons()[0].click();
+    await until(function () { return (TEST.humanCalls || []).length === 1; });
+    var ref = TEST.humanCalls[0].answer, text = 'Here is how a person says it.\n\nWith a second paragraph and <b>no markup</b>.';
+    await sleep(50);                                     // the worker's own answer to the click
+    check('a page or another extension is not listened to', !human(text, ref, { id: 'other' }).ok && !human(text, ref, { id: 'test', tab: {} }).ok && !hzEl());
+    composer().focus();
+    check('taken', (human(text, ref) || {}).ok === true);
+    check('under the answer it came from', !!hzEl() && hzReplies()[0].contains(hzEl()) && hzEl().textContent.indexOf('Human version') === 0);
+    check('the text as it is, never as markup', hzEl().querySelector('.relay-human-text').textContent === text && !hzEl().querySelector('.relay-human-text b'));
+    check('the cursor stays in the message box', document.activeElement === composer());
+    if (q.get('stop') === '1') return;
+    var first = hzReplies()[0], again = first.cloneNode(true);
+    again.querySelector('#relay-human').remove();
+    first.replaceWith(again);                            // the page draws the answer again
+    check('back under it after a redraw', await until(function () { return again.contains(hzEl()); }));
+    check('only one card', document.querySelectorAll('#relay-human').length === 1);
+    again.remove();                                      // the answer is no longer on the page
+    check('answer gone: it stays by the message box', await until(function () { return hzEl() && hzEl().parentElement === document.body && hzEl().classList.contains('relay-human-float'); }));
+    var r = hzEl().getBoundingClientRect();
+    check('inside the window', r.left >= 0 && r.right <= window.innerWidth && r.top >= 0 && r.bottom <= window.innerHeight, JSON.stringify(r));
+    hzBtn('Put in message box').click();
+    check('put in the message box, never sent', await until(function () { return composer().textContent.indexOf('Here is how a person says it.') === 0; }) &&
+      stats().sends === 0 && stats().enterSeen === 0 && !hzEl(), composer().textContent);
+    check('an answer from another chat: by the message box too', (human('x y z', { path: '/chat/other', n: 0, print: '1.a' }) || {}).ok === true &&
+      hzEl().classList.contains('relay-human-float'));
+    hzBtn('Close').click();
+    check('closed', !hzEl());
+    check('empty text is refused', (human('  ', ref) || {}).ok === false && !hzEl());
   };
 
   ['dock_default_place', 'dock_drag_and_reset', 'dock_panel_anchored'].forEach(function (n) {

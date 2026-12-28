@@ -573,17 +573,44 @@ def paid_jobs(log: list[dict]) -> set:
     return {r["job"] for r in log if r.get("job") and (r.get("usd") or r.get("verdict") or r.get("mark"))}
 
 
-def read_turn(path, context_chars: int = 6000, upto: int | None = None) -> dict | None:
+def private_line(d: dict) -> bool:
+    """A line of his that starts someone else's mode: the chat is private from there on."""
+    if d.get("isSidechain"):
+        return False
+    msg = d.get("message")
+    if d.get("type") == "user" and not d.get("isMeta") and isinstance(msg, dict):
+        return bool(PRIVATE_RE.search("\n".join(_texts(msg.get("content"))[0]).strip()))
+    return bool(PRIVATE_RE.search(_queued(d) or ""))
+
+
+def _lines(f, start: int, upto: int | None):
+    """The lines of an open file from byte start up to byte upto (None = the end), one at a time."""
+    f.seek(start)
+    for raw in f:
+        if upto is not None:
+            raw = raw[:max(0, upto - start)]
+            start += len(raw)
+            if not raw:
+                return
+        yield raw
+
+
+def read_turn(path, context_chars: int = 6000, upto: int | None = None, start: int = 0) -> dict | None:
     """The last turn in a Claude Code transcript, or None: {prompt, typed (without messages sent while it worked),
     answer, tools (names), calls [{name, input, result, error, binary}], files [{name, text}] attached to the message, binary (an image came with it),
     context, next (his next message or interrupt, "" if none yet), next_typed (his next message, interrupts aside),
     next_model (the model that answered that one), models (every model that wrote a part of this turn), excluded}.
-    upto = the file size when the turn ended (queue item): the chat may have moved on before the judge runs."""
+    upto = the file size when the turn ended (queue item): the chat may have moved on before the judge runs.
+    start = the byte of an earlier line to begin at: what came before it is not read (msg_stats.py: a pass read every
+    chat file whole once per message, 11 GB on 28 Dec 2026), so context and excluded cover only what is read."""
     try:
-        whole = Path(str(path)).read_bytes()
+        with open(str(path), "rb") as f:
+            return _turn_in(f, context_chars, int(upto) if upto else None, start)
     except OSError:
         return None
-    data = whole[:int(upto)] if upto else whole
+
+
+def _turn_in(chat, context_chars: int, upto: int | None, start: int) -> dict | None:
     entries: list[tuple[str, str]] = []
     calls: list[dict] = []                              # of the last turn only
     files: list[dict] = []
@@ -591,13 +618,14 @@ def read_turn(path, context_chars: int = 6000, upto: int | None = None) -> dict 
     models: set = set()
     by_id: dict = {}
     excluded = binary = False
-    for ln in data.decode("utf-8", errors="replace").splitlines():
+    for ln in _lines(chat, start, upto):
         try:
-            d = json.loads(ln)
+            d = json.loads(ln.decode("utf-8", errors="replace"))
         except ValueError:
             continue
         if not isinstance(d, dict) or d.get("isSidechain"):
             continue
+        excluded = excluded or private_line(d)
         att = d.get("attachment") if d.get("type") == "attachment" else None
         if isinstance(att, dict):
             if att.get("type") == "file":
@@ -609,10 +637,8 @@ def read_turn(path, context_chars: int = 6000, upto: int | None = None) -> dict 
                 else:
                     binary = True                       # an attached image or PDF: no text to give a replay
             queued = _queued(d)
-            if queued:
-                excluded = excluded or bool(PRIVATE_RE.search(queued))
-                if typed_text(queued):
-                    mid.append(typed_text(queued))
+            if queued and typed_text(queued):
+                mid.append(typed_text(queued))
             continue
         msg = d.get("message")
         if not isinstance(msg, dict):
@@ -626,9 +652,6 @@ def read_turn(path, context_chars: int = 6000, upto: int | None = None) -> dict 
                     call["error"] = bool(b.get("is_error"))
             if d.get("isMeta"):
                 continue
-            texts, tool = _texts(msg.get("content"))
-            if PRIVATE_RE.search("\n".join(texts).strip()):
-                excluded = True
             text = _typed(d)
             if text:
                 entries.append(("user", text))
@@ -659,9 +682,9 @@ def read_turn(path, context_chars: int = 6000, upto: int | None = None) -> dict 
                              for i, p in enumerate([prompt] + mid))
     follow = next_typed = ""
     next_model = None
-    for ln in whole[len(data):].decode("utf-8", errors="replace").splitlines():
+    for ln in _lines(chat, upto, None) if upto is not None else ():
         try:
-            d = json.loads(ln)
+            d = json.loads(ln.decode("utf-8", errors="replace"))
         except ValueError:
             continue
         if not isinstance(d, dict):
@@ -778,12 +801,46 @@ def prompt_key(text) -> str:
     return hashlib.sha256(" ".join(str(text or "").split()).encode("utf-8", "replace")).hexdigest()
 
 
-def _shown_rows(data_dir) -> list:
+_KEPT: dict = {}
+
+
+def _kept(p: Path, read) -> list:
+    """read(p), kept until the file changes: a stats pass asks for the same rows once per message. Callers add to the
+    list they get, never change a row in it."""
     try:
-        rows = json.loads((_data_dir(data_dir) / SHOWN_NAME).read_text(encoding="utf-8"))
-        return rows if isinstance(rows, list) else []
-    except (OSError, ValueError):
+        st = p.stat()
+    except OSError:
         return []
+    now = (st.st_mtime_ns, st.st_size, st.st_ino)
+    got = _KEPT.get(p)
+    if got and got[0] == now:
+        return list(got[1])
+    rows = read(p)
+    if rows:                                    # an empty answer may be a file that was busy: asked again
+        _KEPT[p] = (now, rows)
+    return list(rows)
+
+
+def _shown_rows(data_dir) -> list:
+    def read(p):
+        try:
+            rows = json.loads(p.read_text(encoding="utf-8"))
+            return rows if isinstance(rows, list) else []
+        except (OSError, ValueError):
+            return []
+    return _kept(_data_dir(data_dir) / SHOWN_NAME, read)
+
+
+def _write_shown(data_dir, rows: list) -> None:
+    """Under _SHOWN_LOCK. What was written is kept as read, so the next answer does not parse 370 KB again."""
+    rows = rows[-SHOWN_MAX:]
+    p = _data_dir(data_dir) / SHOWN_NAME
+    tmp = p.with_suffix(".tmp")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp.write_text(json.dumps(rows), encoding="utf-8")
+    st = tmp.stat()                              # the same time, size and file number after the rename
+    os.replace(tmp, p)
+    _KEPT[p] = ((st.st_mtime_ns, st.st_size, st.st_ino), rows)
 
 
 def note_shown(data_dir, text, pick, surface: str, now: float, picker=None, first: bool = False, pasted_chars=0,
@@ -807,11 +864,7 @@ def note_shown(data_dir, text, pick, surface: str, now: float, picker=None, firs
         if pasted_chars and pasted_chars > 0:
             row["pasted_chars"] = int(pasted_chars)
         rows.append(row)
-        p = _data_dir(data_dir) / SHOWN_NAME
-        tmp = p.with_suffix(".tmp")
-        p.parent.mkdir(parents=True, exist_ok=True)
-        tmp.write_text(json.dumps(rows[-SHOWN_MAX:]), encoding="utf-8")
-        os.replace(tmp, p)
+        _write_shown(data_dir, rows)
 
 
 def shown_row(data_dir, text, surfaces: tuple, at: float) -> dict | None:
@@ -861,7 +914,7 @@ def code_pick(data_dir, routed_to, text, at: float, task=None, learn=None) -> tu
     if rec and rec.get("pick") in FAMILIES:
         return rec["pick"], "unseen"
     if task is not None:
-        for r in reversed(_read_lines(_data_dir(data_dir) / "v5_routes.jsonl")):
+        for r in reversed(_kept(_data_dir(data_dir) / "v5_routes.jsonl", _read_lines)):
             if r.get("task") == task and r.get("surface") == "code" and route_pick(r):
                 return route_pick(r), "route"
     return None, None

@@ -4,9 +4,13 @@
  * While he types, a small chip above the message box shows Relay's pick. For a brand-new chat with at least 85%
  * confidence it switches the page's own model picker when he pauses (with Undo); otherwise one click on the chip.
  *
- * Hard rules: it never presses send, never listens to or blocks Enter in the message box (one key listener only, for
- * Alt+M and the keys typed in its own Relay Memory panel and Free answer box; no preventDefault anywhere else), and
- * writes into the box only the handover text or the Continue in Claude text, only after he clicks. No API key, no model call here: picks come
+ * Under each finished answer it puts a "Humanize" button (rule 247): on his click only, the answer's text goes to his own
+ * ChatGPT in a new tab (humanize.js types it there).
+ *
+ * Hard rules: it never presses send, never listens to or blocks Enter in the message box (this file's one key listener is
+ * for Alt+M and the keys typed in its own Relay Memory panel and Free answer box; stopguard.js has one more, for Escape
+ * while the glass is on Stop and a held Enter on Stop or the glass; no other key is blocked), and
+ * writes into the box only the handover text, the Continue in Claude text or the human version, only after he clicks. No API key, no model call here: picks come
  * from the local Relay server through the service worker, or from engine.js (rules) when it is unreachable.
  */
 (function () {
@@ -45,7 +49,7 @@
   }
 
   function sweepForeign() {
-    var nodes = document.querySelectorAll('#relay-chip,#relay-rate,#relay-dock,#relay-free');
+    var nodes = document.querySelectorAll('#relay-chip,#relay-rate,#relay-dock,#relay-free,#relay-human,.relay-hz-btn');
     for (var i = 0; i < nodes.length; i++) if (nodes[i].getAttribute('data-relay-gen') !== GEN) nodes[i].remove();
   }
 
@@ -110,7 +114,8 @@
     // above the answer and what it opens), the rest guesses at thinking and tool-use blocks
     notAnswer: '.sr-only,[data-find-omitted],[data-testid="message-actions"],[class~="group/status"],' +
       '[data-testid*="thinking"],[data-testid*="thought"],[data-testid*="tool-use"],[data-testid*="tool_use"],' +
-      '[data-testid*="tool-call"],[data-testid*="tool-result"],[data-testid*="tool_result"]',
+      '[data-testid*="tool-call"],[data-testid*="tool-result"],[data-testid*="tool_result"],' +
+      '#relay-human',      // Relay's own card under an answer (rule 247)
     temporary: '[data-testid="incognito-frame"],[data-testid="chat-input"][aria-label^="Incognito chat"],button[aria-label="Exit incognito"]'
   };
   // Rule 70: the draft must stay unchanged this long before Relay asks the server. Storage key relaySettings
@@ -133,8 +138,6 @@
   var SELF_WAIT = T && T.selfWait != null ? T.selfWait : 8000;
   var STABLE_MS = T && T.stableMs != null ? T.stableMs : 1500;      // stop button gone and reply text unchanged this long
   var REPLY_POLL = T && T.replyPoll != null ? T.replyPoll : 500;
-  var RATE_MS = T && T.rateMs != null ? T.rateMs : 60000;           // the dislike row goes away by itself
-  var THANKS_MS = T && T.thanksMs != null ? T.thanksMs : 2000;      // "Thanks" stays this long after a click
   var QUIET_MAX = 500;                                                      // chats remembered as "don't show again"
   var LONG_STABLE_MS = T && T.longStableMs != null ? T.longStableMs : 6000;   // quiet needed when no action row is found
   var ARM_MS = T && T.armMs != null ? T.armMs : 2000;     // a chat must be watched this long before regenerate or edit counts
@@ -157,9 +160,6 @@
   var state = {
     paused: false,
     serverPaused: false, // the last /route said Relay is paused: show nothing, send no draft
-    rating: null,        // { model, effort, key, thanks }: the "Didn't like this answer?" line (its own element) is showing
-    ratingTimer: null,
-    rateBusy: false,
     lastDraftSent: null,
     pick: null,          // { plan, current }
     msg: null,           // { text, bad, undo }
@@ -187,7 +187,9 @@
     convo: null,
     convoAt: 0,
     typed: 0,            // counts every change of the draft or its attachments
-    seq: 0
+    seq: 0,
+    update: null,        // { version, href }: a new Relay is ready (rule 253)
+    updateHidden: null   // { version, day }: the x on that line, for that version until the next day
   };
 
   // Relay Memory search panel (J22). Its words and results live here only: never in storage, never in a draft, and
@@ -196,6 +198,9 @@
   // lives only in the panel, unless he moves the thread to the Relay Free Chat page (this browser's storage only).
   var free = { panel: null, card: null, body: null, foot: null, status: null, box: null, askBtn: null, copyBtn: null,
                side: null, seq: 0, busy: false, thread: null, base: [] };
+
+  // Humanize (rule 247). hidden stays true until storage says otherwise, so a hidden button never flashes.
+  var hz = { hidden: true, seen: false, card: null, ref: null, keep: false, busy: false };
 
   var mem = {
     installed: null,     // what /memory/status last said (null: not asked yet or no answer)
@@ -281,16 +286,6 @@
     send('event', body);
   }
 
-  // Rating events carry the verdict in `value`; the model and effort are the ones the answer came from.
-  function evRating(event, value, model, effort, agoMs) {
-    var body = { event: event, surface: 'extension' };
-    if (agoMs != null) body.ago_ms = agoMs;
-    if (value) body.value = value;
-    if (model) body.model = model;
-    if (effort) body.effort = effort;
-    send('event', body);
-  }
-
   function go(url) {
     if (T && T.navigate) { T.navigate(url); return; }
     location.assign(url);
@@ -304,6 +299,14 @@
     return c && mem.panel && mem.panel.contains(c) ? null : c;
   }
   function pickerEl() { return qs(SEL.picker); }
+
+  // False only in an incognito chat whose model is plain text or a dead control (seen live on 28 Dec 2026): nothing is
+  // broken there, so no alarm; the chip shows its pick without buttons.
+  function canSwitch() {
+    if (!isTemporary()) return true;
+    var p = pickerEl();
+    return !!p && !p.disabled && p.getAttribute('aria-disabled') !== 'true' && p.hasAttribute('aria-haspopup');
+  }
 
   function readDraft() {
     var c = composerEl();
@@ -739,6 +742,15 @@
 
   async function askBrain(plan, text, ctx, att) {
     if (Date.now() < brainOffUntil || isTemporary()) return;
+    plan.freePending = true;           // no Free answer row until the final word: it never appears and goes again
+    try { await brainWord(plan, text, ctx, att); }
+    finally {
+      plan.freePending = false;
+      if (!dead && state.pick && state.pick.plan === plan) render();
+    }
+  }
+
+  async function brainWord(plan, text, ctx, att) {
     var turns = ctx.first ? [] : visibleTurns();
     var body = { text: text, pasted: (att && att.pasted) || '', pasted_chars: (att && att.pasted_chars) || 0,
                  attachments: ctx.attachments || 0, surface: 'chat',
@@ -751,7 +763,6 @@
     plan.freeAnswer = L.mergeBrain(plan.freeAnswer, br);
     // The chat so far goes with the click only when the brain says it is needed and the message is not private.
     if (plan.freeReq) plan.freeReq.prior_turns = br.contextNeeded && !br.private && turns.length ? turns : null;
-    if (state.pick && state.pick.plan === plan) render();
   }
 
   // The last few turns shown on the page, oldest first (L.priorTurns cuts them). Nothing from a temporary chat, and
@@ -790,9 +801,10 @@
     var mySeq = ++state.seq;
     var text = readDraft();
     if (!hasDraft(text)) { state.pick = null; state.split = null; render(); return; }
-    if (!composerEl() || !pickerEl() || !(qs(SEL.send) || qs(SEL.stop))) { pause(); return; }   // Stop can stand in for Send while a reply streams
+    var fixed = !canSwitch();
+    if (!fixed && (!composerEl() || !pickerEl() || !(qs(SEL.send) || qs(SEL.stop)))) { pause(); return; }   // Stop can stand in for Send while a reply streams
     var cur = currentPick();
-    if (!cur.model) { state.pick = null; state.split = null; render(); return; }
+    if (!cur.model && !fixed) { state.pick = null; state.split = null; render(); return; }
     var first = L.isFirstPath(path());
     if (!first && !state.long) await withTimeout(refreshLong(), CONVO_WAIT);   // v6: never hold the pick back for a slow page read
     if (mySeq !== state.seq) return;
@@ -808,7 +820,7 @@
     if ((!plan || plan.source !== 'server') && state.quick && state.quick.typed === state.typed && !isTemporary()) plan = state.quick.plan;
     state.lastSource = plan ? plan.source : null;
     state.serverPaused = !!(plan && plan.paused);
-    if (state.serverPaused) { state.pick = null; state.split = null; clearRating(); render(); return; }   // paused: nothing shown, no draft sent
+    if (state.serverPaused) { state.pick = null; state.split = null; render(); return; }   // paused: nothing shown, no draft sent
     if (plan && plan.source === 'server') postDraft(text, cur, tokens);
     if (plan && plan.late && !state.suppressed) {      // Opus is still reading: keep loading and ask again (rule 244)
       if (lateText !== text) { lateText = text; lateAsks = 0; }
@@ -1073,9 +1085,8 @@
     sub.appendChild(el('span', (pct ? pct + '%' : '') + (pct && c.idx != null ? ' · ' : '') + (c.idx != null ? c.idx : ''), 'relay-idx'));
     b.appendChild(sub);
     b.className = 'relay-cell' + (c.rec ? ' relay-rec' : '') + (offered ? '' : ' relay-na');
-    b.title = full + (c.rec ? ' (recommended)' : '') + (c.basis === 'your ratings' ? ' (from your ratings)' : '') + (offered ? '' : ' (not in this app)');
+    b.title = full + (c.rec ? ' (recommended)' : '') + (offered ? '' : ' (not in this app)');
     b.setAttribute('aria-label', b.title);
-    if (c.basis === 'your ratings') sub.appendChild(el('span', '*', 'relay-mark'));
     if (same) { b.classList.add('relay-current'); b.appendChild(el('span', 'now', 'relay-cur')); }
     if (!offered) { b.disabled = true; b.appendChild(el('span', 'not in this app', 'relay-nai')); }
     return b;
@@ -1088,7 +1099,6 @@
     if (indexed) lines.push((table ? 'Each box: how sure Relay is · cost. ' : '') + L.indexLine(plan.base));
     if (table) lines.push('Gold box: Relay\'s pick. now: what you have selected.');
     if (L.countedNote(plan)) lines.push('The costs compared assume this chat is still cached on the model you were on.');
-    if (plan.grid.some(function (c) { return c.basis === 'your ratings'; })) lines.push('* from your ratings');
     if (plan.routerCost) lines.push(L.routerLine(plan.routerCost));
     return lines;
   }
@@ -1107,7 +1117,6 @@
   function goQuiet() {
     state.serverPaused = true; state.pick = null; state.split = null; state.settling = false; state.infoOpen = false;
     clearTimeout(timer); clearTimeout(qtimer);
-    clearRating();
     render();
   }
 
@@ -1130,7 +1139,7 @@
   function addFooter(root, plan) {
     var note = plan.source === 'local' ? 'Built-in rules: the Relay server did not answer'
       : (plan.routerCost && plan.routerCost.short) || '';
-    var lines = infoLines(plan), split = state.split, picker = plan.source === 'server' && plan.picker, server = plan.source === 'server', more = lines.length > 0 || !!split || server;
+    var lines = infoLines(plan), split = state.split, picker = plan.source === 'server' && plan.picker, server = plan.source === 'server', more = lines.length > 0 || !!split || server || hz.hidden;
     if (!note && !more) return;
     var foot = el('div', null, 'relay-row relay-foot');
     if (note) foot.appendChild(el('span', note));
@@ -1161,6 +1170,18 @@
       zrow.appendChild(el('span', state.pauseError ? 'Could not pause Relay' : 'Start it again from Relay on the desktop.'));
       info.appendChild(zrow);
     }
+    var hrow = el('div', null, 'relay-infoact relay-hz-set');
+    hrow.appendChild(btn(hz.hidden ? 'Show Humanize' : 'Hide Humanize', function () { hzSave(hz.seen, !hz.hidden); render(); }));
+    hrow.appendChild(el('span', 'The button under Claude\'s answers.'));
+    info.appendChild(hrow);
+    var grow = el('div', null, 'relay-infoact');
+    grow.appendChild(btn(hatchOff ? 'Cover Stop' : 'Uncover Stop', function () {
+      hatchOff = !hatchOff;
+      store.set('relayHatch', { off: hatchOff });
+      render();
+    }));
+    grow.appendChild(el('span', 'The glass over the Stop button.'));
+    info.appendChild(grow);
     if (split) {
       info.appendChild(el('span', split.text, 'relay-infosplit'));
       var act = el('div', null, 'relay-infoact');
@@ -1283,7 +1304,6 @@
       chip.style.left = clamp(r ? r.right - chip.offsetWidth : 16, PLACE_GAP, vw - PLACE_GAP - chip.offsetWidth) + 'px';
     }
     chip.scrollTop = keep;
-    placeRate();
   }
 
   // ---- close and drag. Pointer events only; nothing is prevented or blocked.
@@ -1373,6 +1393,42 @@
     return svg;
   }
 
+  // ---- "Relay 5.4 is ready" (rule 253): one slim line in the chip when the chip shows anyway, never a reason to open it.
+  // The button only opens a page; installing is the Relay page's own button (the server refuses it from here).
+  // Asked an hour apart (the worker keeps that for all tabs), not while he types; it shows with the chip's next drawing.
+
+  var UPDATE_GAP = T && T.updateGap != null ? T.updateGap : 60 * 60 * 1000;
+  var UPDATE_LOOK = T && T.updateLook != null ? T.updateLook : 30000;
+  var TYPING_MS = T && T.typingMs != null ? T.typingMs : 10000;
+  var updateAt = 0, typedAt = 0;
+
+  function today() { var d = new Date(); return [d.getFullYear(), d.getMonth() + 1, d.getDate()].join('-'); }
+
+  async function updateLook() {
+    if (Date.now() - typedAt < TYPING_MS || Date.now() - updateAt < UPDATE_GAP) return;
+    updateAt = Date.now();
+    var r = await send('get', { path: '/api/update' });
+    state.update = r && r.ok ? L.updateNews(r.data) : null;
+  }
+
+  function updateRow() {
+    var u = state.update, h = state.updateHidden;
+    if (!u || (h && h.version === u.version && h.day === today())) return null;
+    var row = el('div', null, 'relay-row relay-update');
+    row.appendChild(el('span', 'Relay ' + u.version + ' is ready'));
+    row.appendChild(btn('Update now', function () { openTab(u.href); }));
+    var x = btn('×', function () {
+      state.updateHidden = { version: u.version, day: today() };
+      store.set('relayUpdateHidden', state.updateHidden);
+      render();
+    });
+    x.className = 'relay-x';
+    x.title = 'Hide until tomorrow';
+    x.setAttribute('aria-label', 'Hide until tomorrow');
+    row.appendChild(x);
+    return row;
+  }
+
   // The top line: drag handle, the loading words while an answer is on its way, and the close button.
   function barRow(loading) {
     var bar = el('div', null, 'relay-bar');
@@ -1398,7 +1454,6 @@
   function render() {
     if (dead) return;
     var root = ensureChip(), scrolled = root.scrollTop;
-    renderRate();                      // the dislike line is its own element, never part of the chip
     while (root.firstChild) root.removeChild(root.firstChild);
     if (state.closed) { root.setAttribute('data-show', '0'); return; }
     var any = false;
@@ -1444,8 +1499,10 @@
     // Rule 70: while the draft is changing no pick is shown, only the loading line in the top bar.
     if (!state.paused && state.pick && !state.busy && !state.settling) {
       var plan = state.pick.plan;
-      var freeOn = !!(plan.freeAnswer && plan.freeAnswer.eligible && plan.freeReq && !isTemporary());
-      if (freeOn) root.appendChild(freeRow(plan));      // rule 237: offered first when a free model can do it
+      // Rule 237, only when a free model can do it. It may come after the table, so it goes where the table does not move:
+      // on top while the chip grows upwards from the message box, under the table where he dragged the chip (fixed top).
+      var freeOn = !!(plan.freeAnswer && plan.freeAnswer.eligible && !plan.freePending && plan.freeReq && !isTemporary());
+      if (freeOn && !state.pos) root.appendChild(freeRow(plan));
       if (plan.grid.length) {
         // Owner, 28 Nov 2026: the whole table of models and efforts, every time, with the best pick also said in words.
         root.appendChild(el('div', L.bestLine(plan), 'relay-row relay-best'));
@@ -1466,7 +1523,8 @@
         // Built-in rules and older servers send no table: the pick in words and a button per model.
         var row2 = el('div', null, 'relay-row relay-pick');
         row2.appendChild(el('span', L.pickText(plan)));
-        L.MODELS.forEach(function (m) {
+        if (!canSwitch()) row2.appendChild(el('span', 'The model cannot be switched in this incognito chat.', 'relay-note'));
+        else L.MODELS.forEach(function (m) {
           row2.appendChild(btn(L.optionLabel(plan, m), function () {
             var o = plan.options[m];
             ev('chosen', m, o && o.effort, plan.router);
@@ -1476,12 +1534,14 @@
         if (plan.why) row2.title = plan.why;
         root.appendChild(row2);
       }
-      if (plan.freeAnswer && !freeOn) root.appendChild(freeRow(plan));   // dimmed, with the reason it is off
+      if (freeOn && state.pos) root.appendChild(freeRow(plan));
       noteShown(plan);
       addFooter(root, plan);
       any = true;
     }
 
+    var news = any && !loading ? updateRow() : null;
+    if (news) root.insertBefore(news, state.pos ? null : root.firstChild);     // on the side the chip grows, like the Free answer row
     if (any || loading) { root.insertBefore(barRow(loading), root.firstChild); any = true; }
     root.setAttribute('data-show', any ? '1' : '0');
     root.scrollTop = scrolled;
@@ -1638,7 +1698,7 @@
     }
   }
 
-  function onResize() { place(); placeDock(); memAnchor(); freeAnchor(); }
+  function onResize() { place(); placeDock(); memAnchor(); freeAnchor(free.card); hzAnchor(); }
 
   // ---- Free answer (rule 237). His click sends the draft to Relay on this PC, which runs the privacy gate and asks a
   // free model. The answer shows in a panel beside the composer.
@@ -1646,20 +1706,19 @@
   // takes a follow-up (Ctrl+Enter or Ask; plain Enter is a new line in this box only), sent with the thread so far
   // (L.threadPrior: rule 238's 6 turns and 16,000 characters) and judged again by the server's free brain before any
   // free model sees it; a follow-up it keeps for Claude shows the reason, and nothing is asked. Copy copies the latest
-  // answer; each answer has its own Not good. Continue in Claude (on his click only) types his first question, the free
+  // answer. Continue in Claude (on his click only) types his first question, the free
   // draft (or a compact transcript) and any follow-up left for Claude into the message box and leaves the cursor at the
   // end: it never presses Enter and never sends (rule 122). Open in side panel keeps the thread in this browser's
   // storage only (never in a temporary chat) and opens the Relay Free Chat page. Model text is only ever textContent.
 
   function freeRow(plan) {
     var line = L.freeLine(plan.freeAnswer);
-    var row = el('div', null, 'relay-row relay-free-row' + (line.on ? '' : ' relay-free-off'));
-    var b = btn(line.label, function () { if (line.on) openFree(plan.freeReq); });
-    b.className = 'relay-free-btn' + (line.on ? ' relay-free-lit' : '');
+    var row = el('div', null, 'relay-row relay-free-row');
+    var b = btn(line.label, function () { openFree(plan.freeReq); });
+    b.className = 'relay-free-btn relay-free-lit';
     b.title = line.title;
-    if (!line.on) b.setAttribute('aria-disabled', 'true');
     row.appendChild(b);
-    row.appendChild(el('span', line.on ? (line.cost || 'A free model can do this.') : line.title, 'relay-note'));
+    row.appendChild(el('span', 'A free model can do this. Saves your Claude usage.', 'relay-note'));
     return row;
   }
 
@@ -1786,16 +1845,6 @@
         item.appendChild(el('div', t.text, 'relay-free-text'));
         var meta = el('div', null, 'relay-free-meta');
         meta.appendChild(el('span', 'From ' + t.by + (t.model ? ' (' + t.model + ')' : '') + '. Not sent to Claude.', 'relay-free-by'));
-        if (t.id !== null && t.id !== undefined) {
-          var bad = btn(t.verdict === 'not_good' ? 'Noted' : 'Not good', function () {
-            if (t.verdict === 'not_good') return;
-            t.verdict = 'not_good';
-            send('free_answer', { op: 'verdict', id: t.id, verdict: 'not_good' });
-            bad.textContent = 'Noted'; bad.disabled = true;
-          });
-          bad.disabled = t.verdict === 'not_good';
-          meta.appendChild(bad);
-        }
         item.appendChild(meta);
       }
       list.appendChild(item);
@@ -1805,7 +1854,7 @@
     free.askBtn.disabled = free.busy;
     free.copyBtn.disabled = free.copyBtn.hidden = !freeLatest();   // no answer yet: nothing to copy
     if (free.side) free.side.disabled = free.busy;
-    freeAnchor();
+    freeAnchor(free.card);
   }
 
   function freeCopy(cp) {
@@ -1847,19 +1896,164 @@
     if (toBox) backToBox();
   }
 
-  // Send to Claude from the Relay Free Chat page: the worker passes its text to this tab (its own messages only).
+  // From the worker only (its own messages): Send to Claude on the Relay Free Chat page, or "Use in Claude" under a
+  // ChatGPT answer (rule 247).
   function onWorkerMessage(msg, sender, reply) {
-    if (dead || !msg || msg.type !== 'relay_continue') return false;
+    if (dead || !msg || (msg.type !== 'relay_continue' && msg.type !== 'relay_human')) return false;
     var mine = false;
     try { mine = !!sender && sender.id === chrome.runtime.id && !sender.tab; } catch (e) { mine = false; }
+    if (mine && msg.type === 'relay_human') {
+      var good = typeof msg.text === 'string' && !!msg.text.trim();
+      if (good) hzResult(msg.text, msg.answer);
+      reply({ ok: good });
+      return false;
+    }
     if (!mine || typeof msg.text !== 'string' || !msg.text.trim() || !composerEl()) { reply({ ok: false }); return false; }
     closeFree(false);
     reply({ ok: addToComposer(msg.text.slice(0, L.CONTINUE_MAX)) });
     return false;
   }
+
+  // ------------------------------------------------------------------ Humanize (rule 247)
+  // One small button in the action row of every finished answer. The page redraws its rows as it likes, so a slow look
+  // (hzSweep) puts back what is missing instead of an observer. The one card (first click, a question, the human version)
+  // sits at the end of the answer it belongs to. Nothing here takes the focus.
+
+  var HZ_TIP = 'Rewrite this answer with your own ChatGPT so it sounds human';
+
+  function hzText(reply) { return L.domText(reply, SEL.notAnswer + ',:has(' + SEL.actions + ')'); }
+
+  // Which answer: its chat, its place on the page and a fingerprint of its words (never the words themselves).
+  function hzPrint(text) {
+    for (var h = 5381, i = 0; i < text.length; i++) h = ((h * 33) ^ text.charCodeAt(i)) >>> 0;
+    return text.length + '.' + h.toString(36);
+  }
+
+  function hzFind(ref) {
+    if (!ref || ref.path !== path()) return null;
+    var all = firstMatches(SEL.replyMsg);
+    function same(r) { return !!r && hzPrint(hzText(r)) === ref.print; }
+    return same(all[ref.n]) ? all[ref.n] : all.filter(same)[0] || null;
+  }
+
+  var hatchOff = false;                    // the glass over Stop (stopguard.js) was turned off in Info
+  function hzSave(seen, hidden) {
+    hz.seen = seen; hz.hidden = hidden;
+    store.set('relayHumanize', { seen: seen, hidden: hidden });
+    hzSweep();
+  }
+
+  async function hzLoad() {
+    var s = await store.get('relayHumanize');
+    hz.seen = !!(s && s.seen); hz.hidden = !!(s && s.hidden);
+    s = await store.get('relayHatch');
+    hatchOff = !!(s && s.off);
+  }
+
+  function hzSweep() {
+    if (hz.card && !hz.card.isConnected) hzPlace();
+    var off = hz.hidden || state.serverPaused || !isChatPage();
+    qsa('.relay-hz-btn').forEach(function (b) {
+      if (off || b.getAttribute('data-relay-gen') !== GEN || b.closest(SEL.streaming)) b.remove();
+    });
+    if (off || qs(SEL.stop) || safeQsa(SEL.streaming).length) return;
+    firstMatches(SEL.replyMsg).forEach(function (reply) {
+      var row = reply.querySelector(SEL.actions);
+      if (!row || row.querySelector('.relay-hz-btn')) return;
+      var b = btn('Humanize', function () { hzClick(reply); });
+      b.className = 'relay-hz-btn';
+      b.title = HZ_TIP;
+      b.setAttribute('aria-label', 'Humanize: ' + HZ_TIP);
+      b.setAttribute('data-relay-gen', GEN);
+      row.appendChild(b);
+    });
+  }
+
+  function hzClick(reply) {
+    if (hz.busy) return;
+    var text = hzText(reply), ref = { path: path(), n: firstMatches(SEL.replyMsg).indexOf(reply), print: hzPrint(text) };
+    if (!text) { hzCard(ref, 'Humanize', 'There is no text in this answer to rewrite.', []); return; }
+    if (hz.seen) { hzCheck(text, ref); return; }
+    hzCard(ref, 'Humanize', 'Humanize opens ChatGPT in a new tab and asks it to make this answer sound more human. It uses your ' +
+      'own ChatGPT account, free or paid. The text goes to OpenAI.', [
+      btn('Continue', function () { hzSave(true, false); hzCheck(text, ref); }),
+      btn('Hide this button', function () {
+        hzSave(true, true);
+        hzCard(ref, 'Humanize', 'The button is hidden. To show it again later: type a message, open Info on the Relay box above ' +
+          'the message box and press Show Humanize.', [btn('Show it again', function () { hzSave(true, false); hzClose(); })]);
+      })]);
+  }
+
+  function hzCheck(text, ref) {
+    if (!L.hasSecret(text)) { hzOpen(text, ref); return; }
+    hzCard(ref, 'Humanize', 'This text seems to hold a password, a key or a card number. It would go to ChatGPT (OpenAI).', [
+      btn('Cancel', hzClose), btn('Send it anyway', function () { hzOpen(text, ref); })]);
+  }
+
+  async function hzOpen(text, ref) {
+    if (hz.busy) return;
+    hz.busy = true;
+    var r = await send('humanize_open', { text: text, answer: ref });
+    hz.busy = false;
+    if (dead) return;
+    if (r && r.ok) hzClose();
+    else hzCard(ref, 'Humanize', r && r.error === 'long' ? 'This answer is too long for one ChatGPT message (over 100,000 characters).'
+      : 'Relay could not open ChatGPT. Reload this page and try again.', []);
+  }
+
+  // "Use in Claude" was pressed under a ChatGPT answer: its text, under the answer it came from.
+  function hzResult(text, ref) {
+    var cp = btn('Copy', function () {
+      copyText(text).then(function (ok) { cp.textContent = ok ? 'Copied' : 'Could not copy'; });
+    });
+    hzCard(ref, 'Human version', text, [btn('Put in message box', function () { if (addToComposer(text)) hzClose(); }), cp], true);
+    if (hz.card) hz.card.scrollIntoView({ block: 'nearest' });
+  }
+
+  function hzCard(ref, title, text, buttons, keep) {
+    hzClose();
+    var card = el('div', null, 'relay-human');
+    card.id = 'relay-human';
+    card.setAttribute('data-relay-gen', GEN);
+    card.setAttribute('role', 'region');
+    card.setAttribute('aria-label', title);
+    var head = el('div', null, 'relay-human-head');
+    head.appendChild(el('span', title, 'relay-human-title'));
+    head.appendChild(btn('Close', hzClose));
+    var body = el('div', text, 'relay-human-text');    // text only: nothing from a page or a model is read as markup
+    body.setAttribute('aria-live', 'polite');
+    if (keep) { body.tabIndex = 0; body.setAttribute('role', 'group'); body.setAttribute('aria-label', 'Text of the human version'); }   // a long one scrolls: keys must reach it
+    card.appendChild(head); card.appendChild(body);
+    if (buttons.length) {
+      var foot = el('div', null, 'relay-human-foot');
+      buttons.forEach(function (b) { foot.appendChild(b); });
+      buttons[0].className = 'relay-human-main';
+      card.appendChild(foot);
+    }
+    hz.card = card; hz.ref = ref; hz.keep = !!keep;
+    hzPlace();
+  }
+
+  // At the end of its answer. That answer is gone (another chat, scrolled out): the human version stays by the message
+  // box, a question goes.
+  function hzPlace() {
+    var reply = hzFind(hz.ref);
+    if (!reply && !hz.keep) { hzClose(); return; }
+    hz.card.classList.toggle('relay-human-float', !reply);
+    hz.card.removeAttribute('style');
+    (reply || document.body).appendChild(hz.card);
+    hzAnchor();
+  }
+
+  function hzAnchor() { if (hz.card && hz.card.classList.contains('relay-human-float')) freeAnchor(hz.card); }
+
+  function hzClose() {
+    if (hz.card) hz.card.remove();
+    hz.card = hz.ref = null;
+  }
+
   // Beside the composer: to its right when there is room, else just above it.
-  function freeAnchor() {
-    var card = free.card;
+  function freeAnchor(card) {
     if (!card || !card.isConnected) return;
     var root = document.documentElement, vw = root.clientWidth || window.innerWidth, vh = root.clientHeight || window.innerHeight;
     var c = composerEl(), r = c ? boxRect(c) : null;
@@ -2073,7 +2267,7 @@
     foot.appendChild(b);
   }
 
-  // The one key listener (on the window, before the page's own): it returns at once unless the key is exactly Alt+M
+  // This file's one key listener (on the window, before the page's own): it returns at once unless the key is exactly Alt+M
   // or the key was pressed inside the panel. It never reads or changes the message box, and Enter in the message box
   // is never handled (rule 122). Keys typed in the panel stop here, so the page (its Enter handler too) never sees them.
   function onMemoryKey(e) {
@@ -2107,176 +2301,6 @@
       return;
     }
     memCheck(false).then(function () { if (mem.installed === true) openMemory(); });
-  }
-
-  // ---- the dislike line (owner, 29 Nov 2026): its own small one-line element, always centred under the message box
-  // (never dragged, never left or right), in the strip where the model name and the "can make mistakes" line sit. It
-  // is put in the nearest free gap below the box, as an icon when the full line does not fit, and hidden rather than
-  // laid over anything the page shows or can click.
-
-  var rateBox = null;
-  var RATE_GAP = 2;                // from the box and the window edge
-  var RATE_NOTICE = /can make mistakes/i;   // Claude's notice under the box
-  var RATE_ROW = 40;         // px under the box: the row that shows the model name
-  var RATE_BLOCKS = 'button,a,input,textarea,select,[role=button],[role=link],[role=textbox],[role=menuitem],[contenteditable=true],img,svg,video,canvas';
-  var THUMB_SVG = '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false"><path fill="currentColor" d="M2 2h3v7H2zM6 9V2.5h6.2c.6 0 1.1.4 1.2 1l.5 4c.1.7-.4 1.3-1.1 1.3H9.3l.5 2.4c.1.6-.2 1.2-.8 1.4L8.4 13z"/></svg>';
-
-  function renderRate() {
-    if (dead) return;
-    var on = !!state.rating && !state.paused && !state.serverPaused;
-    if (!rateBox || !rateBox.isConnected) {
-      if (!on) return;
-      rateBox = document.createElement('div');
-      rateBox.id = 'relay-rate';
-      rateBox.setAttribute('data-relay-gen', GEN);
-      rateBox.setAttribute('role', 'status');
-      document.body.appendChild(rateBox);
-    }
-    while (rateBox.firstChild) rateBox.removeChild(rateBox.firstChild);
-    if (!on) { rateBox.setAttribute('data-show', '0'); return; }
-    if (state.rating.thanks) {
-      rateBox.appendChild(el('span', 'Thanks, Relay will use this', 'relay-rq relay-rk'));
-    } else {
-      rateBox.appendChild(el('span', "Didn't like this answer?", 'relay-rq'));
-      var b = btn('', function () { rate(true); });
-      b.appendChild(el('span', "I didn't like it", 'relay-rt'));
-      var ic = el('span', null, 'relay-ri'); ic.innerHTML = THUMB_SVG;
-      b.appendChild(ic);
-      b.title = "I didn't like it"; b.setAttribute('aria-label', "I didn't like it");
-      rateBox.appendChild(b);
-      var rx = btn('x', function () { rate(false); });
-      rx.title = 'Close'; rx.setAttribute('aria-label', 'Close');
-      rateBox.appendChild(rx);
-    }
-    rateBox.setAttribute('data-show', '1');
-    placeRate();
-  }
-
-  // Does the page show something at this point that the line must not cover? Our own elements are skipped.
-  function blockedAt(x, y) {
-    var list = document.elementsFromPoint(x, y);
-    for (var i = 0; i < list.length; i++) {
-      var e = list[i];
-      if (e === chip || e === rateBox || (chip && chip.contains(e)) || (rateBox && rateBox.contains(e))) continue;
-      if (e === document.documentElement || e === document.body) return false;
-      if (RATE_NOTICE.test(e.textContent || '') && (e.textContent || '').length < 120) continue;   // he said it may be covered
-      if (e.closest && e.closest(RATE_BLOCKS)) return true;
-      for (var n = e.firstChild; n; n = n.nextSibling) {
-        if (n.nodeType !== 3 || !n.textContent.trim()) continue;
-        var rg = document.createRange(); rg.selectNodeContents(n);
-        var rs = rg.getClientRects();
-        for (var k = 0; k < rs.length; k++) {
-          if (x >= rs[k].left - 3 && x <= rs[k].right + 3 && y >= rs[k].top - 3 && y <= rs[k].bottom + 3) return true;
-        }
-      }
-      return false;                  // the topmost thing here is plain background
-    }
-    return false;
-  }
-
-  function freeSpot(x, y, w, h) {
-    var xs = [], ys = [y - 2, y + h / 2, y + h + 2];
-    for (var px = x - 4; px < x + w + 4; px += 10) xs.push(px);
-    xs.push(x + w + 4);
-    for (var i = 0; i < xs.length; i++) for (var j = 0; j < ys.length; j++) if (blockedAt(xs[i], ys[j])) return false;
-    return true;
-  }
-
-  function placeRate() {
-    if (!rateBox || rateBox.getAttribute('data-show') !== '1') return;
-    var c = composerEl();
-    rateBox.style.visibility = 'hidden';
-    if (!c) return;
-    var root = document.documentElement, vw = root.clientWidth || window.innerWidth, vh = root.clientHeight || window.innerHeight;
-    var r = boxRect(c), cx = (r.left + r.right) / 2, limit = Math.min(r.width, vw - 2 * PLACE_GAP);
-    var top = Math.ceil(r.bottom) + RATE_GAP, low = Math.ceil(r.bottom) + RATE_ROW;   // the row with the model name
-    // Always centred: in the model-name row (full, then the short wording, then the icon), else lower down. If nothing is
-    // free the line stays hidden.
-    if (['', 'relay-short', 'relay-compact'].some(function (m) { return tryRate(m, top, low); })) return;
-    tryRate('', low, vh) || tryRate('relay-compact', top, vh);
-
-    function tryRate(mode, y0, y1) {
-      rateBox.classList.remove('relay-short', 'relay-compact');
-      if (mode) rateBox.classList.add(mode);
-      rateBox.style.left = '0px'; rateBox.style.top = '0px';
-      var w = rateBox.offsetWidth, h = rateBox.offsetHeight, left = Math.round(cx - w / 2);
-      if (w > limit || left < RATE_GAP || left + w > vw - RATE_GAP) return false;
-      for (var y = y0; y <= y1 && y + h <= vh - RATE_GAP; y += 3) {
-        if (!freeSpot(left, y, w, h)) continue;
-        rateBox.style.left = left + 'px'; rateBox.style.top = y + 'px';
-        rateBox.style.visibility = 'visible';
-        return true;
-      }
-      return false;
-    }
-  }
-
-  // ------------------------------------------------------------------ "I didn't like it" after a reply
-  // Every answer counts as fine. After each finished reply one small optional row is shown; only a click on
-  // "I didn't like it" sends anything. Untouched or closed: nothing is sent.
-
-  var stream = null;       // { model, effort, len, quietSince } while a reply streams and just after
-
-  function clearRating() {
-    clearTimeout(state.ratingTimer);
-    state.ratingTimer = null;
-    state.rating = null;
-  }
-
-  function replyLen() {
-    var els = qsa(SEL.reply);
-    var last = els[els.length - 1];
-    return last ? (last.textContent || '').length : 0;
-  }
-
-  // Polled, read only. A reply is finished when the stop button has been gone and the last reply's text has not
-  // changed for STABLE_MS. The model is the one the picker showed when the reply began.
-  function watchReply() {
-    if (state.paused || !isChatPage()) return;
-    var now = Date.now();
-    if (qs(SEL.stop)) {
-      if (!stream) { var c = currentPick(); stream = { model: c.model, effort: c.effort, len: -1, quietSince: 0 }; }
-      stream.quietSince = 0;
-      return;
-    }
-    if (!stream) return;
-    var len = replyLen();
-    if (!stream.quietSince || len !== stream.len) { stream.quietSince = now; stream.len = len; return; }
-    if (now - stream.quietSince < STABLE_MS) return;
-    var done = stream;
-    stream = null;
-    replyFinished(done);
-  }
-
-  async function replyFinished(s) {
-    if (!s.model || state.rateBusy || state.serverPaused) return;
-    state.rateBusy = true;
-    try {
-      var ps = await withTimeout(send('get', { path: '/api/pause' }), 2500);
-      if (ps && ps.ok && ps.data && ps.data.paused) return;       // paused: show nothing
-      if (state.serverPaused || state.paused) return;
-      clearRating();                                              // a new reply replaces the previous row
-      var key = Date.now() + '|' + s.model;
-      state.rating = { model: s.model, effort: s.effort, key: key, thanks: false, at: Date.now() };
-      state.ratingTimer = setTimeout(function () {
-        if (state.rating && state.rating.key === key) { state.rating = null; render(); }   // untouched: nothing is sent
-      }, RATE_MS);
-      render();
-    } finally { state.rateBusy = false; }
-  }
-
-  function rate(disliked) {
-    var r = state.rating;
-    if (!r || r.thanks) return;
-    clearTimeout(state.ratingTimer);
-    state.ratingTimer = null;
-    if (!disliked) { state.rating = null; render(); return; }    // closed: nothing is sent
-    evRating('dislike', 'bad', r.model, r.effort, Date.now() - r.at);
-    r.thanks = true;
-    state.ratingTimer = setTimeout(function () {
-      if (state.rating === r) { state.rating = null; render(); }
-    }, THANKS_MS);
-    render();
   }
 
   // ------------------------------------------------------------------ finished turns, for Relay's learning
@@ -2590,17 +2614,31 @@
     render();
   }
 
+  function pageReady() { return !!composerEl() && (!!pickerEl() || !canSwitch()); }
+
+  // The page was only slow (28 Dec 2026: over 8 s on a busy PC, and the warning then stayed for good): start again.
+  function resumeIfReady() {
+    if (!state.paused || !isChatPage() || !pageReady()) return;
+    try { sessionStorage.removeItem('relayPausedShown'); } catch (e) { /* ignore */ }
+    onUrlChange();
+  }
+
   async function selfCheck() {
     if (!isChatPage()) return true;
-    var ok = await waitFor(function () { return composerEl() && pickerEl(); }, SELF_WAIT);
-    if (!ok) { pause(); return false; }
+    var ok = await waitFor(pageReady, SELF_WAIT);
+    if (!ok) { if (canSwitch()) pause(); return false; }
     return true;
   }
 
   // Rule 70: every change of the draft restarts the wait. While it runs the chip shows only the loading line and
   // no call is made; one call goes out when the draft has been unchanged for settleMs.
   var timer = null, qtimer = null, lateTimer = null, lateText = null, lateAsks = 0;
+  // The box's text at the last noteChange. Text can come without an input event (a draft claude.ai puts back, dictated
+  // speech, some pastes: 28 Dec 2026, no chip for any of them), so pollAttachments compares it too.
+  var notedText = null;
+  function boxText() { var c = composerEl(); return c ? c.textContent : ''; }
   function noteChange() {
+    notedText = boxText();
     if (!readDraft()) onScreen = null;
     if (state.paused || !isChatPage()) return;
     checkReopen();
@@ -2619,6 +2657,7 @@
   function onInput(e) {
     var c = composerEl();
     if (!c || !e.target || !(e.target === c || c.contains(e.target))) return;
+    typedAt = Date.now();
     noteTyped(false);
     noteChange();
   }
@@ -2626,6 +2665,7 @@
   var lastAtt = null, hadDraft = false;
   function pollAttachments() {
     noteTyped(true);
+    resumeIfReady();
     if (state.paused || !isChatPage()) return;
     checkReopen();                     // sending empties the box without an input event
     place();                           // the message box grows and shrinks without a resize or scroll event
@@ -2644,7 +2684,7 @@
         render();
       }
     }
-    if (emptied || (lastAtt !== null && sig !== lastAtt && (has || state.pick || state.settling))) noteChange();
+    if (emptied || (has && !document.hidden && boxText() !== notedText && pageReady()) || (lastAtt !== null && sig !== lastAtt && (has || state.pick || state.settling))) noteChange();
     lastAtt = sig;
     hadDraft = has;
   }
@@ -2660,6 +2700,7 @@
     if (pos && typeof pos === 'object' && isFinite(pos.left) && isFinite(pos.top)) { state.pos = { left: +pos.left, top: +pos.top }; place(); }
     var dpos = await store.get('relayDockPos');   // where he dragged the search dock
     if (dpos && typeof dpos === 'object' && isFinite(dpos.left) && isFinite(dpos.top)) { state.dockPos = { left: +dpos.left, top: +dpos.top }; placeDock(); }
+    state.updateHidden = await store.get('relayUpdateHidden');
     var sel = await store.get('relaySelectors');
     if (sel && typeof sel === 'object') {
       ['thumb', 'thumbName', 'thumbSize', 'thumbPreview'].forEach(function (k) {
@@ -2669,14 +2710,16 @@
     }
   }
 
-  var lastHref = null;
+  var lastHref = null, lastPath = null;
   async function onUrlChange() {
     state.seq++;      // a pick still on its way belongs to the old chat
     state.pick = null; state.msg = null; state.long = null; state.quiet = false; state.quietKey = null; state.convo = null; state.awaiting = null; state.notice = null;
-    state.autoDone = false; state.suppressed = false; state.shownKey = null; state.prev = null; state.paused = false; state.serverPaused = false;
-    state.settling = false; state.closed = null; state.quick = null; state.split = null; state.copied = false; state.offer = null; state.infoOpen = false;
-    clearTimeout(timer); clearTimeout(qtimer); clearTimeout(lateTimer); lateText = null;
-    clearRating();
+    state.autoDone = false; state.suppressed = false; state.shownKey = null; state.prev = null; state.paused = false;
+    state.settling = false; state.quick = null; state.split = null; state.copied = false; state.offer = null; state.infoOpen = false;
+    clearTimeout(timer); clearTimeout(qtimer); clearTimeout(lateTimer); lateText = null; notedText = null;
+    if (path() !== lastPath) state.closed = null;      // a new ?query alone keeps a dismissed box closed
+    lastPath = path();
+    hzClose();
     render();
     if (!isChatPage()) return;
     if (await selfCheck()) {
@@ -2688,7 +2731,7 @@
 
   function start() {
     guardPage();
-    // Passive input and click listeners, and one key listener that lets every key but Alt+M and the keys typed in the
+    // Passive input and click listeners, and one key listener here that lets every key but Alt+M and the keys typed in the
     // Relay Memory panel through untouched: nothing can delay or block typing or Enter in the message box.
     on(document, 'input', onInput, { capture: true, passive: true });
     on(window, 'keydown', onMemoryKey, true);
@@ -2705,6 +2748,8 @@
       if (chrome.storage.onChanged) chrome.storage.onChanged.addListener(function (ch, area) {   // another tab moved the chip
         if (dead) return;
         if (area !== 'local' || !ch) return;
+        if (ch.relayUpdateHidden) state.updateHidden = ch.relayUpdateHidden.newValue || null;
+        if (ch.relayHumanize || ch.relayHatch) hzLoad();         // hidden or shown again in another tab
         if (ch.relayDockPos && !dockDrag) {     // another tab moved the search dock
           var dv = ch.relayDockPos.newValue;
           state.dockPos = dv && isFinite(dv.left) && isFinite(dv.top) ? { left: +dv.left, top: +dv.top } : null;
@@ -2716,7 +2761,7 @@
         place();
       });
     } catch (e) { /* no storage events here */ }
-    on(window, 'focus', function () { if (state.serverPaused || state.pick || state.split || state.rating || state.long) checkPause(); });
+    on(window, 'focus', function () { if (state.serverPaused || state.pick || state.split || state.long) checkPause(); });
     on(window, 'scroll', function (e) {
       if (!(chip && e.target && e.target.nodeType === 1 && chip.contains(e.target))) place();
     }, { passive: true, capture: true });
@@ -2732,8 +2777,11 @@
       var h = path() + '|' + location.search;
       if (h !== lastHref) { lastHref = h; onUrlChange(); }
     }, 1000);
-    every(watchReply, REPLY_POLL);
     every(learnPoll, REPLY_POLL);
+    every(hzSweep, REPLY_POLL);
+    hzLoad();
+    updateLook();
+    every(updateLook, UPDATE_LOOK);
     every(pollAttachments, ATT_POLL);
     onUrlChange();
     loadPolicy();
@@ -2743,6 +2791,7 @@
     every(function () { if (/^\/settings/.test(path())) profileCheck(); }, PROFILE_GAP + 1000);   // he may be saving it now
   }
 
+  window.__relayPaused = function () { return state.serverPaused; };     // stopguard.js: no glass while Relay is paused
   if (T) window.__relay = { state: state, evaluate: evaluate, switchTo: switchTo, render: render, undo: undo, readAttachments: readAttachments, learnPoll: learnPoll };
   start();
 })();

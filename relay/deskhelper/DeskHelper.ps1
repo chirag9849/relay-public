@@ -28,17 +28,17 @@ param(
     [switch]$InvisibleChip,              # tests only: chip window fully see-through so nothing shows on screen
     [string]$RatedFile = '',             # only locates the chip place file now (default: ..\data\deskhelper_rated.json)
     [int]$RatingPollMs = 1500,           # while a sent message waits for its reply: how often to look for the new action button
-    [int]$RatingHideMs = 60000,          # the rating question goes away by itself after this long untouched
     [int]$SettleMs = -1,                 # rule 70: the draft must stay unchanged this long before /route is asked (-1: config settle_ms, 2000)
     [int]$QuickMs = -1,                  # after this much quiet the instant offline pick is fetched as a stand-in, never shown before the full answer (rule 244) (-1: config quick_ms, 600; 0: off)
     [int]$LateMs = 100,                  # Opus still reading: asked again this soon, twice at most; the server holds that call until Opus is done
     [string]$AliveFile = '',             # heartbeat file the Relay hook reads (default: ..\data\deskhelper_alive.json; tests use a temp dir)
     [int]$AliveMs = 10000,               # heartbeat period
-    [int]$CodePollMs = 3000,             # Code tab: how often GET /rating_due is read
     [string]$ClipFile = '',              # tests only: "Copy" writes here instead of the real clipboard
     [string]$PlaceFile = '',             # where he dragged the chip (default: deskhelper_place.json next to -RatedFile)
     [string]$QuietFile = '',             # chats where he chose "Don't show this again" (default: deskhelper_quiet.json next to -RatedFile)
     [double]$TestScale = 0,              # tests only: lay the chip out as at this Windows scaling (1.25 = 125%); 0: the screen's own
+    [int]$HumanSlowMs = 120000,          # Humanize: nothing back from ChatGPT after this long is said on the panel
+    [int]$HatchOpenMs = 5000,            # the glass over Stop falls shut this long after he opened it
     [string]$OpenFile = '',              # tests only: Relay Memory writes the address it would open here; nothing is started
     [string]$MemoryProtocol = ''         # tests only: 'yes' / 'no' instead of reading whether the claude:// protocol is registered
 )
@@ -152,12 +152,11 @@ $cfg = @{ auto_switch = $true; auto_min_conf = 0.85; new_chat_max_chars = 200; w
           # all above the composer; attach_* below match it. A long paste stayed inline as composer text, so the
           # "Pasted" block names are still unverified.
           attach_remove_rx = '^(Remove|Delete)\b'                  # one per thumbnail (counts unnamed ones)
-          attach_file_rx = '[^\\/:*?"<>|\r\n]+\.(png|jpe?g|gif|webp|bmp|svg|heic|pdf|docx?|xlsx?|xlsm|csv|tsv|pptx?|txt|md|json|ya?ml|xml|html?|py|js|ts|ps1|zip|log)\b'
+          attach_file_rx = '[^\\/:*?"<>|\r\n]+\.(png|jpe?g|gif|webp|bmp|svg|heic|pdf|docx?|xlsx?|xlsm|csv|tsv|pptx?|txt|md|json|ya?ml|xml|html?|py|js|ts|ps1|zip|log|mp3|m4a|wav|ogg|opus|flac|aac|mp4|m4v|mov|webm|mkv|avi)\b'
           attach_strip_rx = '^(Remove|Delete|Open|Preview)\s+((attachment|file|image)\s+)?'
           pasted_rx = '^Pasted\b'                                    # the pasted block's thumbnail
           pasted_count_rx = '(\d[\d,]*)\s*(lines?|chars?|characters?)'
           attach_above_px = 260                                      # how far above the composer thumbnails are looked for
-          cover_ok_rx = 'can make mistakes'                          # the notice under the box: the dislike line may lie on it (owner, 29 Nov 2026)
           picker_models = @('haiku', 'sonnet', 'opus')               # what the app's picker offers until the menu is read
           picker_efforts = @('low', 'medium', 'high', 'xhigh', 'max')
           capture_chat = $true         # Chat tab turn capture (ChatCapture.ps1, rule 196); false turns it off
@@ -209,6 +208,7 @@ $script:root = $null
 $script:rootHwnd = [IntPtr]::Zero
 $script:tabEl = $null
 $script:composerEl = $null
+$script:page = $null            # the page (Document) that holds the message box; $null: search the whole window
 $script:modelEl = $null
 $script:nextFindAt = [DateTime]::MinValue
 $script:noTabsName = 'unknown'   # what Get-Tab answers while there are no Claude / Code buttons
@@ -216,14 +216,18 @@ $script:codeOk = $false          # the Code tab's prompt box could be read the l
 $script:aliveCodeOk = $null      # what the heartbeat file last said
 
 function Reset-Elements {
-    $script:tabEl = $null; $script:composerEl = $null; $script:modelEl = $null
+    $script:tabEl = $null; $script:composerEl = $null; $script:modelEl = $null; $script:page = $null
+    $script:filesAt = [DateTime]::MinValue
 }
 
-function Find-Cached($scope, $cond, $props) {
+# Searches the chat's own page, not the browser pane beside it (28 Dec 2026: 4,145 of the window's 4,207 texts were a page
+# open there, 3.5 s before every /route). $from: the menus and the box itself are looked for in the whole window.
+function Find-Cached($scope, $cond, $props, $from = $script:page) {
+    if (-not $from) { $from = $script:root }
     $cr = New-Object System.Windows.Automation.CacheRequest
     foreach ($p in $props) { $cr.Add($p) }
     $act = $cr.Activate()
-    try { $col = $script:root.FindAll($scope, $cond) } finally { $act.Dispose() }
+    try { $col = $from.FindAll($scope, $cond) } finally { $act.Dispose() }
     return @($col | ForEach-Object { $_ })
 }
 
@@ -299,11 +303,16 @@ function Get-Composer {
     $names = [System.Windows.Automation.OrCondition]::new(
         $PC::new($AE::NameProperty, 'Write your prompt to Claude'), $PC::new($AE::NameProperty, 'Prompt'))
     $cond = [System.Windows.Automation.AndCondition]::new($names, $PC::new($AE::ControlTypeProperty, $CT::Edit))
-    $all = Find-Cached $TS::Descendants $cond @($AE::IsOffscreenProperty)
+    $all = Find-Cached $TS::Descendants $cond @($AE::IsOffscreenProperty) $script:root
     $pick = $null
     foreach ($e in $all) { if (-not $e.Cached.IsOffscreen) { $pick = $e; break } }
     if (-not $pick -and $all.Count -gt 0) { $pick = $all[0] }
     $script:composerEl = $pick
+    $script:page = $null
+    if ($pick) {
+        $doc = [System.Windows.Automation.TreeWalker]::new($PC::new($AE::ControlTypeProperty, $CT::Document)).GetParent($pick)
+        if ($doc -and $doc.Current.ControlType -eq $CT::Document) { $script:page = $doc }      # no page above it: the walker gives the desktop
+    }
     return $pick
 }
 
@@ -377,7 +386,7 @@ function Wait-Item($types, [string]$rx, [int]$timeoutMs) {
     else { $cond = $conds[0] }
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     do {
-        $all = Find-Cached $TS::Descendants $cond @($AE::NameProperty)
+        $all = Find-Cached $TS::Descendants $cond @($AE::NameProperty) $script:root
         foreach ($e in $all) { if ($e.Cached.Name -match $rx) { return $e } }
         Start-Sleep -Milliseconds 25
     } while ($sw.ElapsedMilliseconds -lt $timeoutMs)
@@ -400,7 +409,7 @@ function Wait-ModelItem([string]$rx, [int]$timeoutMs) {
     $first = Wait-Item @($CT::RadioButton) $rx $timeoutMs
     if (-not $first) { return $null }
     $cond = $PC::new($AE::ControlTypeProperty, $CT::RadioButton)
-    $all = @(Find-Cached $TS::Descendants $cond @($AE::NameProperty) | Where-Object { $_.Cached.Name -match $rx })
+    $all = @(Find-Cached $TS::Descendants $cond @($AE::NameProperty) $script:root | Where-Object { $_.Cached.Name -match $rx })
     if ($all.Count -lt 2) { return $first }
     return $all[(Get-NewestIndex @($all | ForEach-Object { [string]$_.Cached.Name }))]
 }
@@ -525,7 +534,7 @@ function Get-ItemNames($types) {
     $conds = @($types | ForEach-Object { $PC::new($AE::ControlTypeProperty, $_) })
     if ($conds.Count -gt 1) { $cond = [System.Windows.Automation.OrCondition]::new([System.Windows.Automation.Condition[]]$conds) }
     else { $cond = $conds[0] }
-    return @(Find-Cached $TS::Descendants $cond @($AE::NameProperty) | ForEach-Object { [string]$_.Cached.Name })
+    return @(Find-Cached $TS::Descendants $cond @($AE::NameProperty) $script:root | ForEach-Object { [string]$_.Cached.Name })
 }
 
 # Opens the app's model menu once, notes which models and efforts it has, closes it again. Fail soft: on any problem the
@@ -586,12 +595,35 @@ function ConvertTo-Bytes([string]$t) {
     return [long][Math]::Round($v)
 }
 
+# Beside or above the message box, in its column: where attached files show.
+function Test-NearBox($r, $rect) {
+    if ($r.IsEmpty) { return $false }
+    $cx = ($r.Left + $r.Right) / 2; $cy = ($r.Top + $r.Bottom) / 2
+    return ($cx -ge $rect.Left - 20 -and $cx -le $rect.Right + 20 -and $cy -ge $rect.Top - [int]$cfg.attach_above_px -and $cy -le $rect.Bottom + 10)
+}
+
+# The files waiting beside the box, '' for none: the names of their "Remove ..." buttons, after a character no draft holds.
+# Tick adds it to the text, so a file alone is a draft and a file added or taken away is a changed one.
+$script:filesAt = [DateTime]::MinValue
+$script:fileSig = ''
+function Get-FileSig($rect) {
+    if ([DateTime]::Now -lt $script:filesAt -or $rect.IsEmpty) { return $script:fileSig }
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    try {
+        $names = @(Find-Cached $TS::Descendants ($PC::new($AE::ControlTypeProperty, $CT::Button)) @($AE::NameProperty, $AE::BoundingRectangleProperty) |
+            Where-Object { $_.Cached.Name -match $cfg.attach_remove_rx -and (Test-NearBox $_.Cached.BoundingRectangle $rect) } | ForEach-Object { [string]$_.Cached.Name })
+        $script:fileSig = $(if ($names.Count) { [char]0 + ($names -join [char]0) } else { '' })
+    } catch { $script:fileSig = ''; Write-Log ('attached files not seen: ' + $_.Exception.GetType().Name) }
+    $script:filesAt = [DateTime]::Now.AddMilliseconds([Math]::Max($RatingPollMs, 20 * $sw.ElapsedMilliseconds))
+    return $script:fileSig
+}
+
 # Reads thumbnails around the composer through UI Automation. Never throws; a miss returns zeros and the server then
 # counts each attachment as a typical file. Names come from config (attach_*_rx, pasted_*): the live names are unverified.
 function Get-Attachments($rect) {
     $res = @{ pasted = ''; pasted_chars = 0; files = @(); count = 0; blocks = 0 }
+    if (-not $script:fileSig) { return $res }      # no Remove button: a file name near the box is the chat's own text
     try {
-        $above = [int]$cfg.attach_above_px
         $types = @($CT::Button, $CT::Text, $CT::ListItem, $CT::Group, $CT::Image, $CT::Hyperlink, $CT::Custom)
         $cond = [System.Windows.Automation.OrCondition]::new([System.Windows.Automation.Condition[]]@($types | ForEach-Object { $PC::new($AE::ControlTypeProperty, $_) }))
         $items = @()
@@ -599,9 +631,8 @@ function Get-Attachments($rect) {
             $n = [string]$e.Cached.Name
             if (-not $n) { continue }
             $r = $e.Cached.BoundingRectangle
-            if ($r.IsEmpty) { continue }
+            if (-not (Test-NearBox $r $rect)) { continue }
             $cx = ($r.Left + $r.Right) / 2; $cy = ($r.Top + $r.Bottom) / 2
-            if ($cx -lt $rect.Left - 20 -or $cx -gt $rect.Right + 20 -or $cy -lt $rect.Top - $above -or $cy -gt $rect.Bottom + 10) { continue }
             if ($cx -ge $rect.Left -and $cx -le $rect.Right -and $cy -ge $rect.Top -and $cy -le $rect.Bottom) { continue }   # the draft itself
             $items += @{ name = $n; l = $r.Left; t = $r.Top; used = $false; button = ($e.Cached.ControlType -eq $CT::Button) }
         }
@@ -797,7 +828,7 @@ function Post-Async([string]$path, $obj) {
     } catch { }
 }
 
-# Short read-only GET (status and pause, only when a rating is about to be shown). $null when unreachable.
+# Short read-only GET (the pause state, before a turn is captured). $null when unreachable.
 function Get-ServerJson([string]$path) {
     try {
         $req = [System.Net.HttpWebRequest]::Create($Server.TrimEnd('/') + $path)
@@ -846,20 +877,15 @@ function Update-Sent([string]$d) {
 
 function Send-Event([string]$kind, [hashtable]$data) {
     try {
-        # Only the keys the server keeps (server.py EVENT_KEYS): event, value, task, model, effort, surface, router,
-        # and ago_ms, which the server uses to find the Chat tab reply a dislike is about.
+        # Only keys the server keeps (server.py EVENT_KEYS).
         $o = @{ event = $kind; surface = $script:surface }
-        if ($data -and $data.ContainsKey('surface')) { $o['surface'] = [string]$data['surface'] }
         if ($data) {
             $m = $null
             if ($data.ContainsKey('to')) { $m = $data['to'] } elseif ($data.ContainsKey('rec')) { $m = $data['rec'] } elseif ($data.ContainsKey('wanted')) { $m = $data['wanted'] }
             if ($m) { $o['model'] = [string]$m }
-            if ($data.ContainsKey('task') -and $null -ne $data['task']) { $o['task'] = [int]$data['task'] }
             if ($data.ContainsKey('effort') -and $data['effort']) { $o['effort'] = [string]$data['effort'] }
             if ($data.ContainsKey('how') -and $data['how']) { $o['value'] = [string]$data['how'] }
-            if ($data.ContainsKey('value') -and $data['value']) { $o['value'] = [string]$data['value'] }
             if ($data.ContainsKey('tokens')) { $o['value'] = [string]$data['tokens'] }
-            if ($data.ContainsKey('ago_ms')) { $o['ago_ms'] = [int]$data['ago_ms'] }
         }
         Post-Async '/event' $o
     } catch { }
@@ -869,9 +895,26 @@ function Send-Event([string]$kind, [hashtable]$data) {
 # ---------------------------------------------------------------- Chat tab turn capture (config capture_chat false turns it off)
 
 $script:captureOn = $false
-if ($cfg.capture_chat -eq $true) {
-    try { . (Join-Path $PSScriptRoot 'ChatCapture.ps1'); $script:captureOn = $true; Write-Log 'chat capture on' }
-    catch { Write-Log ('chat capture not loaded: ' + $_.Exception.GetType().Name) }
+$script:readerOn = $false       # its page reader, which Humanize uses after his click, also with the capture off
+try {
+    . (Join-Path $PSScriptRoot 'ChatCapture.ps1'); $script:readerOn = $true
+    if ($cfg.capture_chat -eq $true) { $script:captureOn = $true; Write-Log 'chat capture on' }
+} catch { Write-Log ('chat capture not loaded: ' + $_.Exception.GetType().Name) }
+
+# ---------------------------------------------------------------- the glass over the app's Stop button (rule 262, StopHatch.ps1)
+
+$HatchFile = [System.IO.Path]::Combine([string](Split-Path -Parent $RatedFile), 'deskhelper_hatch.json')
+$script:hatch = $null
+$script:hatchOff = $false       # turned off in Info
+try { $script:hatchOff = ([System.IO.File]::Exists($HatchFile) -and ([System.IO.File]::ReadAllText($HatchFile) | ConvertFrom-Json).off -eq $true) } catch { }
+try { . (Join-Path $PSScriptRoot 'StopHatch.ps1'); $script:hatch = New-Object StopHatch -ArgumentList ($ChipTitle + ' stop glass'), $HatchOpenMs, ([bool]$AssumeFront) }
+catch { Write-Log ('stop glass not loaded: ' + $_.Exception.GetType().Name) }
+
+function Switch-Hatch {
+    $script:hatchOff = -not $script:hatchOff
+    if ($script:hatch) { $script:hatch.Off() }
+    try { [System.IO.File]::WriteAllText($HatchFile, (@{ off = $script:hatchOff } | ConvertTo-Json -Compress), (New-Object System.Text.UTF8Encoding($false))) }
+    catch { Write-Log ('saving the stop glass choice failed: ' + $_.Exception.GetType().Name) }
 }
 
 # ---------------------------------------------------------------- the chip window
@@ -1206,6 +1249,14 @@ function Build-Chip($view, $maxRowW) {
             $y += $addH + (Px 2)
             continue
         }
+        if ($row.kind -eq 'human') {       # the button alone; what it does is on hover
+            $btn = New-ChipButton $btns[0] $script:font ($rowH - (Px 2))
+            $btn.Location = New-Object System.Drawing.Point($pad, ($y + (Px 1)))
+            $script:tip.SetToolTip($btn, $row.tip)
+            $f.Controls.Add($btn)
+            $maxW = [Math]::Max($maxW, $pad + $btn.Width + $pad); $y += $rowH
+            continue
+        }
         $mf = $script:font; $color = $light
         if ($row.kind -eq 'info') { $mf = $script:smallFont; $color = $script:sui.dim }
         if ($row.kind -eq 'best') { $mf = $script:bestFont; $color = $script:sui.best }
@@ -1306,163 +1357,6 @@ function Hide-Chip {
     $script:splitTip = ''
 }
 
-# ---------------------------------------------------------------- the dislike line
-
-# Owner, 29 Nov 2026: "Didn't like this answer?" is its own one-line window, always centred below the message box, never
-# dragged, never over anything in the app. Same never-activating window class and the same visibility rules as the chip.
-$script:pill = New-Object ChipForm
-$script:pill.Text = $ChipTitle + ' dislike'
-$script:pill.FormBorderStyle = 'None'
-$script:pill.ShowInTaskbar = $false
-$script:pill.StartPosition = 'Manual'
-$script:pill.BackColor = $script:sui.panel
-if ($InvisibleChip) { $script:pill.Opacity = 0 }
-$null = $script:pill.Handle
-$script:pill.Add_Paint({ param($s, $e)
-    try { $pen = New-Object System.Drawing.Pen($script:sui.line); $e.Graphics.DrawRectangle($pen, 0, 0, $s.Width - 1, $s.Height - 1); $pen.Dispose() } catch { }
-})
-$script:iconFont = New-Object System.Drawing.Font('Segoe MDL2 Assets', [single](9 * $script:fontK))
-$script:pillRect = $null        # where it is on screen (@(x, y, w, h)), $null while hidden
-$script:pillSig = ''
-$script:pillSizes = @()         # the sizes it can take, the fullest first
-$script:pillSpot = -1           # which of them its controls are laid out for
-$script:obstacles = @(); $script:obstKey = ''; $script:obstAt = [DateTime]::MinValue
-$script:obstTypes = @($CT::Button, $CT::SplitButton, $CT::Hyperlink, $CT::RadioButton, $CT::CheckBox, $CT::ComboBox, $CT::MenuItem, $CT::TabItem,
-                      $CT::TreeItem, $CT::ListItem, $CT::Edit, $CT::Slider, $CT::ProgressBar, $CT::Text, $CT::Image)
-
-# Where the line goes, every rectangle as @(left, top, right, bottom). $comp: the message box; $area: what is free to use (the
-# app's window on its screen); $obst: what must not be covered; $model: the model button ($null when not read); $sizes: the
-# line's sizes (@(w, h)), the fullest first. Always centred on the box and no wider than it. First choice is the strip with
-# the model name, then the nearest free gap below the box; in each the fullest size that fits. Returns @(x, y, index into
-# $sizes), or $null when nothing is free: it is then hidden rather than put over something.
-function Get-PillSpot($comp, $area, $obst, $model, $sizes, [int]$gap) {
-    $free = {
-        param([int]$x, [int]$y, [int]$w, [int]$h)
-        if ($y -lt $comp[3] -or $y + $h -gt $area[3] -or $x -lt $area[0] -or $x + $w -gt $area[2] -or $x -lt $comp[0] -or $x + $w -gt $comp[2]) { return $false }
-        foreach ($o in $obst) {
-            if ($o -and $x - $gap -lt $o[2] -and $x + $w + $gap -gt $o[0] -and $y - 2 -lt $o[3] -and $y + $h + 2 -gt $o[1]) { return $false }
-        }
-        return $true
-    }
-    $mid = ($comp[0] + $comp[2]) / 2
-    $tops = @(@($comp[3] + 2) + @($obst | Where-Object { $_ -and $_[3] -ge $comp[3] } | ForEach-Object { $_[3] + 2 }) | Sort-Object -Unique)
-    if ($model -and ($model[1] + $model[3]) / 2 -gt $comp[3]) { $tops = @('model') + $tops }
-    foreach ($t in $tops) {
-        for ($i = 0; $i -lt $sizes.Count; $i++) {
-            $w = $sizes[$i][0]; $h = $sizes[$i][1]
-            $x = [int][Math]::Floor($mid - $w / 2)
-            if ($t -is [string]) { $y = [int][Math]::Floor(($model[1] + $model[3]) / 2 - $h / 2) } else { $y = [int]$t }
-            if (& $free $x $y $w $h) { return @($x, $y, $i) }
-        }
-    }
-    return $null
-}
-
-function ConvertTo-Ltrb($r) { return @([int][Math]::Floor($r.Left), [int][Math]::Floor($r.Top), [int][Math]::Ceiling($r.Right), [int][Math]::Ceiling($r.Bottom)) }
-
-# Everything in the box's column below the box that the line must not cover: controls, texts and pictures. Read again when
-# the box, the model button or the window moved, otherwise every 1.5 s (slower when a read is slow). Chat text can scroll
-# underneath the box's strip: text, pictures, list items and message buttons that come before the box in the page are
-# therefore not counted, nor is the "can make mistakes" notice (cover_ok_rx), which is a link on claude.ai.
-function Get-Obstacles($comp, $model, $win) {
-    $key = ($comp -join ',') + '|' + ($model -join ',') + '|' + ($win -join ',')
-    if ($key -eq $script:obstKey -and [DateTime]::Now -lt $script:obstAt) { return , $script:obstacles }
-    $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    $cond = [System.Windows.Automation.AndCondition]::new(
-        [System.Windows.Automation.OrCondition]::new([System.Windows.Automation.Condition[]]@($script:obstTypes | ForEach-Object { $PC::new($AE::ControlTypeProperty, $_) })),
-        $PC::new($AE::IsOffscreenProperty, $false))
-    $found = Find-Cached $TS::Descendants $cond @($AE::BoundingRectangleProperty, $AE::ControlTypeProperty, $AE::NameProperty)
-    $at = -1; $near = @()
-    for ($i = 0; $i -lt $found.Count; $i++) {
-        $c = $found[$i].Cached; $b = $c.BoundingRectangle
-        if ($b.IsEmpty -or $b.Width -le 2 -or $b.Height -le 2) { continue }
-        $r = ConvertTo-Ltrb $b
-        if ($at -lt 0 -and $c.ControlType -eq $CT::Edit -and ($r -join ',') -eq ($comp -join ',')) { $at = $i }
-        if ($r[3] -le $comp[3] -or $r[0] -ge $comp[2] -or $r[2] -le $comp[0]) { continue }
-        if ([string]$c.Name -match $cfg.cover_ok_rx) { continue }
-        $soft = (@($CT::Text, $CT::Image, $CT::ListItem) -contains $c.ControlType -or @($cfg.action_buttons) -contains $c.Name)
-        $near += @{ r = $r; i = $i; soft = $soft }
-    }
-    $script:obstacles = @($near | Where-Object { -not ($_.soft -and $_.i -lt $at) } | ForEach-Object { , $_.r })
-    $script:obstKey = $key
-    $script:obstAt = [DateTime]::Now.AddMilliseconds([Math]::Max(1500, 5 * $sw.ElapsedMilliseconds))
-    return , $script:obstacles
-}
-
-# The line's content right now: the question, or the thanks just after his click. $null: nothing to show.
-function Get-PillView {
-    if ([DateTime]::Now -lt $script:thanksUntil) { return @{ text = 'Thanks, Relay will use this'; buttons = @() } }
-    if ($script:rating -and -not $script:paused -and $script:rating.surface -eq $script:surface) {
-        return @{ text = "Didn't like this answer?"
-                  buttons = @(@{ label = "I didn't like it"; tag = 'rate:dislike'; primary = $false }, @{ label = 'x'; tag = 'rate:close'; primary = $false }) }
-    }
-    return $null
-}
-
-# Builds the controls and measures the sizes it can take: with the question, for a narrow gap the two buttons alone, and for
-# the narrowest only a thumbs-down button.
-function Build-Pill($v) {
-    $f = $script:pill
-    foreach ($c in @($f.Controls)) { $f.Controls.Remove($c); $c.Dispose() }
-    $pad = Px 6; $bh = [Math]::Max((Px 20), (Get-TextH $script:font) + (Px 4)); $h = $bh + 2 * (Px 2)
-    $lw = (Measure-W $v.text $script:font) + (Px 4)
-    $f.Controls.Add((New-Label $v.text $script:font $script:sui.text 'MiddleLeft' $pad (Px 2) $lw $bh))
-    $bw = 0
-    foreach ($b in @($v.buttons)) {
-        $btn = New-ChipButton $b $script:font $bh
-        $btn.Top = Px 2
-        $f.Controls.Add($btn); $bw += (Px 4) + $btn.Width
-    }
-    $script:pillSizes = @(, @(($pad + $lw + $bw + $pad), $h))
-    if ($bw -gt 0) {
-        $script:pillSizes += , @(($pad + $bw - (Px 4) + $pad), $h)
-        $btn = New-ChipButton @{ label = [string][char]0xE8E0; name = $v.buttons[0].label; tag = $v.buttons[0].tag } $script:iconFont $bh
-        $btn.Name = 'icon'; $btn.Top = Px 2
-        $script:tip.SetToolTip($btn, $v.buttons[0].label)
-        $f.Controls.Add($btn)
-        $script:pillSizes += , @(($pad + $btn.Width + $pad), $h)
-    }
-    $script:pillSpot = -1
-}
-
-function Show-Pill($v, $compRect) {
-    $sig = $v.text + '[' + (@($v.buttons | ForEach-Object { $_.label }) -join ',') + ']'
-    if ($sig -ne $script:pillSig) { Build-Pill $v; $script:pillSig = $sig; $script:pillRect = $null }
-    $comp = ConvertTo-Ltrb $compRect
-    $win = ConvertTo-Ltrb $script:root.Current.BoundingRectangle
-    $scr = [System.Windows.Forms.Screen]::FromRectangle((New-Object System.Drawing.Rectangle($comp[0], $comp[1], ($comp[2] - $comp[0]), ($comp[3] - $comp[1])))).WorkingArea
-    $area = @([Math]::Max($win[0], $scr.Left), [Math]::Max($win[1], $scr.Top), [Math]::Min($win[2], $scr.Right), [Math]::Min($win[3], $scr.Bottom))
-    $model = $null
-    $mb = Get-ModelButton
-    if ($mb) { try { $mr = $mb.Current.BoundingRectangle; if (-not $mr.IsEmpty) { $model = ConvertTo-Ltrb $mr } } catch { } }
-    $obst = Get-Obstacles $comp $model $win
-    if ($script:chipShown -and $script:chipRect -and -not $script:chipMini) {      # nor the chip, wherever he dragged it
-        $c = $script:chipRect; $obst = @($obst) + , @($c[0], $c[1], ($c[0] + $c[2]), ($c[1] + $c[3]))
-    }
-    $spot = Get-PillSpot $comp $area $obst $model $script:pillSizes (Px 6)
-    if ($null -eq $spot) { Hide-Pill; return }
-    $f = $script:pill; $size = $script:pillSizes[$spot[2]]
-    if ($spot[2] -ne $script:pillSpot) {
-        $x = Px 6
-        foreach ($c in @($f.Controls)) {
-            $on = ($spot[2] -le 1)
-            if ($c -is [System.Windows.Forms.Label]) { $on = ($spot[2] -eq 0) } elseif ($c.Name -eq 'icon') { $on = ($spot[2] -eq 2) }
-            $c.Visible = $on
-            if ($on) { $c.Left = $x; $x += $c.Width + (Px 4) }
-        }
-        $script:pillSpot = $spot[2]
-    }
-    $rect = @($spot[0], $spot[1], $size[0], $size[1])
-    if (-not $f.Visible -or ($script:pillRect -join ',') -ne ($rect -join ',')) { $f.SetBounds($rect[0], $rect[1], $rect[2], $rect[3]) }
-    if (-not $f.Visible) { $f.Show() }
-    $script:pillRect = $rect
-}
-
-function Hide-Pill {
-    if ($script:pill.Visible) { $script:pill.Hide() }
-    $script:pillRect = $null
-}
-
 # ---------------------------------------------------------------- behaviour
 
 $script:ticks = 0
@@ -1470,6 +1364,7 @@ $script:fgPid = 0
 $script:front = $false
 $script:tabName = ''
 $script:idleWhy = ''
+# These, and every "for which draft" mark below, hold the text plus Get-FileSig; Get-KeyText gives the text back.
 $script:lastDraft = ''
 $script:queried = ''
 $script:plan = $null
@@ -1519,21 +1414,16 @@ $script:cur = $null
 $script:viewText = ''
 $script:lastScanInfo = $null
 $script:filePaused = $false     # this PC's own pause file is in force
-$script:paused = $false         # the last /route said Relay is paused: nothing shown, no draft sent, no rating
-$script:hadDraft = $false
-$script:armed = $null           # a message was sent: waiting for its reply to finish
-$script:armedCheckAt = [DateTime]::MinValue
-$script:rating = $null          # @{ model; effort; until; surface; key }: "Didn't like this answer?" is showing
-$script:thanksUntil = [DateTime]::MinValue   # the thanks after a dislike is shown until then
+$script:paused = $false         # the last /route said Relay is paused: nothing shown, no draft sent
 $script:surface = 'desktop'     # 'desktop' in the Chat tab, 'code' in the Code tab (what /route, /draft and /event carry)
 $script:lastChangeAt = [DateTime]::Now   # rule 70: when the draft last changed
 $script:spin = $false           # the draft is still changing: spinner, no /route call
 $script:working = $false        # the draft has settled and the full /route call is on its way (the chip says so)
 $script:gridShown = $false      # the chip on screen has the model and effort table in it
 $script:aliveAt = [DateTime]::MinValue
-$script:codePollAt = [DateTime]::MinValue
-$script:codeSkip = @{}          # Code tab ratings already shown (key session|model): never shown again by this helper
 $script:lastAttach = $null      # what the last /route carried: pasted_chars, files, attachments (state file, tests)
+
+function Get-KeyText([string]$key) { return $key.Split([char]0)[0] }
 
 function Title([string]$f) { if ($f) { return $f.Substring(0, 1).ToUpper() + $f.Substring(1) } return '' }
 
@@ -1561,12 +1451,11 @@ function Copy-Text([string]$t) {
     } catch { Write-Log ('copy failed: ' + $_.Exception.Message); return $false }
 }
 
-# Only ever called from his click on "Add to my message" (Code tab): appends split.how to the draft. Verified by reading the
-# box back; if the box refuses the text, the text is copied instead and he is told.
-function Add-ToDraft {
-    $how = ''
-    if ($script:plan -and $script:plan.split) { $how = [string]$script:plan.split.how }
-    if (-not $how) { return }
+# Only ever called from his click on "Add to my message" (Code tab, split.how) or "Put in message box" (Humanize): appends
+# the text to the draft. Verified by reading the box back; if the box refuses it, it is copied instead and he is told.
+# Returns whether it is in the box.
+function Add-ToDraft([string]$how) {
+    if (-not $how) { return $false }
     $ok = $false
     try {
         $el = Get-Composer
@@ -1574,11 +1463,12 @@ function Add-ToDraft {
         $cur = [string]$vp.Current.Value
         $sep = ''; if ($cur.Trim().Length -gt 0) { $sep = "`n`n" }
         $vp.SetValue($cur.TrimEnd() + $sep + $how)
-        $ok = ([string]$vp.Current.Value).Contains($how.Trim())
+        $ok = ([string]$vp.Current.Value -replace '\s+').Contains(($how -replace '\s+'))      # the box keeps its own line breaks
     } catch { Write-Log ('add to draft failed: ' + $_.Exception.Message) }
     if ($ok) { Set-Note 'Added to your message' 3000 }
     elseif (Copy-Text $how) { Set-Note 'Could not add it to the box, copied it instead' 5000 }
     else { Set-Note 'Could not add it to the box' 4000 }
+    return $ok
 }
 
 function Do-Switch([string]$family, [string]$effort, [string]$how) {
@@ -1637,6 +1527,8 @@ function Invoke-ChipAction([string]$tag) {
             if ($parts[0] -eq 'fable' -and $script:offRead -and $script:offModels -notcontains 'fable') { Set-Note 'Fable is not offered here' 4000 }
             elseif ((Do-Switch $parts[0] $parts[1] 'click') -and -not $script:offRead) { Read-Offered }
         }
+    } elseif ($tag -eq 'hatch') {
+        Switch-Hatch
     } elseif ($tag -eq 'memory') {
         Open-Memory
     } elseif ($tag -eq 'quiet') {
@@ -1657,26 +1549,14 @@ function Invoke-ChipAction([string]$tag) {
         if (-not ($res -and $res.paused -eq $true)) { Set-Note 'Could not pause Relay' 4000 $true }      # the next tick hides the chip
     } elseif ($tag -eq 'split:add') {
         Send-Event 'split_added' @{}
-        Add-ToDraft
+        if ($script:plan -and $script:plan.split) { [void](Add-ToDraft ([string]$script:plan.split.how)) }
     } elseif ($tag -eq 'split:copy') {
         if ($script:plan -and $script:plan.split -and (Copy-Text ([string]$script:plan.split.how))) { Set-Note 'Copied' 3000 $true }
         else { Set-Note 'Could not copy' 3000 $true }
     } elseif ($tag -like 'free:*') {
         Invoke-FreeAction $tag.Substring(5)
-    } elseif ($tag -like 'rate:*') {
-        $v = $tag.Substring(5); $r = $script:rating
-        if ($r) {
-            $script:rating = $null
-            if ($r.key) { $script:codeSkip[$r.key] = $true }
-            if ($v -eq 'dislike') {
-                $d = @{ to = $r.model; effort = $r.effort; value = 'bad'; surface = $r.surface }
-                if ($null -ne $r.task) { $d['task'] = $r.task }
-                if ($r.shownAt) { $d['ago_ms'] = [int]([DateTime]::Now - $r.shownAt).TotalMilliseconds }
-                Send-Event 'dislike' $d
-                $script:thanksUntil = [DateTime]::Now.AddMilliseconds(2000)
-            }
-            # 'close' sends nothing
-        }
+    } elseif ($tag -like 'human:*') {
+        Invoke-HumanAction $tag.Substring(6)
     }
     Tick-Refresh
 }
@@ -1770,8 +1650,8 @@ function Get-View {
         if ($table) { $head.buttons = @(@{ label = [string][char]0x00D7; name = 'Close'; tag = 'close'; primary = $false }) }
         $rows += $head
     }
-    $freeRow = Get-FreeRow       # rule 237: lit = listed first; dimmed = after the table, with the reason
-    if ($freeRow -and $freeRow.on) { $rows += $freeRow }
+    $freeRow = Get-FreeRow       # rule 237
+    if ($freeRow) { $rows += $freeRow }
     $noteOn = ($script:note -and [DateTime]::Now -lt $script:note.until)
     $quietChat = Test-QuietChat
     $quietBtn = @(@{ label = "Don't show this again for this chat"; name = 'Hide'; tag = 'quiet'; primary = $false })
@@ -1794,7 +1674,10 @@ function Get-View {
         }
         $rows += @{ kind = 'table'; table = $table; buttons = @() }
     }
-    if ($freeRow -and -not $freeRow.on) { $rows += $freeRow }
+    if ($script:hz.ready -and -not $script:closed) {
+        $rows += @{ kind = 'human'; text = ''; tip = "Rewrite Claude's last answer with your own ChatGPT so it sounds human"
+                    buttons = @(@{ label = 'Humanize'; name = 'Humanize'; tag = 'human:open'; primary = $false }) }
+    }
     if ($script:plan -and $script:mode -ne 'failed' -and -not $script:paused -and -not $script:closed) {
         $mp = $script:plan
         $sp = $mp.split
@@ -1839,9 +1722,14 @@ function Get-View {
                     $rows += @{ kind = 'info'; text = 'Picker:'; buttons = $pb }
                     $rows += @{ kind = 'info'; text = $pl; wrap = $true; buttons = @() }
                 }
+                $hb = @(@{ label = $(if ($script:hz.hidden) { 'Show Humanize' } else { 'Hide Humanize' }); tag = 'human:toggle'; primary = $false })
+                $ht = "The button for Claude's last answer."
+                if (-not $script:hz.ready) { $hb = @(@{ label = 'Open Humanize'; tag = 'human:open'; primary = $false }) + $hb; $ht = 'Humanize: makes a text sound human with your own ChatGPT.' }
+                $rows += @{ kind = 'info'; text = $ht; wrap = $true; buttons = $hb }
+                if ($script:hatch) { $rows += @{ kind = 'info'; text = 'The glass over the Stop button.'; buttons = @(@{ label = $(if ($script:hatchOff) { 'Cover Stop' } else { 'Uncover Stop' }); tag = 'hatch'; primary = $false }) } }
                 $pz = 'Start it again from Relay on the desktop.'
                 if ($noteOn -and $script:note.info -and $script:note.text -ceq 'Could not pause Relay') { $pz = $script:note.text }
-                $rows += @{ kind = 'info'; text = $pz; wrap = $true; buttons = @(@{ label = 'Pause Relay'; tag = 'pause'; primary = $false }) }
+                $rows += @{ kind = 'info'; text = $pz; buttons = @(@{ label = 'Pause Relay'; tag = 'pause'; primary = $false }) }
                 if ($sp -and $script:surface -ne 'code') {
                     $rows += @{ kind = 'info'; text = 'Helpers run only in the Code tab.'; buttons = @(@{ label = 'Copy'; tag = 'split:copy'; primary = $false }) }
                     if ($noteOn -and $script:note.info) { $rows += @{ kind = 'info'; text = $script:note.text; buttons = @() } }
@@ -1875,8 +1763,6 @@ function Get-GridCellName($c) {
     return $n
 }
 
-# ---- rating after a reply (rules 61, 65)
-
 # Relay paused (pause.py's file, next to the heartbeat): read each tick, so the chip goes and comes back at once.
 $script:pauseFile = Join-Path (Split-Path -Parent $AliveFile) 'pause.json'
 function Test-RelayPaused {
@@ -1899,67 +1785,12 @@ function Get-DoneCount {
     return $n
 }
 
-# Every finished reply in the Chat tab: one optional "Didn't like this answer?" line. Untouched or closed sends nothing.
-function Start-Rating($a) {
-    if ($script:paused) { return }
-    $ps = Get-ServerJson '/api/pause'
-    if ($ps -and $ps.paused -eq $true) { return }
-    $script:rating = @{ model = $a.model; effort = $a.effort; until = [DateTime]::Now.AddMilliseconds($RatingHideMs); surface = 'desktop'; key = ''; task = $null
-                        shownAt = [DateTime]::Now }
-}
-
-# Code tab: the Stop hook tells the server a reply finished; GET /rating_due says whether it is due. Shown below the box,
-# answered through /event with surface "code" (and the due item's task id when it has one). Untouched for RatingHideMs it
-# goes away and sends nothing; this helper then never shows that same due item again.
-function Poll-CodeRating {
-    $now = [DateTime]::Now
-    if ($script:rating -and $script:rating.surface -eq 'code' -and $now -ge $script:rating.until) {
-        $script:codeSkip[$script:rating.key] = $true; $script:rating = $null
-    }
-    if ($script:rating -or $script:paused -or $now -lt $script:codePollAt) { return }
-    $script:codePollAt = $now.AddMilliseconds($CodePollMs)
-    $due = Get-ServerJson '/rating_due'
-    if (-not $due -or $due.due -ne $true) { return }
-    $task = $null
-    if ($due.PSObject.Properties['task'] -and $null -ne $due.task -and ([string]$due.task) -match '^\d+$') { $task = [int]$due.task }
-    $key = [string]$due.session + '|' + [string]$due.model + '|' + [string]$task
-    if ($script:codeSkip.ContainsKey($key)) { return }
-    $eff = ''; if ($due.PSObject.Properties['effort'] -and $due.effort) { $eff = [string]$due.effort }
-    $script:rating = @{ model = [string]$due.model; effort = $eff; until = $now.AddMilliseconds($RatingHideMs); surface = 'code'; key = $key; task = $task }
-}
-
-# Called every tick in the Chat tab with the trimmed draft. A draft that becomes empty means a message was sent: the
-# model is the one selected now. When a new action button shows up under the last reply (two looks in a row), the reply
-# has finished. Read only: nothing is clicked or typed.
-function Update-Rating([string]$d) {
-    $now = [DateTime]::Now
-    if ($script:rating -and $now -ge $script:rating.until) { $script:rating = $null }   # untouched: nothing is sent
-    $had = $script:hadDraft
-    $script:hadDraft = ($d.Length -gt 0)
-    if ($had -and -not $script:hadDraft -and $script:cur -and @('haiku', 'sonnet', 'opus') -contains $script:cur.family) {
-        $n = Get-DoneCount
-        if ($n -ge 0) {
-            $script:armed = @{ model = $script:cur.family; effort = $script:cur.effort; base = $n; seen = 0; at = $now }
-            $script:armedCheckAt = $now.AddMilliseconds($RatingPollMs)
-        }
-    }
-    if ($script:armed -and $now -ge $script:armedCheckAt) {
-        $script:armedCheckAt = $now.AddMilliseconds($RatingPollMs)
-        if (($now - $script:armed.at).TotalMinutes -gt 10) { $script:armed = $null; return }
-        $n = Get-DoneCount
-        if ($n -lt 0) { return }
-        if ($n -gt $script:armed.base) { $script:armed.seen++ }
-        else { $script:armed.seen = 0; if ($n -lt $script:armed.base) { $script:armed.base = $n } }
-        if ($script:armed.seen -ge 2) { $a = $script:armed; $script:armed = $null; Start-Rating $a }
-    }
-}
-
 # ---------------------------------------------------------------- free answer (rule 237, Chat tab only)
 # /route says whether a free model may answer the draft (plan field free_answer, sent only while his switch is on: never
 # in a friend pack or the public copy, so there nothing here shows). The free brain (POST /free_brain, when the server has
 # it) adds why, and whether the answer needs the chat so far. Only his click on "Free answer" asks a free model
-# (POST /free_answer); the answer shows in the helper's own panel beside the composer, with Copy, "Ask Claude instead"
-# (closes only) and "Not good". Nothing is typed into the box, nothing is sent, no key is pressed (rule 122). Every call
+# (POST /free_answer); the answer shows in the helper's own panel beside the composer, with Copy and "Ask Claude instead"
+# (closes only). Nothing is typed into the box, nothing is sent, no key is pressed (rule 122). Every call
 # runs without waiting (rule 210): Complete-FreeBrain and Complete-FreeAnswer read them on later ticks.
 # The same rules and words as the extension's logic.js (normalizeFree, freeLine, normalizeBrain, brainWords, mergeBrain).
 $script:freeKinds = @('format', 'rewrite', 'summary', 'translate', 'define', 'explain', 'email', 'fact', 'brainstorm', 'reasoning', 'code_question', 'explain_error', 'followup')   # the last six: free_brain.FREE_KINDS
@@ -1967,8 +1798,8 @@ $script:freeTurnsMax = 6           # the last few visible turns, both sides
 $script:freeTurnChars = 2000       # each one cut to this
 $script:freeBrainRetryMs = 600000  # a Relay without the brain (404): not asked again for 10 minutes
 $script:free = @{ brainCall = $null; brainFor = ''; brain = $null; brainOffUntil = [DateTime]::MinValue; brainVerdict = ''
-                  open = $false; state = ''; call = $null; for = ''; text = ''; id = $null; by = ''; copy = 'Copy'; bad = $false
-                  sig = ''; rect = $null; verdicts = @(); turns = 0; row = '' }
+                  open = $false; state = ''; call = $null; for = ''; text = ''; id = $null; by = ''; copy = 'Copy'
+                  sig = ''; rect = $null; verdicts = @(); turns = 0 }
 if (-not $cfg.ContainsKey('free_private_rx')) { $cfg.free_private_rx = '(?i)incognito|temporary chat' }
 
 function Test-True($v) { return ($v -is [bool] -and $v) }
@@ -2004,34 +1835,18 @@ function ConvertTo-Brain($b) {
     return @{ verdict = [string]$b.verdict; kind = $kind; reason = $reason; pieces = $pieces; contextNeeded = $ctx; private = $private; offer = $offer }
 }
 
-function Get-BrainWords($br) {
-    if (-not $br) { return '' }
-    if ($br.verdict -eq 'free') { return 'Free: could go to free models' }
-    if ($br.verdict -eq 'part') {
-        if ($br.pieces -gt 0) { return 'Part: ' + $br.pieces + $(if ($br.pieces -eq 1) { ' piece' } else { ' pieces' }) + ' can go free' }
-        return 'Part: some of it can go free'
-    }
-    return 'Claude'
-}
-
 # The old offer with the brain's word laid over it (logic.js mergeBrain): the brain decides whether the button is lit.
 function Get-FreeMerged($base, $br) {
     if (-not $br) { return $base }
     if (-not $base) { $base = @{ eligible = $false; kind = $null; reason = ''; inr = $null } }
     $on = [bool]$br.offer
-    if ($br.private) { $reason = 'It holds private details, which stay on this PC.' }
-    elseif ($br.verdict -eq 'part') { $reason = (Get-BrainWords $br) + '. ' + $(if ($br.reason) { $br.reason } else { 'Claude answers the rest.' }) }
-    elseif ($br.reason) { $reason = $br.reason }
-    elseif ($on) { $reason = 'A free model can answer this.' }
-    else { $reason = 'Claude should answer this one.' }
+    $reason = $(if ($br.reason) { $br.reason } else { 'A free model can answer this.' })
     $kind = $null; if ($on) { $kind = $(if ($br.kind) { $br.kind } else { $base.kind }) }
     return @{ eligible = $on; kind = $kind; reason = $reason; inr = $(if ($on) { $base.inr } else { $null }); brain = $true; verdict = $br.verdict }
 }
 
-# The row's words (logic.js freeLine): @{ on; text }.
+# The row's hover text: the saving and the brain's reason.
 function Get-FreeLine($f) {
-    if (-not $f) { return $null }
-    if (-not $f.eligible) { return @{ on = $false; text = $(if ($f.reason) { $f.reason } else { 'Not a task a free model does well.' }) } }
     $cost = ''
     if ($null -ne $f.inr) {
         $fmt = $(if ([double]$f.inr -ge 1) { '0.0' } else { '0.00' })
@@ -2040,7 +1855,7 @@ function Get-FreeLine($f) {
     $note = $cost
     if ($f.brain) { $note = $(if ($cost) { $cost.Substring(0, 1).ToUpper() + $cost.Substring(1) + '. ' } else { '' }) + $f.reason }
     if (-not $note) { $note = 'A free model can do this.' }
-    return @{ on = $true; text = $note }
+    return $note
 }
 
 # A temporary (incognito) chat: its words never go to the brain or a free model.
@@ -2131,42 +1946,43 @@ function Merge-FreeBrain {
     } else { $script:plan.freeReq.Remove('prior_turns'); $fr.turns = 0 }
 }
 
-# The chip's row: lit (before the pick and the table) or dimmed with the reason (after the table). $null when none.
+# The chip's row, only when a free model can do this message: no row for Claude's own work, private words, or while the
+# free brain has not answered (owner, 28 Dec 2026). The saving and the reason are on hover.
 function Get-FreeRow {
     if ($script:surface -ne 'desktop' -or -not $script:plan -or -not $script:plan.free -or -not $script:plan.freeReq) { return $null }
     if ($script:paused -or $script:closed -or $script:mode -eq 'failed') { return $null }
-    $line = Get-FreeLine $script:plan.free
-    if (-not $line) { return $null }
-    $on = ($line.on -and -not $script:plan.freePrivate)
-    $text = $line.text
-    if ($line.on -and $script:plan.freePrivate) { $text = 'It holds private details, which stay on this PC.' }
-    return @{ kind = 'free'; on = $on; text = $text; tip = $text
-              buttons = @(@{ label = 'Free answer'; name = 'Free answer'; tag = 'free:open'; primary = $on; disabled = (-not $on) }) }
+    if ($script:plan.freePrivate -or $script:free.brainCall -or -not $script:plan.free.eligible) { return $null }
+    return @{ kind = 'free'; text = 'A free model can do this. Saves your Claude usage.'; tip = (Get-FreeLine $script:plan.free)
+              buttons = @(@{ label = 'Free answer'; name = 'Free answer'; tag = 'free:open'; primary = $true }) }
 }
 
 # ---- the answer panel: the helper's own never-activating window, beside the composer
-$script:freeForm = New-Object ChipForm
-$script:freeForm.Text = $ChipTitle + ' free answer'
-$script:freeForm.FormBorderStyle = 'None'
-$script:freeForm.ShowInTaskbar = $false
-$script:freeForm.StartPosition = 'Manual'
-$script:freeForm.BackColor = $script:sui.panel
-if ($InvisibleChip) { $script:freeForm.Opacity = 0 }
-$null = $script:freeForm.Handle
-$script:freeForm.Add_Paint({ param($s, $e)
-    try { $pen = New-Object System.Drawing.Pen($script:sui.line); $e.Graphics.DrawRectangle($pen, 0, 0, $s.Width - 1, $s.Height - 1); $pen.Dispose() } catch { }
-})
+function New-PanelForm([string]$title) {
+    $f = New-Object ChipForm
+    $f.Text = $title
+    $f.FormBorderStyle = 'None'
+    $f.ShowInTaskbar = $false
+    $f.StartPosition = 'Manual'
+    $f.BackColor = $script:sui.panel
+    if ($InvisibleChip) { $f.Opacity = 0 }
+    $null = $f.Handle
+    $f.Add_Paint({ param($s, $e)
+        try { $pen = New-Object System.Drawing.Pen($script:sui.line); $e.Graphics.DrawRectangle($pen, 0, 0, $s.Width - 1, $s.Height - 1); $pen.Dispose() } catch { }
+    })
+    return $f
+}
+$script:freeForm = New-PanelForm ($ChipTitle + ' free answer')
 
 function Open-FreeAnswer {
     $req = $null; if ($script:plan) { $req = $script:plan.freeReq }
     if (-not $req -or -not $script:plan.free -or -not $script:plan.free.eligible -or $script:plan.freePrivate) { return }
-    Close-FreeAnswer
+    Close-FreeAnswer; Close-Humanize
     $fr = $script:free
     $ask = @{ op = 'answer'; text = $req.text; pasted = $req.pasted; pasted_chars = $req.pasted_chars; first = $req.first; chat_tokens = $req.chat_tokens
               attachments = $req.attachments; current = $req.current; surface = 'desktop'; files = $req.files }
     if ($req.ContainsKey('prior_turns') -and @($req.prior_turns).Count -gt 0) { $ask.prior_turns = @($req.prior_turns) }
     $fr.open = $true; $fr.state = 'asking'; $fr.for = $script:lastDraft; $fr.text = 'Asking a free model...'
-    $fr.id = $null; $fr.by = ''; $fr.copy = 'Copy'; $fr.bad = $false; $fr.sig = ''
+    $fr.id = $null; $fr.by = ''; $fr.copy = 'Copy'; $fr.sig = ''
     $fr.call = Start-Route $ask '/free_answer' 90000
     if (-not $fr.call) { $fr.state = 'error'; $fr.text = 'Relay did not answer. Is it running?' }
 }
@@ -2205,72 +2021,84 @@ function Close-FreeAnswer {
     if ($script:freeForm.Visible) { $script:freeForm.Hide() }
 }
 
-function Build-FreePanel([int]$w) {
-    $f = $script:freeForm; $fr = $script:free
+# A panel's controls: title and cross, the text in a box that scrolls when it is long (nothing from a model is read as
+# markup), the buttons, a small line. $v = @{ title; close; text; color; buttons; foot }. Returns the height.
+$script:panelChars = 12000; $script:panelLines = 500      # Windows cannot draw a control over 32767 px high
+function Build-Panel($f, $v, [int]$w) {
     foreach ($c in @($f.Controls)) { $f.Controls.Remove($c); $c.Dispose() }
     $pad = Px 10; $y = Px 6; $inner = $w - 2 * $pad
     $bh = [Math]::Max((Px 22), (Get-TextH $script:font) + (Px 4))
     $th = [Math]::Max((Px 24), (Get-TextH $script:titleFont) + (Px 4))
-    $f.Controls.Add((New-Label 'Free answer' $script:titleFont $script:sui.text 'MiddleLeft' $pad $y ($inner - (Px 30)) $th))
-    $x = New-ChipButton @{ label = [string][char]0x00D7; name = 'Close'; tag = 'free:close' } $script:font $bh
+    $f.Controls.Add((New-Label $v.title $script:titleFont $script:sui.text 'MiddleLeft' $pad $y ($inner - (Px 30)) $th))
+    $x = New-ChipButton @{ label = [string][char]0x00D7; name = 'Close'; tag = $v.close } $script:font $bh
     $x.ForeColor = $script:sui.dim; $x.BackColor = $script:sui.panel; $x.FlatAppearance.BorderSize = 0; $x.Width = Px 22
     $x.Location = New-Object System.Drawing.Point(($w - $pad - $x.Width), ($y + [int](($th - $bh) / 2)))
     $f.Controls.Add($x)
     $y += $th + (Px 4)
-    # The answer: text only, in a box that scrolls when it is long (nothing from the model is read as markup).
-    $color = $script:sui.text; if ($fr.state -eq 'error') { $color = $script:sui.warn }; if ($fr.state -eq 'asking') { $color = $script:sui.dim }
-    $need = (Measure-Wrap $fr.text $script:font ($inner - (Px 20))).Height + (Px 6)
+    $shown = [string]$v.text; $foot = [string]$v.foot
+    if ($shown.Length -gt $script:panelChars) { $shown = $shown.Substring(0, $script:panelChars) }
+    $ln = $shown.Split("`n"); if ($ln.Count -gt $script:panelLines) { $shown = $ln[0..($script:panelLines - 1)] -join "`n" }
+    if ($shown.Length -lt ([string]$v.text).Length) { $shown += ' ...'; $foot = ('Only the start is shown here. The buttons use the whole text. ' + $foot).Trim() }
+    $need = (Measure-Wrap $shown $script:font ($inner - (Px 20))).Height + (Px 6)
     $boxH = [Math]::Min($need, (Px 340))
     $box = New-Object System.Windows.Forms.Panel
     $box.Location = New-Object System.Drawing.Point($pad, $y); $box.Size = New-Object System.Drawing.Size($inner, $boxH)
     $box.AutoScroll = ($need -gt $boxH); $box.BackColor = $script:sui.panel
     $lw = $inner; if ($need -gt $boxH) { $lw = $inner - (Px 20) }
-    $lab = New-Label $fr.text $script:font $color 'TopLeft' 0 0 $lw ((Measure-Wrap $fr.text $script:font $lw).Height + (Px 6))
+    $lab = New-Label $shown $script:font $v.color 'TopLeft' 0 0 $lw ((Measure-Wrap $shown $script:font $lw).Height + (Px 6))
     $lab.Name = 'answer'
     $box.Controls.Add($lab)
     $f.Controls.Add($box)
     $y += $boxH + (Px 6)
-    $btns = @()
-    if ($fr.state -eq 'ok') { $btns += @{ label = $fr.copy; name = 'Copy'; tag = 'free:copy'; primary = $true } }
-    if ($fr.state -ne 'asking') { $btns += @{ label = 'Ask Claude instead'; tag = 'free:claude' } }
-    if ($fr.state -eq 'ok' -and $null -ne $fr.id) { $btns += @{ label = $(if ($fr.bad) { 'Noted' } else { 'Not good' }); name = 'Not good'; tag = 'free:bad'; disabled = $fr.bad } }
     $bx = $pad
-    foreach ($b in $btns) {
+    foreach ($b in @($v.buttons)) {
         $btn = New-ChipButton $b $script:font $bh
         if ($bx + $btn.Width + $pad -gt $w -and $bx -gt $pad) { $y += $bh + (Px 4); $bx = $pad }
         $btn.Location = New-Object System.Drawing.Point($bx, $y); $btn.Cursor = [System.Windows.Forms.Cursors]::Default
         $f.Controls.Add($btn); $bx += $btn.Width + (Px 6)
     }
-    if ($btns.Count) { $y += $bh + (Px 4) }
-    if ($fr.state -eq 'ok') {
-        $by = 'From ' + $fr.by + '. Not sent to Claude.'
-        $bhgt = (Measure-Wrap $by $script:smallFont $inner).Height + (Px 2)
-        $f.Controls.Add((New-Label $by $script:smallFont $script:sui.dim 'TopLeft' $pad $y $inner $bhgt))
-        $y += $bhgt
+    if (@($v.buttons).Count) { $y += $bh + (Px 4) }
+    if ($foot) {
+        $fh = (Measure-Wrap $foot $script:smallFont $inner).Height + (Px 2)
+        $f.Controls.Add((New-Label $foot $script:smallFont $script:sui.dim 'TopLeft' $pad $y $inner $fh))
+        $y += $fh
     }
     return ($y + (Px 6))
 }
 
-# Beside the composer: to its right when there is room on that screen, else to its left, else just above it.
+# Beside the composer: to its right when there is room on that screen, else to its left, else just above it. Without a
+# composer in front ($compRect $null: he is in the browser) in the bottom right corner of the main screen.
+# $st (sig, h, rect) remembers what is built and where it is.
+function Show-Panel($f, $st, $v, $compRect) {
+    $w = Px 420; if ($compRect) { $w = [Math]::Min((Px 480), [Math]::Max((Px 320), [int]$compRect.Width)) }
+    $sig = $v.title + '|' + $v.text + '|' + (@($v.buttons | ForEach-Object { $_.label }) -join ',') + '|' + $v.foot + '|' + $w
+    if ($sig -cne $st.sig) { $st.h = Build-Panel $f $v $w; $st.sig = $sig; $st.rect = $null }
+    $h = $st.h; $gap = Px 8
+    if ($compRect) {
+        $under = New-Object System.Drawing.Rectangle([int]$compRect.Left, [int]$compRect.Top, [int]$compRect.Width, [int]$compRect.Height)
+        $area = [System.Windows.Forms.Screen]::FromRectangle($under).WorkingArea
+        $y = [int]$compRect.Bottom - $h
+        if ([int]$compRect.Right + $gap + $w -le $area.Right) { $x = [int]$compRect.Right + $gap }
+        elseif ([int]$compRect.Left - $gap - $w -ge $area.Left) { $x = [int]$compRect.Left - $gap - $w }
+        else { $x = [int]$compRect.Left; $y = [int]$compRect.Top - $h - $gap }
+    } else {
+        $under = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+        $x = $under.Right - $w - $gap; $y = $under.Bottom - $h - $gap
+    }
+    $x, $y = Get-OnScreen $x $y $w $h $under
+    $rect = @($x, $y, $w, $h)
+    if (-not $f.Visible) { $f.SetBounds($x, $y, $w, $h); $f.Show(); $st.rect = $rect }
+    elseif (-not $st.rect -or ($st.rect -join ',') -ne ($rect -join ',')) { $f.SetBounds($x, $y, $w, $h); $st.rect = $rect }
+}
+
 function Show-FreePanel($compRect) {
     $fr = $script:free
     if (-not $fr.open) { return }
-    $w = [Math]::Min((Px 480), [Math]::Max((Px 320), [int]$compRect.Width))
-    $sig = $fr.state + '|' + $fr.text + '|' + $fr.copy + '|' + $fr.bad + '|' + $fr.id + '|' + $fr.by + '|' + $w
-    if ($sig -ne $fr.sig) { $script:freeH = Build-FreePanel $w; $fr.sig = $sig; $fr.rect = $null }
-    $h = $script:freeH
-    $under = New-Object System.Drawing.Rectangle([int]$compRect.Left, [int]$compRect.Top, [int]$compRect.Width, [int]$compRect.Height)
-    $area = [System.Windows.Forms.Screen]::FromRectangle($under).WorkingArea
-    $gap = Px 8
-    $y = [int]$compRect.Bottom - $h
-    if ([int]$compRect.Right + $gap + $w -le $area.Right) { $x = [int]$compRect.Right + $gap }
-    elseif ([int]$compRect.Left - $gap - $w -ge $area.Left) { $x = [int]$compRect.Left - $gap - $w }
-    else { $x = [int]$compRect.Left; $y = [int]$compRect.Top - $h - $gap }
-    $x, $y = Get-OnScreen $x $y $w $h $under
-    $rect = @($x, $y, $w, $h)
-    $f = $script:freeForm
-    if (-not $f.Visible) { $f.SetBounds($x, $y, $w, $h); $f.Show(); $fr.rect = $rect }
-    elseif (-not $fr.rect -or ($fr.rect -join ',') -ne ($rect -join ',')) { $f.SetBounds($x, $y, $w, $h); $fr.rect = $rect }
+    $v = @{ title = 'Free answer'; close = 'free:close'; text = $fr.text; color = $script:sui.text; buttons = @(); foot = '' }
+    if ($fr.state -eq 'error') { $v.color = $script:sui.warn }; if ($fr.state -eq 'asking') { $v.color = $script:sui.dim }
+    if ($fr.state -eq 'ok') { $v.buttons += @{ label = $fr.copy; name = 'Copy'; tag = 'free:copy'; primary = $true }; $v.foot = 'From ' + $fr.by + '. Not sent to Claude.' }
+    if ($fr.state -ne 'asking') { $v.buttons += @{ label = 'Ask Claude instead'; tag = 'free:claude' } }
+    Show-Panel $script:freeForm $fr $v $compRect
 }
 
 function Invoke-FreeAction([string]$what) {
@@ -2279,7 +2107,243 @@ function Invoke-FreeAction([string]$what) {
     elseif ($what -eq 'close' -or $what -eq 'claude') { Close-FreeAnswer }       # Ask Claude instead only closes the panel
     elseif ($what -eq 'copy' -and $fr.state -eq 'ok') {
         if (Copy-Text $fr.text) { $fr.copy = 'Copied'; Send-FreeVerdict 'copied' } else { $fr.copy = 'Could not copy' }
-    } elseif ($what -eq 'bad' -and $fr.state -eq 'ok' -and -not $fr.bad) { Send-FreeVerdict 'not_good'; $fr.bad = $true }
+    }
+}
+
+# ---------------------------------------------------------------- Humanize (rule 247, docs/2026-12-28-humanize-design.md)
+# His click on "Humanize" reads Claude's last answer (ChatCapture.ps1's page reader, read only), hands it to the Relay
+# server (POST /humanize/job, memory only) and opens the ChatGPT address it gives; the extension types it there. What he
+# picks in ChatGPT comes back through GET /humanize/result into the helper's own never-activating panel. Nothing is sent to
+# Claude and no key is pressed (rule 122). The text is never logged, saved, put in the state file or posted to /chat_turn.
+$HumanizeFile = [System.IO.Path]::Combine([string](Split-Path -Parent $RatedFile), 'deskhelper_humanize.json')
+$script:hz = @{ seen = $false; hidden = $false; ready = $false; draft = ''; lookAt = [DateTime]::MinValue
+                open = $false; state = ''; why = ''; note = ''; text = ''; call = $null; copy = 'Copy'; put = 'Put in message box'
+                id = ''; message = ''; pasted = $false; openAt = [DateTime]::MinValue; poll = $null; pollAt = [DateTime]::MinValue
+                fails = 0; n = 0; sig = ''; h = 0; rect = $null }
+try {
+    if (Test-Path -LiteralPath $HumanizeFile) {
+        $j = [System.IO.File]::ReadAllText($HumanizeFile) | ConvertFrom-Json
+        $script:hz.seen = ($j.seen -eq $true); $script:hz.hidden = ($j.hidden -eq $true)
+    }
+} catch { }
+$script:humanForm = New-PanelForm ($ChipTitle + ' humanize')
+
+function Save-Humanize([bool]$seen, [bool]$hidden) {
+    $hz = $script:hz
+    $hz.seen = $seen; $hz.hidden = $hidden; $hz.lookAt = [DateTime]::MinValue
+    if ($hidden) { $hz.ready = $false }
+    try { [System.IO.File]::WriteAllText($HumanizeFile, (@{ seen = $seen; hidden = $hidden } | ConvertTo-Json -Compress), (New-Object System.Text.UTF8Encoding($false))) }
+    catch { Write-Log ('saving the Humanize choice failed: ' + $_.Exception.GetType().Name) }
+}
+
+# Is the chat's last message a finished answer? Looked at every few seconds, less often when the page is slow to read.
+function Update-HumanButton([string]$d) {
+    $hz = $script:hz; $now = [DateTime]::Now
+    if ($hz.hidden -or -not $script:readerOn -or $script:surface -ne 'desktop') { $hz.ready = $false; return }     # the Code tab has no message rows to find
+    if (-not $d -and $hz.draft) { $hz.ready = $false; $hz.lookAt = $now.AddMilliseconds($RatingPollMs) }      # a message was just sent
+    $hz.draft = $d
+    if ($now -lt $hz.lookAt) { return }
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $hz.ready = $false
+    $b = Read-CaptureButtons
+    if ($b -and -not $b.stop) {
+        $rows = Get-CaptureRows
+        if ($rows -and $rows[-1].n -eq $rows[-1].of) {
+            $t = $rows[-1].el.FindFirst($TS::Descendants, $PC::new($AE::ControlTypeProperty, $CT::Text))      # the screen-reader heading
+            $hz.ready = [bool]($t -and [string]$t.Current.Name -match [string]$cfg.capture_reply_rx)
+        }
+    }
+    $hz.lookAt = [DateTime]::Now.AddMilliseconds([Math]::Max(2 * $RatingPollMs, 10 * $sw.ElapsedMilliseconds))
+}
+
+# Claude's whole last answer: every part of it, back to the message it answers. '' when any part is missing or unclear
+# (half an answer is never sent), $null while Claude is still writing.
+function Read-LastAnswer {
+    if (-not $script:readerOn -or -not $script:root) { return '' }
+    $b = Read-CaptureButtons
+    if (-not $b) { return '' }
+    if ($b.stop) { return $null }
+    $rows = Get-CaptureRows
+    if (-not $rows -or $rows[-1].n -ne $rows[-1].of) { return '' }
+    $parts = @()
+    for ($i = $rows.Count - 1; $i -ge 0; $i--) {
+        if ($i -lt $rows.Count - 1 -and $rows[$i].n -ne $rows[$i + 1].n - 1) { return '' }
+        $row = Read-CaptureRow $rows[$i].el
+        if (-not $row -or -not $row.who) { return '' }
+        if ($row.who -eq 'user') { return (($parts | Where-Object { $_ }) -join "`n").Trim() }
+        if ($row.open) { return '' }
+        $parts = @($row.text) + $parts
+    }
+    return ''
+}
+
+# Passwords, keys and card numbers: the shapes of ext/logic.js hasSecret.
+$script:secretRx = @(
+    '(?i)(?<!\w)(?:sk-[\w-]{16,}|[srp]k_(?:live|test)_\w{8,}|aiza[\w-]{20,}|aq\.[\w-]{40,}|gsk_\w{12,}|gh[pousr]_\w{20,}|github_pat_\w{20,}|glpat-[\w-]{12,}|xox[abprs]-[\w-]{8,}|(?:akia|asia)[0-9a-z]{12,}|hf_\w{20,}|npm_\w{20,}|eyj[\w-]{8,}\.eyj[\w-]{8,})'
+    '-----BEGIN [A-Z ]*PRIVATE KEY'
+    '(?i)(?<!\w)bearer\s+(?=[\w.~+/-]*\d)[\w.~+/-]{16,}'
+    '(?i)[a-z][\w+.-]{0,20}://[^\s:/@]+:[^\s@/]+@'      # bounded: * took 2 minutes on a long text without spaces
+    '(?i)(?:api[_ -]?key|access[_ -]?key|secret(?:[_ -]?key)?|private[_ -]?key|token|password|passwd|passcode|pwd)["''`*]*\s*(?:[:=]|\bis\b)\s*["''`*]*(?=[^\s"''`<>(){}]*\d)[^\s"''`<>(){}]{6,}'
+    '(?i)(?<!\w)(?:pin|otp|cvv|cvc)["''`*]*\s*(?:[:=]|\bis\b)\s*["''`*]*\d{3,8}(?!\d)')
+function Test-Secret([string]$t) {
+    foreach ($rx in $script:secretRx) { if ($t -cmatch $rx) { return $true } }
+    foreach ($m in [regex]::Matches($t, '(?<![\d.])[2-6](?:[ -]?[0-9]){12,18}(?![\d.]?\d)')) {
+        $d = $m.Value -replace '\D', ''; $sum = 0
+        for ($i = 0; $i -lt $d.Length; $i++) { $v = [int][string]$d[$d.Length - 1 - $i] * (1 + $i % 2); if ($v -gt 9) { $v -= 9 }; $sum += $v }
+        if ($sum % 10 -eq 0) { return $true }
+    }
+    return $false
+}
+
+# Only a ChatGPT address, with no space, quote or shell character. Tests (-OpenFile) get it in a file; nothing is started.
+function Open-ChatGpt([string]$addr) {
+    if ($addr -cnotmatch '^https://chatgpt\.com/' -or $addr -match '[\s"''<>|^`&]') { return $false }
+    try {
+        if ($OpenFile) { [System.IO.File]::AppendAllText($OpenFile, $addr + "`n", (New-Object System.Text.UTF8Encoding($false))) } else { Start-Process -FilePath $addr }
+        return $true
+    } catch { Write-Log 'humanize: could not open ChatGPT'; return $false }
+}
+
+# Forgets the request ($why: what to say, unless an answer is already on show).
+function Stop-HumanJob([string]$why = '') {
+    $hz = $script:hz
+    foreach ($c in @($hz.call, $hz.poll)) { if ($c) { try { $c.cts.Cancel() } catch { } } }
+    $hz.call = $null; $hz.poll = $null; $hz.id = ''; $hz.message = ''; $hz.note = ''
+    if ($hz.state -ne 'done') { $hz.text = '' }
+    if ($why -and $hz.state -ne 'done') { $hz.state = 'error'; $hz.why = $why }
+}
+
+function Close-Humanize {
+    $hz = $script:hz
+    Stop-HumanJob
+    $hz.open = $false; $hz.state = ''; $hz.text = ''; $hz.sig = ''; $hz.rect = $null
+    if ($script:humanForm.Visible) { $script:humanForm.Hide() }
+}
+
+function Send-Humanize([string]$text, [bool]$sure = $false) {
+    $hz = $script:hz
+    $hz.state = 'asking'
+    Stop-HumanJob
+    if ($text.Length -gt 100000) { Stop-HumanJob 'This text is too long for one ChatGPT message (over 100,000 characters).'; return }
+    if (-not $sure -and (Test-Secret $text)) { $hz.state = 'secret'; $hz.text = $text; return }
+    $hz.call = Start-Route @{ text = $text } '/humanize/job' 10000
+    if (-not $hz.call) { Stop-HumanJob 'Relay did not answer. Is it running?' }
+}
+
+function Send-LastAnswer {
+    $t = Read-LastAnswer
+    if ($t) { Send-Humanize $t; return }
+    $script:hz.state = $(if ($null -eq $t) { 'writing' } else { 'unread' })
+    Stop-HumanJob
+}
+
+# Every tick, also while the browser is in front: the server's answers, the 12 second fallback, the panel.
+function Update-Humanize {
+    $hz = $script:hz; $now = [DateTime]::Now
+    if (-not $hz.open) { return }
+    if ($hz.call -and $hz.call.task.IsCompleted) {
+        $got = Read-Reply $hz.call; $hz.call = $null; $d = $got.data
+        if ($got.status -eq 403) { Stop-HumanJob 'Relay is paused or not activated. Nothing was sent.' }
+        elseif ($got.status -eq 404) { Stop-HumanJob 'This Relay has no Humanize yet. Update Relay, then try again.' }
+        elseif (-not $d -or -not ($d.id -is [string]) -or -not ($d.url -is [string]) -or -not ($d.message -is [string])) { Stop-HumanJob 'Relay did not answer. Is it running?' }
+        elseif (-not (Open-ChatGpt $d.url)) { Stop-HumanJob 'Relay could not open ChatGPT. Nothing was sent.' }
+        else { $hz.id = $d.id; $hz.message = $d.message; $hz.state = 'waiting'; $hz.pasted = $false; $hz.openAt = $now; $hz.pollAt = $now; $hz.fails = 0; $hz.n = 0 }
+    }
+    if ($hz.poll -and $hz.poll.task.IsCompleted) {
+        $got = Read-Reply $hz.poll; $hz.poll = $null; $d = $got.data
+        if ($got.status -eq 404) { Stop-HumanJob 'This request has expired. Click Humanize again.' }
+        elseif (-not $d) { $hz.fails++; if ($hz.fails -ge 5) { Stop-HumanJob 'Relay did not answer. Is it running?' } }
+        else {
+            $hz.fails = 0
+            if ($d.text -is [string] -and $d.text -and [int]$d.n -gt $hz.n) {      # the newest one he chose
+                $hz.n = [int]$d.n; $hz.text = $d.text; $hz.state = 'done'; $hz.copy = 'Copy'; $hz.put = 'Put in message box'
+            } elseif ($hz.state -ne 'done' -and @('waiting', 'picked', 'signin', 'sent', 'failed') -ccontains [string]$d.state) { $hz.state = [string]$d.state }
+        }
+    }
+    if ($hz.id) {
+        if (($now - $hz.openAt).TotalMinutes -ge 30) { Stop-HumanJob 'Nothing came back from ChatGPT in 30 minutes. Click Humanize again.' }
+        elseif (-not $hz.poll -and $now -ge $hz.pollAt) {
+            $hz.pollAt = $now.AddMilliseconds(1500)
+            $hz.poll = Start-Get ('/humanize/result?id=' + [Uri]::EscapeDataString($hz.id)) 5000
+        }
+        # No extension in that browser, or it could not type: he pastes the request himself.
+        if (-not $hz.pasted -and ($hz.state -eq 'failed' -or ($hz.state -eq 'waiting' -and ($now - $hz.openAt).TotalSeconds -ge 12))) { $hz.pasted = Copy-Text $hz.message }
+    }
+    Show-HumanPanel
+}
+
+function Show-HumanPanel {
+    $hz = $script:hz
+    if (-not $hz.open) { return }
+    $v = @{ title = 'Humanize'; close = 'human:close'; text = ''; color = $script:sui.text; buttons = @(); foot = $hz.note }
+    $clip = @{ label = 'Use copied text'; tag = 'human:clip' }
+    switch ($hz.state) {
+        'first' {
+            $v.text = 'Humanize opens ChatGPT in a new tab and asks it to make this answer sound more human. It uses your own ChatGPT account, free or paid. The text goes to OpenAI.'
+            $v.buttons = @(@{ label = 'Continue'; tag = 'human:continue'; primary = $true }, @{ label = 'Hide this button'; tag = 'human:hide' })
+        }
+        'hidden' {
+            $v.text = 'The button is hidden. To show it again later: type a message, open Info on the Relay chip and press Show Humanize.'
+            $v.buttons = @(@{ label = 'Show it again'; tag = 'human:show' })
+        }
+        'secret' {
+            $v.text = 'This text seems to hold a password, a key or a card number. It would go to ChatGPT (OpenAI). Send it anyway?'
+            $v.color = $script:sui.warn
+            $v.buttons = @(@{ label = 'Send it anyway'; tag = 'human:sure' }, @{ label = 'Cancel'; tag = 'human:close'; primary = $true }, $clip)
+        }
+        'unread' { $v.text = 'Relay could not read the answer. Copy it in Claude, then click Use copied text.'; $clip.primary = $true; $v.buttons = @($clip) }
+        'writing' { $v.text = 'Claude is still writing. Click Humanize again when the answer has finished.'; $v.buttons = @($clip) }
+        'asking' { $v.text = 'Opening ChatGPT...'; $v.color = $script:sui.dim }
+        'picked' { $v.text = 'Relay is typing your text in ChatGPT.'; $v.buttons = @($clip) }
+        'signin' { $v.text = 'Sign in to ChatGPT and Relay will carry on.'; $v.buttons = @($clip) }
+        'sent' { $v.text = 'Sent. When you like an answer in ChatGPT, click "Use in Claude" under it and it shows here.'; $v.buttons = @($clip) }
+        'done' {
+            $v.title = 'Human version'; $v.text = $hz.text
+            $v.buttons = @(@{ label = $hz.put; name = 'Put in message box'; tag = 'human:put'; primary = $true }, @{ label = $hz.copy; name = 'Copy'; tag = 'human:copy' }, $clip, @{ label = 'Close'; tag = 'human:close' })
+        }
+        'error' { $v.text = $hz.why; $v.color = $script:sui.warn; $v.buttons = @($clip) }
+        default {      # waiting, failed
+            $v.text = 'ChatGPT is opening. Relay types your text there.'; $v.buttons = @($clip)
+            if ($hz.pasted) { $v.text = 'ChatGPT is open. Press Ctrl+V there, then Enter.' }
+        }
+    }
+    if (@('picked', 'sent') -ccontains $hz.state -and ([DateTime]::Now - $hz.openAt).TotalMilliseconds -ge $HumanSlowMs) {
+        $v.text = 'Nothing has come back from ChatGPT yet. Look at its tab: if there is an answer, click "Use in Claude" under it. If not, click Humanize again.'
+    }
+    $r = $null
+    if ($script:front -and $script:composerEl) { try { $r = $script:composerEl.Current.BoundingRectangle; if ($r.IsEmpty) { $r = $null } } catch { $r = $null } }
+    Show-Panel $script:humanForm $hz $v $r
+}
+
+function Get-CopiedText {
+    try {
+        if ($ClipFile) { if (Test-Path -LiteralPath $ClipFile) { return [System.IO.File]::ReadAllText($ClipFile) }; return '' }
+        return [System.Windows.Forms.Clipboard]::GetText()
+    } catch { return '' }
+}
+
+function Invoke-HumanAction([string]$what) {
+    $hz = $script:hz
+    switch ($what) {
+        'open' {
+            Close-FreeAnswer
+            $hz.open = $true
+            if ($hz.seen) { Send-LastAnswer } else { $hz.state = 'first'; Stop-HumanJob }
+        }
+        'continue' { Save-Humanize $true $false; Send-LastAnswer }
+        'hide' { Save-Humanize $true $true; $hz.state = 'hidden' }
+        'show' { Save-Humanize $true $false; Close-Humanize }
+        'toggle' { Save-Humanize $hz.seen (-not $hz.hidden) }
+        'sure' { if ($hz.state -eq 'secret') { Send-Humanize $hz.text $true } }
+        'clip' {
+            $t = (Get-CopiedText).Trim()
+            if (-not $t -or $t -ceq $hz.message.Trim()) { $hz.note = 'There is no copied text. Copy the answer in Claude first.' } else { Send-Humanize $t }      # not Relay's own request once more
+        }
+        'copy' { $hz.copy = $(if (Copy-Text $hz.text) { 'Copied' } else { 'Could not copy' }) }
+        'put' { $hz.put = $(if (Add-ToDraft $hz.text) { 'Added' } else { 'Copied instead' }) }
+        'close' { Close-Humanize }
+    }
+    Show-HumanPanel
 }
 
 function Tick-Refresh {
@@ -2293,20 +2357,13 @@ function Tick-Refresh {
     # Relay Memory's search button is its own small window (Update-Dock), no longer a line of this chip (13 Dec 2026).
     $script:viewText = (@($v.rows | ForEach-Object { $_.text }) | Where-Object { $_ }) -join ' | '
     $script:layout = @($v.rows | ForEach-Object { $_.kind })
-    $script:chipMini = $false
     if ($v.rows.Count -gt 0 -and -not $rect.IsEmpty) {
         Show-Chip $v $rect
         if ($script:plan -and @($script:layout | Where-Object { $_ -eq 'table' -or $_ -eq 'pick' }).Count) {
             $script:seenPick = ''; if (@('haiku', 'sonnet', 'opus') -contains $script:plan.rec) { $script:seenPick = [string]$script:plan.rec }
         }
     } else { Hide-Chip }
-    $script:free.row = ''
-    $fro = @($v.rows | Where-Object { $_.kind -eq 'free' })[0]
-    if ($fro -and $script:chipShown) { $script:free.row = $(if ($fro.on) { 'lit' } else { 'dim' }) }
     if ($script:free.open -and -not $rect.IsEmpty) { Show-FreePanel $rect }
-    $pv = $null
-    if (-not $rect.IsEmpty) { $pv = Get-PillView }
-    if ($pv) { Show-Pill $pv $rect } else { Hide-Pill }
 }
 
 # Asks for the pick and returns at once; Complete-Query applies the answer on a later tick. $quiet: a retry after a
@@ -2326,7 +2383,7 @@ function Do-Query([string]$draft, $compRect, [bool]$fast = $false, [bool]$quiet 
     }
     $curFam = $null
     if ($script:cur -and @('haiku', 'sonnet', 'opus', 'fable') -contains $script:cur.family) { $curFam = $script:cur.family }
-    $text = $draft; if ($text.Length -gt 50000) { $text = $text.Substring(0, 50000) }
+    $text = Get-KeyText $draft; if ($text.Length -gt 50000) { $text = $text.Substring(0, 50000) }
     $att = Get-Attachments $compRect       # rule 76: pasted blocks and files, fail soft (a thumbnail without a name counts as a typical file)
     $script:lastAttach = @{ pasted_chars = $att.pasted_chars; files = @($att.files).Count; attachments = $att.count }
     $body = @{ text = $text; first = $first; current = $curFam; chat_tokens = [int]$scan.tokens; attachments = [int]$att.count
@@ -2340,6 +2397,14 @@ function Do-Query([string]$draft, $compRect, [bool]$fast = $false, [bool]$quiet 
     if (-not $script:pending.call) { Complete-Query $draft }    # it could not even start: the same as no answer, now
 }
 
+# Not the final answer yet: keep the loading words and ask again, twice at most for one draft. $false: no more asks.
+function Request-Again([string]$draft) {
+    if ($script:lateFor -ne $draft) { $script:lateFor = $draft; $script:lateAsks = 0 }
+    if ($script:lateAsks -ge 2) { return $false }
+    $script:lateAsks++; $script:queried = $draft; $script:lateAt = [DateTime]::Now.AddMilliseconds($LateMs)
+    return $true
+}
+
 # The answer has come (or failed): apply it, unless the box changed meanwhile ($d: the draft now). Every tick calls it.
 function Complete-Query([string]$d) {
     $p = $script:pending
@@ -2351,7 +2416,9 @@ function Complete-Query([string]$d) {
     }
     if ($p.call -and -not $p.call.task.IsCompleted) { return }
     $script:pending = $null
+    $slow = ($p.call -and $p.call.task.IsCanceled)      # no answer in time: the server is there, only busy
     $r = Read-Route $p.call
+    if ($slow -and -not $p.fast -and -not $script:held -and (Request-Again $d)) { return }
     Use-Route $p.draft $r $p.fast $p.first $p.isChat $p.curFam $p.tokens $p.body
 }
 
@@ -2361,8 +2428,8 @@ function Use-Route([string]$draft, $r, [bool]$fast, [bool]$first, [bool]$isChat,
         if (-not $r -or -not $r.rec -or ($r.PSObject.Properties['paused'] -and $r.paused -eq $true)) { return }   # stay quiet, the full call decides
     }
     if ($r -and $r.PSObject.Properties['paused'] -and $r.paused -eq $true) {
-        # Paused: show nothing, send no draft, ask no rating.
-        $script:paused = $true; $script:routeOk = 'paused'; $script:plan = $null; $script:queried = $draft; $script:rating = $null
+        # Paused: show nothing, send no draft.
+        $script:paused = $true; $script:routeOk = 'paused'; $script:plan = $null; $script:queried = $draft
         return
     }
     if (-not $r -or -not $r.rec) {
@@ -2378,12 +2445,11 @@ function Use-Route([string]$draft, $r, [bool]$fast, [bool]$first, [bool]$isChat,
     if (-not $fast) {
         $script:queried = $draft
         $draftEffort = ''; if ($script:cur) { $draftEffort = [string]$script:cur.effort }
-        Send-Draft $draft $curFam $draftEffort $tokens
+        Send-Draft (Get-KeyText $draft) $curFam $draftEffort $tokens
         # Opus is still reading this text on the server: keep loading and ask again. After two more asks the pick in hand is final.
         $hq = $null; if ($r.PSObject.Properties['haiku'] -and $r.haiku) { $hq = $r.haiku }
         if ($hq -and $hq.PSObject.Properties['opus'] -and [string]$hq.opus -eq 'late') {
-            if ($script:lateFor -ne $draft) { $script:lateFor = $draft; $script:lateAsks = 0 }
-            if ($script:lateAsks -lt 2) { $script:lateAsks++; $script:lateAt = [DateTime]::Now.AddMilliseconds($LateMs); $final = $false }
+            if (Request-Again $draft) { $final = $false }
         }
     }
     $rec = ([string]$r.rec).ToLower()
@@ -2440,7 +2506,7 @@ function Use-Route([string]$draft, $r, [bool]$fast, [bool]$first, [bool]$isChat,
     # Rule 237: the Free answer button (Chat tab only; the field comes only while his switch is on). What his click sends
     # is the same draft this pick read.
     $plan.free = $null; $plan.freeReq = $null; $plan.freePrivate = $false; $plan.freeFor = ''
-    if ($isChat -and $body -and $r.PSObject.Properties['free_answer'] -and $r.free_answer) {
+    if ($isChat -and $body -and $body.text -and $r.PSObject.Properties['free_answer'] -and $r.free_answer) {
         $fo = ConvertTo-FreeOffer $r.free_answer
         if ($fo) {
             $plan.freeBase = $fo; $plan.free = $fo; $plan.freeFor = $draft; $plan.freePrivate = (Test-PrivateChat)
@@ -2498,7 +2564,8 @@ function ConvertTo-Cell($g) {
 
 function Set-Idle([string]$why) {
     $script:front = $false; $script:idleWhy = $why; $script:viewText = ''; $script:spin = $false
-    Hide-Chip; Hide-Pill; Close-FreeAnswer
+    if ($script:hatch) { $script:hatch.Off() }
+    Hide-Chip; Close-FreeAnswer
 }
 $script:errRun = 0
 $script:fastFor = ''
@@ -2509,8 +2576,9 @@ function Tick {
     $h = Get-FrontTarget
     # Relay Memory works also while Relay is paused: its status, the Alt+M key and the search window are looked after first.
     try { Update-Memory $h } catch { Write-Log ('relay memory failed: ' + $_.Exception.GetType().Name) }    # never the words
+    try { Update-Humanize } catch { Write-Log ('humanize failed: ' + $_.Exception.GetType().Name) }    # never the text
     if (Test-RelayPaused) {
-        $script:paused = $true; $script:filePaused = $true; $script:rating = $null; $script:codeOk = $false
+        $script:paused = $true; $script:filePaused = $true; $script:codeOk = $false
         if ($script:lastDraft -ne '' -or $script:plan) { Reset-Draft }
         Set-Idle 'paused'; return
     }
@@ -2525,44 +2593,46 @@ function Tick {
     $draft = Get-Draft
     $script:codeOk = ($tab -eq 'code' -and $null -ne $draft)
     if ($null -eq $draft) { Set-Idle 'nocomposer'; return }
+    if ($script:hatch -and -not $script:hatchOff) { $script:hatch.Watch($script:composerEl, $(if ($script:page) { $script:page } else { $script:root }), $h) }
     $d = $draft.Trim()
+    if (-not $d -and $script:box) { $script:filesAt = [DateTime]::MinValue }      # just sent: its files are gone too
+    $k = $d + (Get-FileSig $script:composerEl.Current.BoundingRectangle)
     Update-Sent $d
-    if ($tab -eq 'chat') { Update-Rating $d } else { Poll-CodeRating }
     if ($script:captureOn -and $tab -eq 'chat') {
         try { Update-Capture $d } catch { $script:cap = $null; Write-Log ('chat capture failed: ' + $_.Exception.GetType().Name) }   # never the text
     }
-    if ($script:rating -and $script:rating.surface -eq 'desktop' -and [DateTime]::Now -ge $script:rating.until) { $script:rating = $null }
-    Complete-Query $d
-    Complete-FreeBrain $d
+    try { Update-HumanButton $d } catch { $script:hz.ready = $false; Write-Log ('humanize button failed: ' + $_.Exception.GetType().Name) }
+    Complete-Query $k
+    Complete-FreeBrain $k
     Complete-FreeAnswer
-    if ($script:free.open -and ($tab -ne 'chat' -or $d -ne $script:free.for)) { Close-FreeAnswer }   # its draft is gone
+    if ($script:free.open -and ($tab -ne 'chat' -or $k -ne $script:free.for)) { Close-FreeAnswer }   # its draft is gone
     $c = $script:composerEl
     $now = [DateTime]::Now
     $busy = [bool]$script:pending      # one /route call at a time
-    if ($script:lateFor -eq $d -and $d -eq $script:queried -and $now -ge $script:lateAt -and $script:lateAt -ne [DateTime]::MinValue -and $script:mode -eq 'pick' -and -not $script:closed) {
+    if ($script:lateFor -eq $k -and $k -eq $script:queried -and $now -ge $script:lateAt -and $script:lateAt -ne [DateTime]::MinValue -and $script:mode -eq 'pick' -and -not $script:closed) {
         $script:lateAt = [DateTime]::MinValue; $script:queried = ''      # the full query runs again below; the chip keeps loading
     }
-    if ($d.Length -lt 3) {
+    if ($k.Length -lt 3) {
         if ($script:lastDraft -ne '' -or $script:plan -or $script:mode -ne 'pick') { Reset-Draft }
         $script:routeOk = ''; $script:spin = $false
-    } elseif ($d -ne $script:lastDraft) {
+    } elseif ($k -ne $script:lastDraft) {
         # Rule 70: still changing. Spinner, no call; the clock for settle_ms restarts with every change.
-        $script:lastDraft = $d; $script:lastChangeAt = $now
+        $script:lastDraft = $k; $script:lastChangeAt = $now; $script:retryAt = [DateTime]::MinValue
         $script:queried = ''; $script:fastFor = ''; $script:plan = $null; $script:closed = $false; $script:infoOpen = $false
         $script:held = $null; $script:lateFor = ''; $script:lateAt = [DateTime]::MinValue
         if ($script:mode -ne 'pick') { $script:mode = 'pick'; $script:prev = $null }     # the "Switched" notice ends with the draft (rule 83)
-    } elseif (-not $busy -and $QuickMs -gt 0 -and $QuickMs -lt $SettleMs -and $d -ne $script:queried -and $d -ne $script:fastFor -and $script:mode -eq 'pick' -and $now -ge $script:retryAt -and
+    } elseif (-not $busy -and $QuickMs -gt 0 -and $QuickMs -lt $SettleMs -and $k -ne $script:queried -and $k -ne $script:fastFor -and $script:mode -eq 'pick' -and $now -ge $script:retryAt -and
              ($now - $script:lastChangeAt).TotalMilliseconds -ge $QuickMs -and ($now - $script:lastChangeAt).TotalMilliseconds -lt $SettleMs) {
         # After a short quiet the instant offline pick is fetched as a stand-in; only the full answer is shown (rule 244).
-        Do-Query $d $c.Current.BoundingRectangle $true
-    } elseif (-not $busy -and $d -ne $script:queried -and $script:mode -eq 'pick' -and $now -ge $script:retryAt -and ($now - $script:lastChangeAt).TotalMilliseconds -ge $SettleMs) {
+        Do-Query $k $c.Current.BoundingRectangle $true
+    } elseif (-not $busy -and $k -ne $script:queried -and $script:mode -eq 'pick' -and $now -ge $script:retryAt -and ($now - $script:lastChangeAt).TotalMilliseconds -ge $SettleMs) {
         $rect = $c.Current.BoundingRectangle
-        Do-Query $d $rect $false (-not $script:spin)     # working words only over the waiting words: a silent retry after a failure stays silent
+        Do-Query $k $rect $false (-not $script:spin)     # working words only over the waiting words: a silent retry after a failure stays silent
     }
     $pq = $script:pending
-    $again = ($script:lateAt -ne [DateTime]::MinValue -and $script:lateFor -eq $d -and $script:mode -eq 'pick' -and -not $script:closed)     # between two asks: still loading
-    $script:working = [bool](($pq -and -not $pq.fast -and $pq.draft -eq $d) -or $again)
-    $script:spin = ($d.Length -ge 3 -and ($again -or $d -ne $script:queried) -and $script:mode -eq 'pick' -and [DateTime]::Now -ge $script:retryAt -and
+    $again = ($script:lateAt -ne [DateTime]::MinValue -and $script:lateFor -eq $k -and $script:mode -eq 'pick' -and -not $script:closed)     # between two asks: still loading
+    $script:working = [bool](($pq -and -not $pq.fast -and $pq.draft -eq $k) -or $again)
+    $script:spin = ($k.Length -ge 3 -and ($again -or $k -ne $script:queried) -and $script:mode -eq 'pick' -and [DateTime]::Now -ge $script:retryAt -and
                     -not ($pq -and $pq.quiet))
     Tick-Refresh
 }
@@ -2601,8 +2671,8 @@ function Get-TableStyle {
     return @{ cells = $cells; largest_other_pt = $other }
 }
 
-# State file only (tests): every live control whose text does not fit it, that reaches outside its window (the chip or the
-# dislike line), or that lies on another control.
+# State file only (tests): every live control whose text does not fit it, that reaches outside its window, or that lies on
+# another control.
 function Get-Clipped($form, [bool]$shown) {
     if (-not $shown) { return $null }
     $bad = @()
@@ -2638,26 +2708,28 @@ function Write-State {
         ticks = $script:ticks; front = $script:front; tab = $script:tabName; idle = $script:idleWhy
         chip_visible = $script:chipShown; chip_text = $script:viewText; chip_rect = $rect
         mode = $script:mode; route = $script:routeOk; last_event = $script:lastEvent; paused = $script:paused
-        rating = [bool]$script:rating
         spinner = [bool]$script:spin; grid_shown = [bool]$script:gridShown; surface = $script:surface
         offered_read = [bool]$script:offRead; dragging = [bool]$script:drag
         pasted_chars = $(if ($script:lastAttach) { $script:lastAttach.pasted_chars } else { $null })
         attachments = $(if ($script:lastAttach) { $script:lastAttach.attachments } else { $null })
         last_error = $script:lastError
-        switch_ms = $script:lastSwitchMs; draft = $script:lastDraft.Length
+        switch_ms = $script:lastSwitchMs; draft = (Get-KeyText $script:lastDraft).Length
         current = $(if ($script:cur) { $script:cur.name } else { '' })
         first = $(if ($script:lastScanInfo) { $script:lastScanInfo.first } else { $null })
         tokens = $(if ($script:lastScanInfo) { $script:lastScanInfo.tokens } else { $null })
         pid = $PID; fg_pid = $script:fgPid
         info_open = [bool]$script:infoOpen; picker = $(if ($script:plan) { [string]$script:plan.picker } else { '' }); layout = $kinds; split_tip = [string]$script:splitTip; table_style = (Get-TableStyle); clipped = (Get-Clipped $script:chip $script:chipShown)
-        pill_rect = $script:pillRect; pill_text = $(if ($script:pillRect) { [string]$script:pill.Controls[0].Text } else { '' })
-        pill_size = $(if ($script:pillRect) { $script:pillSpot } else { $null }); pill_clipped = (Get-Clipped $script:pill ([bool]$script:pillRect))
         # Free answer (rule 237): kinds and counts only, never the draft, the turns or the answer
-        free_row = [string]$script:free.row; free_brain = [string]$script:free.brainVerdict; free_turns = [int]$script:free.turns
+        free_brain = [string]$script:free.brainVerdict; free_turns = [int]$script:free.turns
         free_open = [bool]$script:free.open; free_state = [string]$script:free.state; free_rect = $script:free.rect
         free_answer_chars = $(if ($script:free.state -eq 'ok') { $script:free.text.Length } else { 0 })
         free_buttons = $(if ($script:free.open) { @($script:freeForm.Controls | Where-Object { $_ -is [System.Windows.Forms.Button] } | ForEach-Object { [string]$_.Text }) } else { @() })
         free_clipped = (Get-Clipped $script:freeForm ([bool]$script:free.rect))
+        hatch = $(if ($script:hatch) { $script:hatch.State } else { 'none' }); hatch_stop = $(if ($script:hatch) { $script:hatch.StopRect } else { $null }); hatch_keys = $(if ($script:hatch) { $script:hatch.Held } else { 0 }); hatch_hint = $(if ($script:hatch) { $script:hatch.Hint } else { '' })
+        # Humanize: states and counts only, never a text
+        human_ready = [bool]$script:hz.ready; human_open = [bool]$script:hz.open; human_state = [string]$script:hz.state
+        human_chars = $script:hz.text.Length; human_n = [int]$script:hz.n; human_pasted = [bool]$script:hz.pasted; human_rect = $script:hz.rect
+        human_clipped = (Get-Clipped $script:humanForm ([bool]$script:hz.rect))
         # Relay Memory: kinds and counts only, never the search words or any result
         memory_installed = [bool]$script:mem.installed; memory_running = [bool]$script:mem.running
         memory_button = [bool]$script:dockRect; memory_dock_rect = $script:dockRect; memory_dock_dragged = [bool]$script:dockPlace
@@ -2685,7 +2757,6 @@ function Write-State {
 # nothing of them is ever put into the app's message box. The window is the helper's own, so Get-FrontTarget (and through
 # it the draft watcher and ChatCapture.ps1) never reads it.
 
-$script:chipMini = $false
 $script:mem = @{ installed = $false; running = $false; chats = $null; page = 'http://127.0.0.1:8740/'
                  statusCall = $null; statusAt = [DateTime]::MinValue; startTries = 0
                  claude = [IntPtr]::Zero; open = $false
@@ -3366,6 +3437,8 @@ $timer.Add_Tick({
     }
     try { Write-Alive } catch { }
     try { Write-State } catch { }
+    # Another program is in front: half as often (the only cost is a chip 0.7 s later when he comes back).
+    $timer.Interval = $(if ($script:front -or $script:hz.open -or $script:mem.open) { $PollMs } else { 2 * $PollMs })
     $timer.Start()
 })
 Write-Log ('started; server ' + $Server)

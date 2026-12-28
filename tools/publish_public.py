@@ -1038,6 +1038,22 @@ def release_blob_findings(name, data, checks):
     return out
 
 
+def build_lines(paths):
+    """The line Relay's update check reads in the notes, from the first release zip that holds
+    */Relay/pack_version.json: ["Relay X.Y, build YYYYMMDD.HHMMSS", ""], or [] when none does."""
+    for path in paths:
+        if not path.lower().endswith(".zip") or not zipfile.is_zipfile(path):
+            continue
+        with zipfile.ZipFile(path) as z:
+            for name in z.namelist():
+                if fnmatch.fnmatchcase(name, "*/Relay/pack_version.json"):
+                    got = json.loads(z.read(name).decode("utf-8-sig"))
+                    label = str(got.get("label") or "").split("-")[0]      # a public build stamps "5.3-public"
+                    if label and got.get("version"):
+                        return ["Relay %s, build %s" % (label, got["version"]), ""]
+    return []
+
+
 def release_notes(copy_dir, version, paths):
     """Release notes: the CHANGELOG.md section for this version (from the clean copy) plus SHA-256 sums.
 
@@ -1057,7 +1073,7 @@ def release_notes(copy_dir, version, paths):
     m = re.search(r"^## %s(?![\w.])[^\n]*\n(.*?)(?=^## |\Z)" % re.escape(version), text, re.M | re.S)
     if not m or not m.group(1).strip():
         raise Fail("CHANGELOG.md has no '## %s' section with notes; add one first" % version)
-    return "\n".join([m.group(1).strip(), ""] + sums) + "\n", False
+    return "\n".join([m.group(1).strip(), ""] + build_lines(paths) + sums) + "\n", False
 
 
 # --------------------------------------------------------------------------- .publicreplace

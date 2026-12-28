@@ -59,15 +59,15 @@ What you get
 - A chip in your browser on claude.ai that says which model fits what you are typing (Brave or Chrome extension).
 - The same chip in the Claude desktop app (Chat tab and Code tab), through a small background helper. It only
   suggests; nothing switches until you click.
+- Humanize: a button under a Claude answer that opens ChatGPT in a new browser tab, types a request to make that
+  answer sound more human, and sends it. It uses your own ChatGPT account, free or paid. No key and nothing to set
+  up.
 - Each chip shows a table of every model and effort. The pick is the deepest blue and the other cells fade the
   further they are from it, and has a white border. "now" marks what you have selected. Greyed cells are not
   offered by that app. Info, closed until you click it, explains the numbers. Close it with the x, or drag it
   elsewhere.
-- Reply checks: after you have had a reply, Relay checks whether the model was enough for it, and its picks learn
-  from the result. This needs your API key.
 - In Claude Code: a hook that adds a one-line routing note to each of your messages, plus two small hooks. One
-  brings changed instructions into chats that are already open; one notes when a reply is finished, so it can be
-  checked and you can say you did not like it.
+  brings changed instructions into chats that are already open; one notes when a reply is finished.
 - A Code tab add-on (relay-router) that asks before a model switch that is worth making, and a set of Relay tools
   inside Claude Code (an MCP server called "relay").
 - Helper agents for Claude Code: Explore and quick-edit (Haiku), builder (Sonnet), architect (Opus). Claude can
@@ -162,9 +162,8 @@ Relay counts at 88 rupees to the US dollar, with days and months in Indian time.
 most that call could cost, and does not make it if that could pass the cap.
 Change the cap in %LOCALAPPDATA%\Relay\config.json: "api_budget" (monthly_inr).
 At the routing cap, and when the key cannot be used, Relay carries on with its built-in rules.
-Free model offload is off. It sends nothing and costs nothing unless you add a key for Groq, Cloudflare, Google
-(Gemini) or OpenRouter and run "relay offload on". Use free-tier keys only: Relay calls only free models, but a key
-on a paid (billed) plan could still be charged by that provider.
+Free model offload is off. It sends nothing and costs nothing unless you add a free Groq key and switch it on. Use a
+free-tier key only: Relay calls only free models, but a key on a paid (billed) plan could still be charged.
 
 Your messages and data
 ----------------------
@@ -179,6 +178,8 @@ What Relay reads on this PC:
   the reply, the last part of the earlier chat and the names of attachments (it does not open the files). Temporary
   (incognito) chats are not collected for checks, and what you type there is not sent for picking: the extension's
   built-in rules choose the model, with no call to the Relay server or to Haiku.
+- chatgpt.com in Brave or Chrome (the extension): used only when you click Humanize. Relay types the request into the
+  ChatGPT tab it opened and sends it. It reads ChatGPT's answer only when you click "Use in Claude" or "Copy" there.
 - Claude desktop app (the desktop helper): the message box and the model picker, to show the chip. For checks, after a
   reply finishes in the Chat tab: your message, the reply and the last part of the earlier chat, as for claude.ai.
   Incognito chats are not collected. It only reads: it never types, clicks or sends for you.
@@ -210,6 +211,9 @@ and passwords, phone numbers, email or street addresses, health or money details
 it can miss some. If only your next message has them, that message is left out of the check.
 You can list private names in %LOCALAPPDATA%\Relay\data\private_terms.txt, one per line (lines starting with # are
 skipped). Relay then never sends text containing them to free cloud models.
+
+What goes to OpenAI (ChatGPT), only when you click Humanize: the answer or text you chose, typed into your own
+ChatGPT account. The browser extension may open claude.ai and chatgpt.com; it uses chatgpt.com only for this.
 
 What is pooled with other Relay users, as numbers only (counts and daily totals):
 - From time to time while it runs, Relay sends how often a model was good, OK or not enough, from your ratings and
@@ -276,8 +280,9 @@ Free AI models for side work (your choice, asked once at install)
 -----------------------------------------------------------------
 - Claude hands small side tasks (summaries, rewording, boilerplate) to free AI models and checks the result. This saves Claude usage.
 - The side task is sent, and text files from this PC that Claude passes along for it (inside your working folder only). Passwords, keys, codes, card, bank and ID numbers and health details are never sent, in a file or anywhere else.
-- It needs one free key (Groq: console.groq.com, no card); a Gemini key and an OpenRouter key are extra. Keys stay in your user environment variables.
-- The default at install is no. Switch it on or off, and add or change a key, any time in the Relay window ("Free models").
+- It needs one free Groq key (no card). The setup and the Relay window guide you: they open console.groq.com, take the key you copy, test it and switch this on. The key stays in your user environment variable.
+- Groq does not train on what it gets. Its free limits are small: on the main model, 100 requests a day and 8,000 tokens a minute.
+- The default at install is no. Switch it on or off, and set up or change the key, any time in the Relay window ("Free models").
 
 Switching things off
 --------------------

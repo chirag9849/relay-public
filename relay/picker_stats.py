@@ -1,11 +1,11 @@
 """How each picker (picker.py: 7p, 10p, 17p) does on this PC's real first messages. Counts only, no text, no API call.
 
 counts(data_dir) reads v5_routes.jsonl (first messages that name their picker), msg_stats.json (the model that
-answered and the verdict on the pick), the dislikes in learning.db and what the calls cost (budget's api_spend).
+answered and the verdict on the pick) and what the calls cost (budget's api_spend).
 shared_learning sends the same numbers with its snapshot, so the owner can compare pickers over every PC.
 
   n messages · asked Opus was asked · failed it gave no usable answer in time · haiku, sonnet, opus picks
-  weaker, same, stronger the model that answered, against the pick · disliked "I didn't like it" on that message
+  weaker, same, stronger the model that answered, against the pick
   right, wrong the checked picks · paise what the picker's answered calls cost, drafts too (7p: some follow-up chats as well)
 
 Read it with care: each person chooses when to use which picker, so the messages differ between them.
@@ -22,7 +22,7 @@ import budget
 import picker
 
 RANK = {m: i for i, m in enumerate(picker.MODELS)}
-KEYS = ("n", "asked", "failed", *picker.MODELS, "weaker", "same", "stronger", "disliked", "right", "wrong", "paise")
+KEYS = ("n", "asked", "failed", *picker.MODELS, "weaker", "same", "stronger", "right", "wrong", "paise")
 LABELS = {"7p": ("classify", "classify-first"), "10p": ("classify-10p", "classify-opus-10p"),
           "17p": ("classify-17p", "classify-opus-17p")}
 
@@ -70,8 +70,6 @@ def counts(data_dir=None) -> dict:
         stats = {r.get("task"): r for r in json.loads((d / "msg_stats.json").read_text(encoding="utf-8"))["rows"]}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         stats = {}
-    disliked = {r[0] for r in _query(d / "learning.db",
-                                     "SELECT task_id FROM outcomes WHERE judge='user' AND verdict='bad'")}
     out: dict = {}
     for task, r in routes.items():
         c = out.setdefault(r["picker"], dict.fromkeys(KEYS, 0))
@@ -86,7 +84,6 @@ def counts(data_dir=None) -> dict:
             if used in RANK:
                 gap = RANK[used] - RANK[pick]
                 c["same" if gap == 0 else "stronger" if gap > 0 else "weaker"] += 1
-        c["disliked"] += task in disliked
         c["right"] += s.get("verdict") == "right"
         c["wrong"] += s.get("verdict") == "wrong"
     start = min(float(r.get("ts") or 0) for r in routes.values())

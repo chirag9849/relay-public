@@ -5,7 +5,7 @@
   Anthropic key; "Check again" does. Without activation_policy.json there is no version card. The key row's Change
   button opens Check-Relay.ps1 -Only key: the new key is tested, then saved, and Relay uses it at once.
   The Free models card shows On or Off and what went today (`relay free status`, run hidden; the owner's copy
-  `relay offload status`), switches it with `relay free on|off` (owner: `relay offload on|off`), and "Add or change a key" tests one key with one tiny free call and keeps it (Check-Relay.ps1 -Only freekey).
+  `relay offload status`), switches it with `relay free on|off` (owner: `relay offload on|off`), and "Set it up" (the guided sign-up) tests the Groq key with one tiny free call and keeps it (Check-Relay.ps1 -Only freekey).
   The Browsers card (13 Dec 2026, only where browsers.py is): each Chromium browser found on this PC and each of its profiles, with
   Seen or Not yet and an Add button. Add copies the extension folder's path, starts that browser on that profile with its
   extensions page open (browsers.py add), and the card then looks every 4 s for 90 s until Relay hears from the new install.
@@ -153,16 +153,22 @@ if (-not $Shot) {
               <TextBlock x:Name="FreeNote" Foreground="#96a0b6" FontSize="13" TextWrapping="Wrap" Visibility="Collapsed"/>
             </StackPanel>
           </DockPanel>
-          <Button x:Name="FreeKeyOpen" Content="Add or change a key" HorizontalAlignment="Left" Margin="0,10,0,0"/>
+          <TextBlock x:Name="FreeMoved" Foreground="#ff7050" FontSize="13" TextWrapping="Wrap" Margin="0,8,0,0" Visibility="Collapsed"/>
+          <Button x:Name="FreeKeyOpen" Content="Set it up" HorizontalAlignment="Left" Margin="0,10,0,0"/>
           <StackPanel x:Name="FreeKeyBox" Visibility="Collapsed" Margin="0,10,0,0">
-            <StackPanel Orientation="Horizontal">
-              <RadioButton x:Name="FreeGroq" GroupName="FreeProvider" IsChecked="True" Margin="0,0,14,0"><TextBlock Text="Groq"/></RadioButton>
-              <RadioButton x:Name="FreeGemini" GroupName="FreeProvider" Margin="0,0,14,0"><TextBlock Text="Gemini"/></RadioButton>
-              <RadioButton x:Name="FreeOpenRouter" GroupName="FreeProvider"><TextBlock Text="OpenRouter"/></RadioButton>
-            </StackPanel>
-            <PasswordBox x:Name="FreeKey" Margin="0,8,0,0" Padding="6"/>
+            <TextBlock Text="Free, with no card. Simple tasks go to Groq instead of Claude, which saves your Claude usage." FontSize="13" TextWrapping="Wrap"/>
+            <TextBlock Text="Groq does not train on what it gets." FontSize="13" TextWrapping="Wrap"/>
+            <WrapPanel Margin="0,10,0,4">
+              <Button x:Name="FreeSignUp" Content="Open the sign-up page" Style="{StaticResource Blue}" Margin="0,0,8,0"/>
+              <Button x:Name="FreeSkip" Content="Skip"/>
+            </WrapPanel>
+            <TextBlock Text="1. Sign in, or make a free account with Google or your email address. The page says that continuing accepts Groq's Services Agreement, so read it there and decide for yourself." FontSize="13" TextWrapping="Wrap" Margin="0,6,0,0"/>
+            <TextBlock Text="2. Press Create API Key and give it any name, for example Relay." FontSize="13" TextWrapping="Wrap" Margin="0,4,0,0"/>
+            <TextBlock Text="3. Press Copy. Groq shows the key only once." FontSize="13" TextWrapping="Wrap" Margin="0,4,0,0"/>
+            <TextBlock x:Name="FreeKeyNote" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,10,0,0" Visibility="Collapsed"/>
+            <TextBlock Text="Or paste the key here" FontSize="13" Margin="0,10,0,0"/>
+            <PasswordBox x:Name="FreeKey" Margin="0,4,0,0" Padding="6"/>
             <Button x:Name="FreeKeySave" Content="Test and save" HorizontalAlignment="Left" Margin="0,8,0,0"/>
-            <TextBlock x:Name="FreeKeyNote" Foreground="#96a0b6" FontSize="13" TextWrapping="Wrap" Margin="0,6,0,0" Visibility="Collapsed"/>
           </StackPanel>
         </StackPanel>
       </Border>
@@ -196,7 +202,7 @@ if (-not $Shot) {
 $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
 $ui = @{}
 foreach ($n in 'Body', 'Dot', 'Status', 'StatusNote', 'Power', 'VersionCard', 'Version', 'VersionNote', 'Update', 'Lines', 'Again', 'Memory', 'MemoryNote', 'SetupNote', 'Rows', 'PartsBox', 'PartsNote', 'PartRows',
-    'BrowsersCard', 'BrowsersNote', 'BrowserRows', 'BrowserSteps', 'FreeCard', 'FreeToggle', 'FreeState', 'FreeNote', 'FreeKeyOpen', 'FreeKeyBox', 'FreeGroq', 'FreeGemini', 'FreeOpenRouter', 'FreeKey', 'FreeKeySave', 'FreeKeyNote') { $ui[$n] = $win.FindName($n) }
+    'BrowsersCard', 'BrowsersNote', 'BrowserRows', 'BrowserSteps', 'FreeCard', 'FreeToggle', 'FreeState', 'FreeNote', 'FreeKeyOpen', 'FreeKeyBox', 'FreeMoved', 'FreeSignUp', 'FreeSkip', 'FreeKey', 'FreeKeySave', 'FreeKeyNote') { $ui[$n] = $win.FindName($n) }
 $ico = Join-Path $PSScriptRoot 'relay.ico'
 if (Test-Path -LiteralPath $ico) {
     try { $win.Icon = [Windows.Media.Imaging.BitmapFrame]::Create([Uri]$ico, 'None', 'OnLoad') } catch { }   # OnLoad: an update can replace the file
@@ -610,14 +616,14 @@ function Invoke-BrowserAdd([string]$Tag) {
 }
 
 # ---- Free models: the card shows On or Off and what went today. A friend's copy (13 Dec 2026, owner: friends may opt in
-# with their own Groq or Gemini key) reads and switches its own choice with `relay free status|on|off` (data\free_models.json:
+# with their own Groq key) reads and switches its own choice with `relay free status|on|off` (data\free_models.json:
 # on only with a saved key); the owner's copy answers "owner's copy" there and keeps using `relay offload status|on|off`, as
-# before. All run hidden. "Add or change a key" tests the key with one tiny free call and
+# before. All run hidden. "Set it up" is the guided sign-up (28 Dec 2026, words from free_keys.py): it tests the key with one tiny free call and
 # keeps it in the user variable its provider reads (Check-Relay.ps1 -Only freekey). The key goes to that hidden process in the
 # environment variable RELAY_FREE_KEY_IN for the moment it starts: never on a command line, in a file or in a log.
 $script:freeOn = $null
 $script:freeCmd = 'free'       # 'offload' once `relay free status` says this is the owner's copy
-$FreeProv = @{ FreeGroq = 'groq'; FreeGemini = 'gemini'; FreeOpenRouter = 'openrouter' }
+$script:needsKey = ''         # Relay's own sentence when free models are on and no Groq key is there
 $FreeSnippet = 'import sys;sys.path.insert(0,sys.argv[1]);import relay;sys.exit(relay._cli(sys.argv[2:]))'   # no spaces, no double quotes: ConvertTo-Args would not protect them
 function Show-Free([string]$Text) {
     $m = [regex]::Match($Text, '(?im)^\s*Free (?:models|offload):\s*(ON|off)\b')
@@ -632,13 +638,16 @@ function Show-Free([string]$Text) {
     $keys = ([regex]::Matches($Text, '(?im)key present')).Count
     if ([regex]::IsMatch($Text, '(?im)^\s*Keys:\s*(?!none)\S')) { $keys = 1 }
     $today = [regex]::Match($Text, '(?i)Today (\d+) tasks?, ([\d,]+) tokens kept off Claude')
+    $have = [regex]::IsMatch($Text, '(?im)^\s*Keys:.*\bGroq\b|^- Groq\b.*: key present')
+    $ui.FreeKeyOpen.Content = $(if ($have) { 'Change the Groq key' } else { 'Set it up' })
+    Show-Text $ui.FreeMoved $(if ($have) { '' } else { $script:needsKey })
     $ui.FreeState.Text = $(if ($script:freeOn) { 'On' } else { 'Off' })
     $ui.FreeState.Foreground = Get-Brush $(if ($script:freeOn) { $Green } else { $Dim })
-    if (-not $script:freeOn -and $keys -eq 0 -and $script:freeCmd -eq 'free') { $note = 'Off. To use it, add a free Groq or Gemini key, then switch it on.' }
+    if (-not $script:freeOn -and $keys -eq 0 -and $script:freeCmd -eq 'free') { $note = 'Off. To use it, set up a free Groq key.' }
     elseif (-not $script:freeOn) { $note = 'Claude does side tasks itself.' }
     elseif ($today.Success) { $note = 'Today: ' + $today.Groups[1].Value + ' tasks, ' + $today.Groups[2].Value + ' tokens kept off Claude' }
-    elseif ($keys -eq 0) { $note = 'It needs one free key to work. Press Add or change a key.' }
-    elseif ($script:freeCmd -eq 'free') { $note = 'Simple messages and side tasks can go to Groq or Gemini. Private or sensitive text never leaves this PC.' }
+    elseif ($keys -eq 0) { $note = 'It needs a free Groq key to work. Press Set it up.' }
+    elseif ($script:freeCmd -eq 'free') { $note = 'Simple messages and side tasks can go to Groq. Private or sensitive text never leaves this PC.' }
     else { $note = 'Today: no count yet' }
     Show-Text $ui.FreeNote $note
     $ui.FreeToggle.Content = $(if ($script:freeOn) { 'Switch off' } else { 'Switch on' })
@@ -649,6 +658,7 @@ function Start-Free {
     try {
         Start-Job2 'free' (Get-Python) @('-I', '-c', $FreeSnippet, $Root, $script:freeCmd, 'status') {
             param($Text, $Code)
+            if ($script:freeCmd -eq 'free') { $script:needsKey = [regex]::Match($Text, '(?im)^\s*Needs a Groq key:\s*(.*?)\s*Add one:').Groups[1].Value }
             if ($Code -eq 0 -and $script:freeCmd -eq 'free' -and $Text -match "(?im)^\s*Free models: owner's copy") {
                 $script:freeCmd = 'offload'          # the owner's copy: config.json and data\offload.json decide, as before
                 Start-Free
@@ -670,35 +680,84 @@ function Invoke-FreeToggle {
         }
     } catch { Start-Free }
 }
+# The guided sign-up: while its steps are open, and only then, a copied Groq key is taken by itself. Anything else that
+# is copied is looked at and dropped at once: never kept, shown or written down.
+$script:watchUntil = $null; $script:keySent = ''
+$script:fakeClip = ''; $script:opened = @()      # tests only (-Shot): the real clipboard is never read, no page is opened
+function Get-Copied { if ($Shot) { return $script:fakeClip }; try { return [string][Windows.Clipboard]::GetText() } catch { return '' } }
+function Clear-Copied([string]$Key) {
+    if ((Get-Copied).Trim() -cne $Key) { return }      # only when the clipboard still holds that key
+    if ($Shot) { $script:fakeClip = ''; return }
+    try { [Windows.Clipboard]::Clear() } catch { }
+}
+function Set-Guide([bool]$Open) {
+    $script:keySent = ''
+    if ($Open) {
+        $ui.FreeKeyBox.Visibility = 'Visible'; $ui.FreeKeyOpen.Visibility = 'Collapsed'      # Skip brings it back
+        $script:watchUntil = [DateTime]::Now.AddMinutes(10)
+        Show-Text $ui.FreeKeyNote 'Waiting for the key you copy (10 minutes at most). Anything else you copy is ignored and never kept.'
+    } else {
+        $ui.FreeKeyBox.Visibility = 'Collapsed'; $ui.FreeKeyOpen.Visibility = 'Visible'
+        $script:watchUntil = $null; $ui.FreeKey.Password = ''; Show-Text $ui.FreeKeyNote ''
+    }
+}
+function Watch-Key {
+    if (-not $script:watchUntil -or $script:jobs.ContainsKey('freekey')) { return }
+    if ([DateTime]::Now -gt $script:watchUntil) {
+        $script:watchUntil = $null
+        Show-Text $ui.FreeKeyNote 'Relay stopped watching after 10 minutes. You can still paste the key below.'
+        return
+    }
+    $t = (Get-Copied).Trim()
+    if ($t -cnotmatch '\Agsk_[A-Za-z0-9]{20,}\z' -or $t -ceq $script:keySent) { return }
+    $ui.FreeKey.Password = $t
+    Invoke-FreeKeySave
+}
+function Enable-Free {
+    # the key is saved: switch free models on, the same way the Switch on button does
+    $failed = 'The key is saved. Press Switch on to use it.'
+    try {
+        Start-Job2 'freetoggle' (Get-Python) @('-I', '-c', $FreeSnippet, $Root, $script:freeCmd, 'on') {
+            param($Text, $Code)
+            Show-Text $ui.FreeKeyNote $(if ($Code -eq 0) { 'Done. Free models are on.' } else { 'The key is saved. Press Switch on to use it.' })
+            Start-Free
+        }
+    } catch { Show-Text $ui.FreeKeyNote $failed; Start-Free }
+}
 function Invoke-FreeKeySave {
     if ($script:jobs.ContainsKey('freekey')) { return }
     $k = $ui.FreeKey.Password.Trim()
     if (-not $k) { Show-Text $ui.FreeKeyNote 'Paste a key first.'; return }
-    $prov = 'groq'
-    foreach ($n in 'FreeGroq', 'FreeGemini', 'FreeOpenRouter') { if ($ui[$n].IsChecked) { $prov = $FreeProv[$n] } }
+    if ($k -cnotlike 'gsk_*') { Show-Text $ui.FreeKeyNote 'This is not a Groq key. It starts with gsk. Nothing was sent.'; return }
+    $script:keySent = $k
     $ui.FreeKey.Password = ''
-    $ui.FreeKeySave.IsEnabled = $false
-    Show-Text $ui.FreeKeyNote 'Testing the key with one tiny free call...'
+    $ui.FreeKeySave.IsEnabled = $false; $ui.FreeSkip.IsEnabled = $false
+    Show-Text $ui.FreeKeyNote 'Found a Groq key. Testing it with one tiny free call...'
     $env:RELAY_FREE_KEY_IN = $k
     try {
-        Start-PowerShellFile 'freekey' @($Checker, '-Target', $Root, '-Only', 'freekey', '-Provider', $prov) {
+        Start-PowerShellFile 'freekey' @($Checker, '-Target', $Root, '-Only', 'freekey', '-Provider', 'groq') {
             param($Text, $Code)
-            $ui.FreeKeySave.IsEnabled = $true
-            $msg = switch ($Code) {
-                0 { 'Saved. Relay uses it at once.' }
-                3 { 'That provider does not accept this key. Nothing was saved.' }
-                4 { 'Could not test the key now (no internet, or the provider is busy). Nothing was saved.' }
-                default { 'The key was not saved.' }
+            $ui.FreeKeySave.IsEnabled = $true; $ui.FreeSkip.IsEnabled = $true
+            if ($Code -eq 0) {
+                Clear-Copied $script:keySent
+                $script:watchUntil = $null
+                Enable-Free
+                return
             }
-            Show-Text $ui.FreeKeyNote $msg
-            Start-Free
+            if ($Code -eq 4) { $ui.FreeKey.Password = $script:keySent }     # not tested: it stays in the box for one more press
+            Show-Text $ui.FreeKeyNote $(switch ($Code) {
+                    3 { 'Groq does not accept this key: it is wrong, cut short or deleted. Nothing was saved. Copy a new key.' }
+                    4 { 'Could not test the key now (no internet, or Groq is busy). Nothing was saved. Press Test and save to try again.' }
+                    default { 'The key was not saved.' }
+                })
         }
-    } catch { $ui.FreeKeySave.IsEnabled = $true; Show-Text $ui.FreeKeyNote 'The key was not saved.' }
+    } catch { $ui.FreeKeySave.IsEnabled = $true; $ui.FreeSkip.IsEnabled = $true; Show-Text $ui.FreeKeyNote 'The key was not saved.' }
     finally { Remove-Item -LiteralPath 'Env:RELAY_FREE_KEY_IN' -ErrorAction SilentlyContinue; $k = $null }
 }
-foreach ($n in 'FreeGroq', 'FreeGemini', 'FreeOpenRouter') { $ui[$n].Add_Click({ param($s) $s.IsChecked = $true }) }
 $ui.FreeToggle.Add_Click({ Invoke-FreeToggle })
-$ui.FreeKeyOpen.Add_Click({ $ui.FreeKeyBox.Visibility = $(if ($ui.FreeKeyBox.Visibility -eq 'Visible') { 'Collapsed' } else { 'Visible' }) })
+$ui.FreeKeyOpen.Add_Click({ Set-Guide $true })
+$ui.FreeSkip.Add_Click({ Set-Guide $false })
+$ui.FreeSignUp.Add_Click({ $page = 'https://console.groq.com/keys'; if ($Shot) { $script:opened += $page } else { Start-Process $page } })
 $ui.FreeKeySave.Add_Click({ Invoke-FreeKeySave })
 $ui.Memory.Add_Click({ Open-Memory })
 $ui.Again.Add_Click({ Start-Checks $true; Start-Version; Start-Free; Start-Browsers })
@@ -726,6 +785,7 @@ function Invoke-Tick {
         elseif (([DateTime]::Now - $script:browserPolled).TotalSeconds -ge 4) { $script:browserPolled = [DateTime]::Now; Start-Browsers }
     }
     if ($script:later -and [DateTime]::Now -gt $script:later) { $script:later = $null; Start-Checks $false }
+    Watch-Key
     $now = Test-Paused
     if ($now -ne $script:shownPause) { $script:shownPause = $now; Show-Status }   # paused or started from a chip
 }
@@ -747,11 +807,12 @@ if (-not $Shot) {
 }
 
 # ---- tests: no window on the screen
-function Wait-Jobs { $end = [DateTime]::Now.AddSeconds(60); while (($script:jobs.Count -or $script:later) -and [DateTime]::Now -lt $end) { Invoke-Tick; Start-Sleep -Milliseconds 100 } }
+function Wait-Jobs { $end = [DateTime]::Now.AddSeconds(60); do { Invoke-Tick; Start-Sleep -Milliseconds 100 } while (($script:jobs.Count -or $script:later) -and [DateTime]::Now -lt $end) }
 Wait-Jobs
 if ($env:RELAY_TEST_FREE_KEY) { $ui.FreeKey.Password = $env:RELAY_TEST_FREE_KEY }    # tests only: what would be typed in the masked box
 foreach ($press1 in @($Press -split ',' | Where-Object { $_ })) {
     $b = $press1.TrimEnd('&')
+    if ($b -like 'Clip:*') { $script:fakeClip = $b.Substring(5); Wait-Jobs; continue }     # tests only: what was just copied
     if ($b -like 'Fix:*') { Invoke-Fix $b.Substring(4) } elseif ($b -like 'Part:*') { Invoke-Part $b.Substring(5) } elseif ($b -like 'Browser:*') { Invoke-BrowserAdd $b.Substring(8) } else { $ui[$b].RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Primitives.ButtonBase]::ClickEvent))) }
     if ($b -eq $press1) { Wait-Jobs; continue }
     $end = [DateTime]::Now.AddSeconds(30)     # "Update&": only until the first lines are in
@@ -774,7 +835,7 @@ function Get-Texts($Node) {
     if ($Node -is [Windows.Controls.Button]) { return '[' + $Node.Content + ']' }
     foreach ($c in [Windows.LogicalTreeHelper]::GetChildren($Node)) { if ($c -is [Windows.UIElement] -and $c.Visibility -eq 'Visible') { Get-Texts $c } }
 }
-$out = @{ texts = @(Get-Texts $body); lines = $ui.Lines.Text; power = [string]$ui.Power.Content; action = $script:action }
+$out = @{ texts = @(Get-Texts $body); lines = $ui.Lines.Text; power = [string]$ui.Power.Content; action = $script:action; clip = $script:fakeClip; opened = @($script:opened) }
 # contrast (WCAG): each text as drawn, on the solid colours behind it, with opacity counted
 function Mix($Under, $Top, [double]$A) { return @(0..2 | ForEach-Object { $Under[$_] + ($Top[$_] - $Under[$_]) * $A }) }
 function Paint($Under, $Brush) {

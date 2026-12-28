@@ -10,7 +10,7 @@
 # --no-link          do not link the relay command into /usr/local/bin (if writable) or ~/.local/bin
 # --pin XXXX-XXXX    the invite PIN (8 characters) (only a copy from an invite asks for one; the public edition never does)
 # --parts LIST       the parts you want: all, none, or names like code,extras,browser (default: asked, or kept on an update)
-# --free yes|no     the free AI models choice (a first install asks; yes takes any GROQ_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY from the environment when no one can be asked)
+# --free yes|no     the free AI models choice (a first install asks; yes takes GROQ_API_KEY from the environment when no one can be asked)
 # --yes              no questions (assume yes)
 # --any-os           allow a test run on a system that is not macOS (most macOS steps are then skipped)
 # Safe to run again: an update keeps your data/ folder and config.json.
@@ -344,6 +344,13 @@ say "Parts: $PARTS_NOW"
 step "3. Copying Relay to $TARGET"
 ask_yes "Install Relay into '$TARGET'?" || die "Cancelled. Nothing was changed."
 mkdir -p "$TARGET/data/logs" "$TARGET/bin" || die "Cannot create $TARGET."
+# ---- update notice
+# On an update, before the new files go in: the build being replaced, so the new one can say "Relay is updated" once.
+if [ "$FRESH" = 0 ] && [ ! -f "$TARGET/data/update_seen.json" ]; then
+  "$PY" -I -c 'import json,sys; v=json.load(open(sys.argv[1],encoding="utf-8"))["version"]; open(sys.argv[2],"w",encoding="utf-8").write(json.dumps({"version":v}))' \
+    "$TARGET/pack_version.json" "$TARGET/data/update_seen.json" 2>/dev/null || true
+fi
+# ---- end update notice
 OUT="$("$PY" -I "$COPIER" "$SOURCE" "$TARGET")" || die "Copying Relay's files failed." "$OUT"
 say "$OUT"
 cp "$SETUP" "$TARGET/relay_setup.py"
@@ -413,9 +420,9 @@ echo
 read -r -p "Press Return to close this window. " _
 exit \$status
 WRAP
-# "Free model key" in the Relay app (13 Dec 2026): one file per provider, since 'open' passes no arguments. The key is
-# typed in Terminal and goes to the Keychain through standard input (free_keys.py).
-for fp in groq gemini openrouter; do
+# "Free model key" in the Relay app: a file per provider (now only Groq), since 'open' passes no arguments. free_keys.py
+# guides the sign-up there and the key goes to the Keychain through standard input.
+for fp in groq; do
   cat > "$TARGET/bin/Free Key $fp.command" <<WRAP
 #!/bin/bash
 "$TARGET/bin/relay" key --provider $fp
@@ -695,6 +702,7 @@ printf '\nRelay is in: %s\n' "$TARGET"
 say "Check it any time:  \"$TARGET/check.sh\""
 say "Remove it:          \"$TARGET/uninstall.sh\"   (one part only: add --part code, extras or browser)"
 if has_part browser; then
+  say "The browser extension may open claude.ai and chatgpt.com. chatgpt.com is used only when you click Humanize."
   # A first install with a person at the keyboard offers every Chromium browser profile found, one after another, each
   # skippable (13 Dec 2026). A browser cannot take an unpacked extension silently: the step copies the folder's path and
   # opens that profile's extensions page. Anything else (an update, no terminal, none found) prints the steps once.
@@ -759,6 +767,7 @@ elif has_part browser; then
 else
   say "  Open the Relay app: it is in the Applications folder inside your home folder."
 fi
+has_part browser && say "Humanize: click it under a Claude answer and your own ChatGPT makes it sound human."
 if [ -n "$LATER" ]; then printf '\nWhen you have time:\n%s' "$LATER"; fi
 bar "$GREEN"
 exit 0

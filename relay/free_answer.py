@@ -430,7 +430,7 @@ def ask_free(cfg: dict, ticket, messages: list, kind: str, level: str, usage, ke
              sensitive_check=None, chain_store=None) -> dict:
     """Ask the free chain once (offload's providers, free models only, PaidRefused for anything paid), messages
     already gated (offload.gated_messages). {ok: True, text, name, label, model, ms, in_tokens, out_tokens} or
-    {ok: False, code: no_provider | all_failed}. Used by Answerer and the replay's judge."""
+    {ok: False, code: no_provider | too_big | all_failed}. Used by Answerer and the replay's judge."""
     s = settings(cfg)
     off = offload.Offloader(cfg, usage=usage, key_lookup=key_lookup, sensitive_check=sensitive_check,
                             store=chain_store, caller=caller or offload.call)
@@ -618,6 +618,9 @@ class Answerer:
             usage = relay_core.Usage(self.data_dir / "usage.db")
         got = ask_free(cfg, ticket, messages, "free_" + kind, level, usage, self._lookup(), self.caller,
                        self.sensitive_check, _ChainStore(self.store))
+        if got.get("code") == "too_big":
+            self.store.add(status="refused", code="too_long", kind=kind, surface=where)
+            return {"ok": False, "code": "too_long", "reason": reason_text("too_long")}
         if got.get("code") == "no_provider":
             self.store.add(status="failed", code="no_provider", kind=kind, pick=pick, effort=effort, claude_inr=inr,
                            surface=where)

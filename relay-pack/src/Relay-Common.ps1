@@ -436,18 +436,21 @@ function Invoke-KeyStep([bool]$Skip) {
 # data\free_models.json (the copy's own choice, kept by updates); in a friend copy only that file turns free models on.
 $FreeTitle = 'Free models (optional)'
 $FreeWords = @(
-    'What it does: simple messages (rewording, summaries, short explanations) and small side tasks can be answered free by Groq or Gemini instead of Claude. This saves your Claude usage.',
+    'What it does: simple messages (rewording, summaries, short explanations) and small side tasks can be answered free by Groq instead of Claude. This saves your Claude usage.',
     'Private or sensitive text never leaves this PC: passwords, keys, codes, card, bank and ID numbers and health details are never sent, in a file or anywhere else.',
-    'What you need: a free Groq key (console.groq.com, no card) or a Gemini key (aistudio.google.com/apikey). Or skip this step.',
+    'What you need: one free Groq key from console.groq.com (no card). Groq does not train on what it gets. It takes about two minutes. Or skip this step.',
     'You can switch it off any time in the Relay window.'
 )
-$FreeGoogle = 'Google''s free Gemini tier may use the text sent to it to improve its products. Groq does not train on it.'
-$FreeAskIds = @('groq', 'gemini')    # the keys the install step asks for; an unattended run also takes OPENROUTER_API_KEY
+# getting the key, step by step (rule 250: one provider, guided). The setup window and the Relay window say the same.
+$FreeSteps = @(
+    'Open https://console.groq.com/keys in your browser.',
+    '1. Sign in, or make a free account with Google or your email address. The page says that continuing accepts Groq''s Services Agreement, so read it there and decide for yourself.',
+    '2. Press Create API Key and give it any name, for example Relay.',
+    '3. Press Copy. Groq shows the key only once.'
+)
 $script:FreeKeyNames = @()
 $FreeProviders = @(
-    @{ Id = 'groq';       Var = 'GROQ_API_KEY';       Label = 'Groq';          Base = 'https://api.groq.com/openai/v1';                        Path = '/models';   Where = 'console.groq.com, free, no card' },
-    @{ Id = 'gemini';     Var = 'GEMINI_API_KEY';     Label = 'Google Gemini'; Base = 'https://generativelanguage.googleapis.com/v1beta/openai'; Path = '/models';   Where = 'aistudio.google.com/apikey, free' },
-    @{ Id = 'openrouter'; Var = 'OPENROUTER_API_KEY'; Label = 'OpenRouter';    Base = 'https://openrouter.ai/api/v1';                           Path = '/auth/key'; Where = 'openrouter.ai/keys, free models only' }
+    @{ Id = 'groq'; Var = 'GROQ_API_KEY'; Label = 'Groq'; Base = 'https://api.groq.com/openai/v1'; Path = '/models'; Where = 'console.groq.com, free, no card' }
 )
 
 function Get-CopyKind([string]$RelayDir) {
@@ -480,7 +483,7 @@ function Test-FreeKey([string]$ProviderId, [string]$Secret) {
 }
 
 function Save-FreeKey([string]$ProviderId, [string]$Secret) {
-    # Only the variables the three providers read; any other name is refused here.
+    # Only the variable the provider reads; any other name is refused here.
     $p = @($FreeProviders | Where-Object { $_.Id -eq $ProviderId })[0]
     if (-not $p) { return $false }
     Set-UserVar $p.Var $Secret
@@ -532,6 +535,7 @@ function Invoke-FreeKeyEntry($Prov, [string]$Seed = '') {
             else { $ask = '  ' + $Prov.Label + ' key (' + $Prov.Where + '). Paste it (nothing shows) or press Enter to skip: ' }
             $Secret = Read-Secret $ask 'freekey' @{ provider = $Prov.Id; label = $Prov.Label; saved = $saved }
             if (-not $Secret) { return $(if ($saved) { 'kept' } else { 'skipped' }) }
+            if ($Secret -match '^(s|skip)$') { return 'skipped' }
         }
         Say ('Testing the ' + $Prov.Label + ' key with one tiny free call...')
         $r = Test-FreeKey $Prov.Id $Secret
@@ -555,7 +559,7 @@ function Invoke-FreeKeyEntry($Prov, [string]$Seed = '') {
         # 13 Dec 2026: retry or skip, never a stop. Return tests the same key again.
         $a = Read-Answer '  Press Enter to try again, or type S to skip: ' 'freekey_failed' @{ provider = $Prov.Id; label = $Prov.Label; reason = $r.Kind }
         if ($null -eq $a -or $a -match '^\s*s') {
-            Say 'You can add it later in the Relay window ("Add or change a key").'
+            Say 'You can add it later in the Relay window (Free models, Set it up).'
             $Secret = $null
             return 'bad'
         }
@@ -563,17 +567,15 @@ function Invoke-FreeKeyEntry($Prov, [string]$Seed = '') {
 }
 
 function Invoke-FreeModelsKeys {
-    # Asks for the Groq and the Gemini key (an unattended run takes all three from the environment only). Returns how many
-    # are good (new or kept); their names go to $script:FreeKeyNames (names only, for free-models-apply --providers).
-    # The Google line is said once, before the Gemini key.
+    # Asks for the Groq key (an unattended run takes it from the environment only). Returns how many are good (new or
+    # kept); their names go to $script:FreeKeyNames (names only, for free-models-apply --providers).
     $good = 0
     $script:FreeKeyNames = @()
     $canAsk = [bool](Test-CanAsk)
     foreach ($p in $FreeProviders) {
         $seed = ''
         if (-not $canAsk) { $seed = [string](Get-SavedVar $p.Var); if (-not $seed) { continue } }
-        elseif ($FreeAskIds -notcontains $p.Id) { continue }
-        elseif ($p.Id -eq 'gemini') { Say $FreeGoogle }
+        elseif (-not $SetupUi -and -not (Get-SavedVar $p.Var)) { foreach ($l in $FreeSteps) { Say $l } }
         $res = Invoke-FreeKeyEntry $p $seed
         if ($res -in 'ok', 'kept') { $good++; $script:FreeKeyNames += $p.Id }
     }
@@ -600,6 +602,17 @@ function Invoke-FreeModelsChoice([string]$Switch, [bool]$IsOwner) {
 }
 
 # ---- what is saved about this setup (no secrets): the by-hand steps and the key test
+function Write-UpdateSeen([string]$Folder) {
+    # The build being replaced, so the new one can say "Relay is updated" once (update_notice.py reads this file).
+    $seen = Join-Path $Folder 'data\update_seen.json'
+    if (Test-Path -LiteralPath $seen) { return }
+    try {
+        $v = [string](Get-Content -Raw -LiteralPath (Join-Path $Folder 'pack_version.json') | ConvertFrom-Json).version
+        if (-not $v) { return }
+        New-Item -ItemType Directory -Force -Path (Join-Path $Folder 'data') | Out-Null
+        [IO.File]::WriteAllText($seen, (ConvertTo-Json @{ version = $v } -Compress), (New-Object System.Text.UTF8Encoding($false)))
+    } catch { }
+}
 function Read-State {
     # free: the providers of a yes to free models that is not switched on yet (names only; a first install sets it)
     $s = @{ key = ''; extension = ''; profile = ''; free = '' }
@@ -1086,6 +1099,7 @@ function Invoke-BrowserSteps($Rows, $State) {
 function Invoke-ExtensionStep([bool]$ServerUp, [double]$Since, $State) {
     $extDir = Join-Path $Target 'ext'
     if ($State.extension -in 'seen', 'done') { Say 'Done earlier. Skipped.'; return }
+    Say 'The extension may open claude.ai and chatgpt.com. chatgpt.com is used only when you click Humanize.'
     if (Test-ExtensionSeen 0) { $State.extension = 'seen'; Say 'Relay already saw the extension working. Skipped.'; return }
     if (-not (Test-CanAsk)) {
         Say ('This window cannot wait for you, so the extension is left for later. Folder to load: ' + $extDir)
@@ -1321,8 +1335,11 @@ function Get-RelayChecks($State, [string]$KeyResult = '', [bool]$KeyRequired = $
         default    { $list += New-Check 'key' $keyLabel 'NOT YET' 'no key is saved. Relay needs one.' ('Create one at https://platform.claude.com/keys/api-keys, then ' + $checkMenu + ' and paste it.') $KeyRequired }
     }
     # Free models (the offload): information only, never a failure
-    if (Get-FreeModelsOn) { $fmKeys = Get-FreeKeyCount; $list += New-Check 'freemodels' 'Free models' 'OK' ('on, ' + $fmKeys + $(if ($fmKeys -eq 1) { ' key' } else { ' keys' })) }
-    else { $list += New-Check 'freemodels' 'Free models' 'OK' 'off (optional)' }
+    if ((Get-FreeModelsOn) -and (Get-FreeKeyCount) -gt 0) { $fmKeys = Get-FreeKeyCount; $list += New-Check 'freemodels' 'Free models' 'OK' ('on, ' + $fmKeys + $(if ($fmKeys -eq 1) { ' key' } else { ' keys' })) }
+    elseif (-not (Get-SavedVar 'GROQ_API_KEY') -and ((Get-SavedVar 'GEMINI_API_KEY') -or (Get-SavedVar 'OPENROUTER_API_KEY'))) {
+        # linked before 28 Dec 2026 with another provider: said, never a silent stop. That key stays saved.
+        $list += New-Check 'freemodels' 'Free models' 'OK' 'off: free models now need a Groq key (Relay window, Set it up)'
+    } else { $list += New-Check 'freemodels' 'Free models' 'OK' 'off (optional)' }
     # Activation
     $act = 'unknown'
     if (Test-PublicEdition $Target) { $act = 'public' }

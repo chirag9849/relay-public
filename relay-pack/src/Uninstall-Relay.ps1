@@ -146,8 +146,8 @@ function Invoke-UninstallKeyStep([bool]$Keep, [bool]$Remove) {
     }
 }
 
-# The free-model keys (Groq, Gemini, OpenRouter): the install step and the Relay window save each in the user variable its
-# provider reads. They are Relay's to remove: -KeepKey keeps them, -RemoveKey removes them without asking.
+# The free-model keys Relay saved: Groq now; Gemini and OpenRouter from before 28 Dec 2026, so they are still listed
+# and can still be removed. They are Relay's: -KeepKey keeps them, -RemoveKey removes them without asking.
 $FreeKeyVars = @('GROQ_API_KEY', 'GEMINI_API_KEY', 'OPENROUTER_API_KEY')
 function Invoke-UninstallFreeKeys([bool]$Keep, [bool]$Remove) {
     $present = @($FreeKeyVars | Where-Object { Get-SavedVar $_ })
@@ -156,6 +156,14 @@ function Invoke-UninstallFreeKeys([bool]$Keep, [bool]$Remove) {
     $yes = $Remove
     if (-not $yes) { $yes = (Read-Host -Prompt ('  Also remove the free-model keys Relay saved (' + ($present -join ', ') + ') from this PC? (Y/N)')) -match '^[Yy]' }
     if ($yes) { foreach ($v in $present) { Set-UserVar $v $null; Say ('Removed ' + $v + '.') } } else { Say 'Kept.' }
+}
+
+# The two keys a "new version" notification registers for this user (update_notice.py), and nothing else there.
+function Invoke-UninstallNoticeKeys([bool]$Ours) {
+    if (-not $Ours) { return }      # a throwaway run or a folder that is not Relay's never touches the registry
+    foreach ($k in 'HKCU:\Software\Classes\AppUserModelId\Relay.App', 'HKCU:\Software\Classes\relay-window') {
+        if (Test-Path -LiteralPath $k) { Remove-Item -LiteralPath $k -Recurse -Force; Say ('Removed ' + $k) }
+    }
 }
 
 Write-Host ''
@@ -198,6 +206,7 @@ foreach ($item in @(@($DesktopDir, 'Relay.lnk', 'Desktop'), @($StartMenuDir, 'Re
 }
 $checkLink = Join-Path $StartMenuDir 'Check Relay.lnk'
 if (Test-Path -LiteralPath $checkLink) { Remove-Item -LiteralPath $checkLink -Force; Say 'Removed Check Relay from your Start menu' }
+Invoke-UninstallNoticeKeys ($isOwn -and $isRelay)
 if ($isRelay) {
     foreach ($f in 'Check-Relay.cmd', 'Check-Relay.ps1', 'Message Sharing.cmd') {
         $fp = Join-Path $Target $f
@@ -244,7 +253,7 @@ if (-not $py -or -not (Test-Path -LiteralPath $helper)) {
 Step 'Your Anthropic API key'
 Invoke-UninstallKeyStep ([bool]$KeepKey) ([bool]$RemoveKey)
 
-Step 'Your free-model keys (Groq, Gemini, OpenRouter)'
+Step 'Your saved free-model keys'
 Invoke-UninstallFreeKeys ([bool]$KeepKey) ([bool]$RemoveKey)
 
 Step 'Deleting the install folder'
