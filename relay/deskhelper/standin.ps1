@@ -35,7 +35,7 @@ param(
     [string]$Attach = '',    # "name|size,name|size": attached-file thumbnails above the composer ("" name = no readable name)
     [string]$Paste = '',     # "120 lines|first preview line": a pasted-block thumbnail
     [switch]$SidePage,       # a second page (Document) beside the app's own, as its browser pane: 40,000 characters and a file tile over the chat's column
-    [switch]$Stop,           # a "Stop" button beside the box, as while Claude answers; cmd.txt "stopgone" / "stopback" / "focusbox|focusstop|focusmenu": where it says the keyboard is
+    [switch]$Stop,           # a "Stop" button beside the box, as while Claude answers; cmd.txt "stopgone" / "stopback" / "focusbox|focusstop|focusplain|focusmenu|focusdialog|focussheet|focussearch": where it says the keyboard is; "stopother": the same button becomes "Stop dictation"; "busy" / "idle": the text "Claude is responding"; "stopswap": 12 new Stop buttons, one each 75 ms; "boxswap": a new message box; "chatswap": a new row with a new box, its Stop 150 ms later
     [switch]$ReadOnlyBox,    # the box refuses SetValue (tests the copy fallback of "Add to my message")
     [switch]$NoTabs,         # the app layout seen 28 Nov: no Claude / Code radio buttons, the Code tab box is "Prompt"
     [int]$Left = 120,        # window position (placement tests move the composer near a screen edge)
@@ -167,22 +167,38 @@ public class DocBoxPeer : FrameworkElementAutomationPeer, IValueProvider
     public void SetValue(string v) { throw new InvalidOperationException("read only"); }
 }
 
-// The message box and its Stop button say they have the keyboard when a test says so: a hidden desktop gives no window the focus.
+// These say they have the keyboard when a test says so: a hidden desktop gives no window the focus.
 public class PromptBox : TextBox
 {
+    public string Key = "box";
     protected override AutomationPeer OnCreateAutomationPeer() { return new PromptPeer(this); }
-    class PromptPeer : TextBoxAutomationPeer { public PromptPeer(TextBox o) : base(o) { } protected override bool HasKeyboardFocusCore() { return StandIn.Focus == "box"; } }
+    class PromptPeer : TextBoxAutomationPeer { public PromptPeer(TextBox o) : base(o) { } protected override bool HasKeyboardFocusCore() { return StandIn.Focus == ((PromptBox)Owner).Key; } }
 }
-public class StopBtn : Button
+public class KeyBtn : Button
 {
-    protected override AutomationPeer OnCreateAutomationPeer() { return new StopPeer(this); }
-    class StopPeer : ButtonAutomationPeer { public StopPeer(Button o) : base(o) { } protected override bool HasKeyboardFocusCore() { return StandIn.Focus == "stop"; } }
+    public string Key = "stop";
+    protected override AutomationPeer OnCreateAutomationPeer() { return new KeyPeer(this); }
+    class KeyPeer : ButtonAutomationPeer { public KeyPeer(Button o) : base(o) { } protected override bool HasKeyboardFocusCore() { return StandIn.Focus == ((KeyBtn)Owner).Key; } }
+}
+// A menu or a dialog of the page, with one button in it.
+public class KindPanel : StackPanel
+{
+    public AutomationControlType Kind;
+    public bool Dialog;
+    public KindPanel(AutomationControlType kind, string key) { Kind = kind; if (key != "") Children.Add(new KeyBtn { Key = key, Content = key }); }
+    protected override AutomationPeer OnCreateAutomationPeer() { return new KindPeer(this); }
+    class KindPeer : FrameworkElementAutomationPeer { public KindPeer(KindPanel o) : base(o) { } protected override AutomationControlType GetAutomationControlTypeCore() { return ((KindPanel)Owner).Kind; } protected override bool IsDialogCore() { return ((KindPanel)Owner).Dialog; } }
 }
 
 public class StandIn
 {
     public static string Focus = "box";
-    static int stopPresses = 0;
+    static int stopPresses = 0, stopBack = 0;      // stopBack: the tick count when Stop last came back
+    static Button NewStop()
+    {
+        Button b = new KeyBtn(); b.Content = "Stop"; SetName(b, "Stop"); b.Click += delegate { stopPresses++; }; b.Width = 35; b.Height = 35;
+        return b;
+    }
     public static string dir;
     public static int actions = 0;   // UI Automation action calls that reached this window (expand, collapse, pick)
     static Window win;
@@ -401,12 +417,30 @@ public class StandIn
         modelBtn = new ExpBtn(); modelBtn.Width = 200;
         menu = new StackPanel(); menu.Visibility = Visibility.Collapsed;
         modelBtn.Target = menu;
-        StackPanel row = new StackPanel(); row.Orientation = Orientation.Horizontal;
+        StackPanel row = Stop ? new KindPanel(AutomationControlType.Group, "") : new StackPanel(); row.Orientation = Orientation.Horizontal;      // with Stop: a group round the box, as in the app
         row.Children.Add(box);
-        Button boxStop = new StopBtn(); boxStop.Content = "Stop"; SetName(boxStop, "Stop"); boxStop.Click += delegate { stopPresses++; }; boxStop.Width = 35; boxStop.Height = 35;
-        if (Stop) row.Children.Add(boxStop);
+        if (Stop) root.LayoutUpdated += delegate      // else UI Automation shows a new button up to 0.7 s late
+        {
+            foreach (UIElement u in new UIElement[] { win, row }) { AutomationPeer e = UIElementAutomationPeer.FromElement(u); if (e != null) e.ResetChildrenCache(); }
+        };
+        Button boxStop = NewStop();
+        TextBlock busySign = Tb("Claude is responding");
+        if (Stop)
+        {
+            Button dictation = Btn("Stop dictation"); dictation.Width = 28; row.Children.Add(dictation);
+            row.Children.Add(boxStop);
+            conv.Children.Add(Btn("Stop all")); conv.Children.Add(Btn("Stop this task"));
+        }
         row.Children.Add(modelBtn);
         root.Children.Add(row);
+        if (Stop)      // not in conv: its scroll area is a Pane, where Esc is left alone
+        {
+            root.Children.Add(new KeyBtn { Key = "plain", Content = "plain" });
+            root.Children.Add(new KindPanel(AutomationControlType.Menu, "menu"));
+            root.Children.Add(new KindPanel(AutomationControlType.Window, "dialog"));
+            root.Children.Add(new KindPanel(AutomationControlType.Group, "sheet") { Dialog = true });
+            root.Children.Add(new PromptBox { Key = "search" });
+        }
 
         morePanel = new StackPanel(); morePanel.Visibility = Visibility.Collapsed;
         effortPanel = new StackPanel(); effortPanel.Visibility = Visibility.Collapsed;
@@ -478,8 +512,39 @@ public class StandIn
                         string verb = c.Substring(c.LastIndexOf(' ') + 1);
                         if (verb == "send") { box.Text = ""; }
                         else if (verb.StartsWith("focus")) Focus = verb.Substring(5);
+                        else if (verb == "stopother") SetName(boxStop, "Stop dictation");
+                        else if (verb == "busy") { busySign.Text = "Claude is responding"; conv.Children.Insert(0, busySign); }
+                        else if (verb == "idle") { busySign.Text = ""; conv.Children.Remove(busySign); }
                         else if (verb == "stopgone") row.Children.Remove(boxStop);
-                        else if (verb == "stopback") row.Children.Insert(1, boxStop);
+                        else if (verb == "stopback") { row.Children.Insert(2, boxStop); stopBack = Environment.TickCount; }
+                        else if (verb == "stopswap")
+                        {
+                            int left = 12;
+                            DispatcherTimer swap = new DispatcherTimer(); swap.Interval = TimeSpan.FromMilliseconds(75);
+                            swap.Tick += delegate
+                            {
+                                int at = row.Children.IndexOf(boxStop);
+                                row.Children.RemoveAt(at); boxStop = NewStop(); row.Children.Insert(at, boxStop);
+                                if (--left == 0) swap.Stop();
+                            };
+                            swap.Start();
+                        }
+                        else if (verb == "boxswap" || verb == "chatswap")
+                        {
+                            TextBox b = new PromptBox(); b.Width = box.Width; b.Height = box.Height; b.AcceptsReturn = true; b.Text = box.Text;
+                            SetName(b, AutomationProperties.GetName(box));
+                            int at = row.Children.IndexOf(box); row.Children.RemoveAt(at); row.Children.Insert(at, b); box = b;
+                            if (verb == "chatswap")
+                            {
+                                StackPanel old = row; row = new KindPanel(AutomationControlType.Group, ""); row.Orientation = Orientation.Horizontal;
+                                old.Children.Remove(boxStop); boxStop = NewStop();
+                                while (old.Children.Count > 0) { UIElement u = old.Children[0]; old.Children.RemoveAt(0); row.Children.Add(u); }
+                                int place = root.Children.IndexOf(old); root.Children.RemoveAt(place); root.Children.Insert(place, row);
+                                DispatcherTimer late = new DispatcherTimer(); late.Interval = TimeSpan.FromMilliseconds(150);
+                                late.Tick += delegate { late.Stop(); row.Children.Insert(2, boxStop); stopBack = Environment.TickCount; };
+                                late.Start();
+                            }
+                        }
                         else if (verb == "stream") { TextBlock r = new TextBlock(); r.Text = "streaming"; conv.Children.Add(r); }
                         else if (verb == "done")
                         {
@@ -498,7 +563,7 @@ public class StandIn
                 Point p = box.PointToScreen(new Point(0, 0));
                 Point ba = box.PointToScreen(new Point(0, 0)), bz = box.PointToScreen(new Point(box.ActualWidth, box.ActualHeight));
                 string json = "{\"model_button\":\"" + "Model: " + model + " " + effort + "\",\"tab\":\"" + tab + "\",\"keys\":" + keys +
-                    ",\"clicks\":" + clicks + ",\"stop_presses\":" + stopPresses + ",\"deactivated\":" + deact + ",\"active\":" + (win.IsActive ? "true" : "false") + ",\"actions\":" + actions +
+                    ",\"clicks\":" + clicks + ",\"stop_presses\":" + stopPresses + ",\"stop_back\":" + stopBack + ",\"deactivated\":" + deact + ",\"active\":" + (win.IsActive ? "true" : "false") + ",\"actions\":" + actions +
                     ",\"opacity\":" + win.Opacity.ToString(System.Globalization.CultureInfo.InvariantCulture) +
                     ",\"url\":" + Json(doc != null ? doc.Url : "") + ",\"conv\":" + conv.Children.Count +
                     ",\"stop\":" + ((chatBar != null && chatBar.Children.Contains(stopBtn)) ? "true" : "false") +

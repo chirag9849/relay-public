@@ -1,7 +1,9 @@
 # The glass over Stop (rule 262): while Claude answers, the app's Stop button sits where the voice button was. A small glass
 # hatch lies on it: slide it up, then press Stop. The same look and timings as ext/stopguard.js and chip.css.
-# Loaded by DeskHelper.ps1, which calls Watch each tick while Claude is in front and Off otherwise.
+# Loaded by DeskHelper.ps1, which calls Watch each tick while Claude is in front with a message box, and Off when Relay is paused.
 # Esc, the app's own stop key, is held while the glass is there: five presses open it, one more presses Stop. Nothing else presses it.
+# With a draft in the box the app shows Send in its place, and Esc still stops Claude: then the same count runs with no glass ("bare"),
+# and after the fifth press Esc is let go for a while, so that the next one is the app's own.
 # Any fault, an old reading, another window on top: no glass, and Stop works as the app made it.
 # Two threads of its own, so a slow tick or a busy app cannot freeze the glass over Stop: one reads the button's place, one draws.
 
@@ -10,6 +12,7 @@ Add-Type -ReferencedAssemblies PresentationFramework, PresentationCore, WindowsB
 using System;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows;
 using System.Windows.Automation;
@@ -91,7 +94,6 @@ public class StopHatch
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT p);
-    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint what);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
     [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr h, int i, int v);
@@ -100,6 +102,8 @@ public class StopHatch
     [DllImport("user32.dll")] static extern bool ReleaseCapture();
     [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr h, int id, uint mods, uint key);
     [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr h, int id);
+    [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr GetKeyboardLayout(uint thread);
     [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
 
     const double Pad = 6;                // px of glass round Stop
@@ -116,7 +120,8 @@ public class StopHatch
     AutomationElement box, page;
     IntPtr app;
     Rect stop = Rect.Empty;
-    int readAt;
+    int readAt, watched;
+    volatile int stirred;               // when the page last changed under it: for 3 s after that it is searched more often
     Dispatcher ui;
     Window win;
     IntPtr hwnd;
@@ -129,10 +134,18 @@ public class StopHatch
     bool shown, open, drag, over, dead;
     int startY, n;                       // n: presses so far
     readonly bool[] held = new bool[3];
-    volatile int want;                   // how many of Keys to hold: 0 while the keyboard is anywhere but the message box, the page or Stop
-    volatile bool press;                 // Stop is to be pressed, by the reading thread
+    volatile int want;                   // how many of Keys to hold
+    static readonly string[] StopNames = { "Stop", "Stop response" };      // exact: "Stop dictation", "Stop all" and "Stop this task" are others
+    static readonly System.Windows.Automation.Condition StopButton = new AndCondition(new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
+        new OrCondition(new PropertyCondition(AutomationElement.NameProperty, StopNames[0]), new PropertyCondition(AutomationElement.NameProperty, StopNames[1])));
+    const string Sign = "Claude is responding";      // the app's screen reader text while it answers
+    AutomationElement sign;
+    int signAt;                          // when to look for it next; 0: now
+    volatile bool draft;                 // text waits in the message box
+    bool busy, bare;                     // busy: as read, bare: as shown
+    volatile AutomationElement current, press;      // the Stop button as last read; the one the reading thread is to press
 
-    public string State { get { return dead ? "dead" : !shown ? "hidden" : open ? "open" : drag ? "drag" : "closed"; } }
+    public string State { get { return dead ? "dead" : !shown ? "hidden" : (bare ? "busy " : "") + (open ? "open" : drag ? "drag" : "closed"); } }
     public int[] StopRect { get { lock (gate) { return stop.IsEmpty ? null : new int[] { (int)stop.X, (int)stop.Y, (int)stop.Width, (int)stop.Height }; } } }
 
     public string Hint { get { return hint; } }
@@ -150,63 +163,180 @@ public class StopHatch
         Thread look = new Thread(Look); look.IsBackground = true; look.Start();
     }
 
-    // Each tick while Claude is in front: the message box, its page (or the window) and the window's handle.
-    public void Watch(AutomationElement box, AutomationElement page, IntPtr app)
+    // Each tick while Claude is in front: the message box, its page (or the window), the window's handle and the text waiting in the box.
+    public void Watch(AutomationElement box, AutomationElement page, IntPtr app, string text)
     {
         lock (gate) { this.box = box; this.page = page; this.app = app; }
+        watched = Environment.TickCount;
+        if (draft && text.Trim() == "") Stir();      // just sent
+        draft = text.Trim() != "";
         on.Set();
     }
-    public void Off() { on.Reset(); Report(Rect.Empty); }
+    public void Off() { on.Reset(); Report(Rect.Empty, false); }
+    void Stir() { stirred = Environment.TickCount; signAt = 0; }
+    void Shut() { ui.BeginInvoke(new Action(delegate { if (shown) Rest(); })); }      // opened over one chat's Stop: not open over the next one's
+
+    // When a search of the whole page that took ms may be done again: after times that long, or only soon times just after a change.
+    int After(long ms, int soon, int times, int least, int most)
+    {
+        if (unchecked(Environment.TickCount - stirred) < 3000) { least = 150; times = soon; }
+        return unchecked(Environment.TickCount + (int)Math.Max(Math.Min(times, 10) * ms, Math.Min(most, Math.Max(least, times * ms)))) | 1;
+    }
 
     // ---- reading (never on the drawing thread: a busy app would hold it)
 
-    void Report(Rect r)
+    void Report(Rect r, bool noGlass)
     {
         bool change;
-        lock (gate) { change = !r.IsEmpty || !stop.IsEmpty; stop = r; readAt = Environment.TickCount; }
+        lock (gate) { change = !r.IsEmpty || !stop.IsEmpty; stop = r; busy = noGlass; readAt = Environment.TickCount; }
         if (change && ui != null && !dead) ui.BeginInvoke(new Action(Follow));
     }
 
     void Look()
     {
-        System.Windows.Automation.Condition stopName = new AndCondition(new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
-            new OrCondition(new PropertyCondition(AutomationElement.NameProperty, "Stop"), new PropertyCondition(AutomationElement.NameProperty, "Stop response")));
         AutomationElement known = null, card = null, found = null;
+        Rect r = Rect.Empty;                       // the message box: where it was last, should it just have been replaced
+        int next = Environment.TickCount;          // when the whole page may be searched again
+        int left = 0;                              // looks left before a Stop that was there counts as gone
+        bool away = false;
         while (!dead)
         {
             on.WaitOne();
-            int rest = 120;
+            int rest = found != null ? 120 : 100;
             try
             {
-                bool go = press; press = false;
+                AutomationElement go = press; press = null;
                 AutomationElement b, p;
-                lock (gate) { b = box; p = page; }
-                if (!ReferenceEquals(b, known)) { known = b; card = null; found = null; }
-                if (found == null)
+                IntPtr a;
+                lock (gate) { b = box; p = page; a = app; }
+                if (!tests && GetForegroundWindow() != a)      // another program is in front: only that is looked at, so that the glass is back at once
                 {
-                    Stopwatch sw = Stopwatch.StartNew();
-                    Rect r = b.Current.BoundingRectangle;
-                    if (card == null) card = CardOf(b, r);
-                    foreach (AutomationElement e in (card ?? p).FindAll(TreeScope.Descendants, stopName)) if (Beside(e.Current.BoundingRectangle, r)) { found = e; break; }
-                    rest = Math.Max(250, (int)(20 * sw.ElapsedMilliseconds));
+                    watched = Environment.TickCount;
+                    if (!away) { away = true; Report(Rect.Empty, false); }
+                    Thread.Sleep(100); continue;
                 }
-                Rect at = Rect.Empty;
-                if (found != null)
+                away = false;
+                if (unchecked(Environment.TickCount - watched) > 10000) { Off(); continue; }      // he is in a part of the app without a message box
+                if (!ReferenceEquals(b, known)) { if (known != null) Shut(); known = b; card = null; sign = null; next = Environment.TickCount; Stir(); }
+                Rect at = Place(found);
+                if (at.IsEmpty)
                 {
-                    rest = 120;
-                    at = found.Current.BoundingRectangle;
-                    if (!found.Current.Name.StartsWith("Stop") || at.IsEmpty || at.Width < 12 || at.Width > 200 || at.Height < 12 || at.Height > 100) { found = null; at = Rect.Empty; }
-                    else
+                    found = null;                  // none yet, gone, or replaced in mid answer: looked for at once
+                    bool here = card != null;
+                    try
                     {
-                        if (go) ((InvokePattern)found.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
-                        want = b.Current.HasKeyboardFocus || p.Current.HasKeyboardFocus ? 1 : found.Current.HasKeyboardFocus ? 3 : 0;      // a menu or dialog: its Esc stays its own
+                        Rect q = b.Current.BoundingRectangle;
+                        if (q.IsEmpty) card = null; else { r = q; if (card == null) card = CardOf(b, r); }
+                        if (card != null) found = StopIn(card, r);
                     }
+                    catch (Exception) { card = null; }
+                    if (here && card == null) { Stir(); Shut(); }      // another chat was opened
+                    if (left > 0 || here && card == null) next = Environment.TickCount;      // the whole page at once
+                    if (card == null && unchecked(Environment.TickCount - next) >= 0)
+                    {
+                        Stopwatch sw = Stopwatch.StartNew();
+                        found = StopIn(p, r);
+                        next = After(sw.ElapsedMilliseconds, 3, 20, 250, 2000);
+                    }
+                    at = Place(found);
+                    if (at.IsEmpty) { found = null; if (--left > 0) { Stir(); Thread.Sleep(60); continue; } }      // a miss or two may be a change of the page
                 }
-                Report(on.WaitOne(0) ? at : Rect.Empty);
+                else if (go != null && ReferenceEquals(go, found)) ((InvokePattern)found.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+                current = found; left = found != null ? 3 : 0;
+                bool noGlass = found == null && Busy(p);
+                if (noGlass && !r.IsEmpty) at = new Rect(r.Right - 35, r.Bottom, 35, 35);      // about where Send is
+                if (!at.IsEmpty) want = KeysFor(b, p, found);
+                Report(on.WaitOne(0) ? at : Rect.Empty, noGlass);
             }
-            catch (Exception) { found = null; card = null; Report(Rect.Empty); }      // the button or the box went away
+            catch (Exception) { current = found = null; left = 0; signAt = 0; Report(Rect.Empty, false); }
             Thread.Sleep(rest);
         }
+    }
+
+    // Where the button is; Empty: gone, another button by now, or an odd size.
+    static Rect Place(AutomationElement e)
+    {
+        try
+        {
+            if (e == null || Array.IndexOf(StopNames, e.Current.Name) < 0) return Rect.Empty;
+            Rect at = e.Current.BoundingRectangle;
+            return at.IsEmpty || at.Width < 12 || at.Width > 200 || at.Height < 12 || at.Height > 100 ? Rect.Empty : at;
+        }
+        catch (Exception) { return Rect.Empty; }
+    }
+    static AutomationElement StopIn(AutomationElement where, Rect r)
+    {
+        foreach (AutomationElement e in where.FindAll(TreeScope.Descendants, StopButton)) if (Beside(e.Current.BoundingRectangle, r)) return e;
+        return null;
+    }
+
+    // How many of Keys to hold, by where the keyboard is. A message box that was just replaced: none.
+    int KeysFor(AutomationElement b, AutomationElement p, AutomationElement s)
+    {
+        try
+        {
+            if (b.Current.HasKeyboardFocus)      // a "/" or "@" word at the end: its list closes with Esc
+                return Composes(app) || Regex.IsMatch(((ValuePattern)b.GetCurrentPattern(ValuePattern.Pattern)).Current.Value, @"(^|\s)[/@]\S*$") ? 0 : 1;
+            return p.Current.HasKeyboardFocus ? 1 : s != null && s.Current.HasKeyboardFocus ? 3 : Elsewhere(p);
+        }
+        catch (Exception) { return 0; }
+    }
+
+    // The keyboard language may compose words (Chinese, Japanese, Korean, Vietnamese, Hindi and the other Indian ones): there Esc drops a
+    // half typed word, and Windows does not tell whether one is open.
+    static bool Composes(IntPtr a)
+    {
+        uint pid; int lang = (int)GetKeyboardLayout(GetWindowThreadProcessId(a, out pid)) & 0x3FF;
+        return lang == 0x04 || lang == 0x11 || lang == 0x12 || lang == 0x2A || lang == 0x39 || (lang >= 0x45 && lang <= 0x4E);
+    }
+
+    // Claude answers though there is no Stop: a draft waits, he dictates, or he has just sent. The page is searched for the sign at a slow
+    // pace (50 ms each 5 s), more often just after Stop or a draft went; once found, only its name is read again.
+    bool Busy(AutomationElement p)
+    {
+        for (int i = 0; i < 2; i++)      // twice: the app may only have replaced it
+        {
+            bool had = sign != null;
+            try
+            {
+                if (sign == null && (signAt == 0 || unchecked(Environment.TickCount - signAt) >= 0))
+                {
+                    Stopwatch sw = Stopwatch.StartNew();
+                    signAt = After(0, 0, 0, 1500, 5000);      // should the search fail
+                    sign = p.FindFirst(TreeScope.Descendants, new AndCondition(new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text), new PropertyCondition(AutomationElement.NameProperty, Sign)));
+                    signAt = After(sw.ElapsedMilliseconds, 8, 100, 1500, 5000);
+                }
+                if (sign == null) return false;
+                if (sign.Current.Name == Sign) return true;
+            }
+            catch (Exception) { }
+            sign = null;
+            if (!had) return false;      // the search itself failed: not again at once
+            Stir();
+        }
+        return false;
+    }
+
+    // The keyboard is on something else: Esc is held there too (1), unless that thing or one it lies in, up to the page, has its own use
+    // for Esc (0). Looked up once per change of focus (about 7 ms); a fault, a slow answer or a place outside the page: 0.
+    static readonly ControlType[] OwnEsc = { ControlType.Menu, ControlType.MenuItem, ControlType.List, ControlType.ListItem, ControlType.ComboBox, ControlType.Edit, ControlType.Window, ControlType.Pane };
+    AutomationElement last;
+    int lastHold;
+    int Elsewhere(AutomationElement p)
+    {
+        try
+        {
+            AutomationElement f = tests ? p.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.HasKeyboardFocusProperty, true)) : AutomationElement.FocusedElement;
+            if (last != null && Automation.Compare(f, last)) return lastHold;
+            want = lastHold = 0; last = f;
+            CacheRequest q = new CacheRequest(); q.Add(AutomationElement.ControlTypeProperty);
+            AutomationProperty dialog = AutomationProperty.LookupById(30174); if (dialog != null) q.Add(dialog);      // null before .NET 4.8
+            Stopwatch sw = Stopwatch.StartNew();
+            for (AutomationElement e = f.GetUpdatedCache(q); !Automation.Compare(e, p); e = TreeWalker.RawViewWalker.GetParent(e, q))
+                if (sw.ElapsedMilliseconds > 300 || Array.IndexOf(OwnEsc, e.Cached.ControlType) >= 0 || (dialog != null && true.Equals(e.GetCachedPropertyValue(dialog)))) return 0;
+            return lastHold = 1;
+        }
+        catch (Exception) { return 0; }
     }
 
     // The message box's own card, a few elements of the page's thousands: a look there takes 1 to 3 ms (the page: 45). null: none.
@@ -258,28 +388,29 @@ public class StopHatch
 
     void Follow()
     {
-        Rect r; int age; IntPtr a;
-        lock (gate) { r = stop; age = unchecked(Environment.TickCount - readAt); a = app; }
+        Rect r; int age; IntPtr a; bool noGlass;
+        lock (gate) { r = stop; noGlass = busy; age = unchecked(Environment.TickCount - readAt); a = app; }
         if (dead || r.IsEmpty || age > StaleMs || !Clear(r, a)) { Hide(); return; }
+        if (bare != noGlass) { if (noGlass) Hide(); bare = noGlass; if (shown) Rest(); glass.Opacity = bare ? 0 : 1; }      // Stop is back: the glass at once
         double w = r.Width / k + 2 * Pad + HatchGlass.Left + HatchGlass.Right, h = r.Height / k + 2 * Pad + HatchGlass.Top + HatchGlass.Bottom;
         if (win.Width != w) win.Width = w;
         if (win.Height != h) win.Height = h;
         SetWindowPos(hwnd, IntPtr.Zero, (int)Math.Round(r.X - (HatchGlass.Left + Pad) * k), (int)Math.Round(r.Y - (HatchGlass.Top + Pad) * k), 0, 0, 0x0001 | 0x0004 | 0x0010);      // place only
         if (!shown) { Rest(); win.Show(); shown = true; guard.Start(); }
-        Hold(want);
+        Hold(bare && open ? 0 : want);
     }
 
-    // Claude in front, and nothing of another program on Stop. The glass itself hides what is under it, so a point just below it is looked at too.
+    // Claude in front, on a screen of the scale the glass was made for, and nothing of another program on Stop.
+    // The glass itself hides what is under it, so a point just below it is looked at too.
     bool Clear(Rect r, IntPtr a)
     {
         if (tests) return true;
-        return GetForegroundWindow() == a && !IsIconic(a) && Ours(r.X + r.Width / 2, r.Y + r.Height / 2, a) && Ours(r.X + r.Width / 2, r.Bottom + (Pad + 3) * k, a);
+        return GetForegroundWindow() == a && !IsIconic(a) && GetDpiForWindow(a) == (uint)Math.Round(96 * k) && Ours(r.X + r.Width / 2, r.Y + r.Height / 2, a) && Ours(r.X + r.Width / 2, r.Bottom + (Pad + 3) * k, a);
     }
     static bool Ours(double x, double y, IntPtr a)
     {
-        IntPtr h = GetAncestor(WindowFromPoint(new POINT { X = (int)x, Y = (int)y }), 2);
-        uint pid;
-        return h == a || (GetWindowThreadProcessId(h, out pid) != 0 && pid == Me);
+        uint pid, its;      // Claude's own small windows, such as a tooltip, do not count as another program
+        return GetWindowThreadProcessId(WindowFromPoint(new POINT { X = (int)x, Y = (int)y }), out pid) != 0 && (pid == Me || (GetWindowThreadProcessId(a, out its) != 0 && pid == its));
     }
 
     // Windows gives a held key to the glass, not to the app; one that another program owns stays with it. Tests take F22 to F24 with
@@ -297,7 +428,7 @@ public class StopHatch
     void Rest()
     {
         if (drag) { drag = false; ReleaseCapture(); }
-        open = false; over = false; n = 0; press = false; shut.Stop(); ClickThrough(hwnd, false); Quiet();
+        open = false; over = false; n = 0; press = null; shut.Stop(); ClickThrough(hwnd, bare); Quiet();
         foreach (DependencyProperty p in new DependencyProperty[] { HatchGlass.AngleProperty, HatchGlass.ShiftProperty, HatchGlass.GlowProperty }) glass.BeginAnimation(p, null);
         glass.Angle = 0;
     }
@@ -322,13 +453,14 @@ public class StopHatch
     void Open()
     {
         open = true; over = false; n = 0; ClickThrough(hwnd, true); Quiet();
+        if (bare) Hold(0);
         Turn(HatchGlass.OpenAngle, 420, new BackEase { Amplitude = 0.5, EasingMode = EasingMode.EaseOut });
         glass.BeginAnimation(HatchGlass.GlowProperty, new DoubleAnimation(0.2, 1, Ms(900)) { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever });
         ShutIn(openMs);
     }
     void Close()
     {
-        shut.Stop(); open = false; n = 0; ClickThrough(hwnd, false); glass.BeginAnimation(HatchGlass.GlowProperty, new DoubleAnimation(0, Ms(150)));
+        shut.Stop(); open = false; n = 0; ClickThrough(hwnd, bare); glass.BeginAnimation(HatchGlass.GlowProperty, new DoubleAnimation(0, Ms(150)));
         if (over) Ways(); else Quiet();
         Turn(0, 420, new BounceEase { Bounces = 2, Bounciness = 3.5, EasingMode = EasingMode.EaseOut });
     }
@@ -341,15 +473,19 @@ public class StopHatch
     }
     void Key(int i)
     {
-        if (open) press = true;
+        if (open) { if (!bare) { press = current; Close(); } }      // shut at once: one more Esc must not stop the next answer
         else if (++n < Presses) { Turn(HatchGlass.OpenAngle * n / Presses, 150, null); Say(Keys[i] + " " + n + " of " + Presses); ShutIn(GapMs); }
-        else { Open(); Say(Keys[i] + " once more stops Claude"); }
+        else { Open(); Say(Keys[i] + " once more to stop"); }
     }
 
     // The mouse as Windows sends it (y: pixels from the window's top), so the glass needs no focus.
     IntPtr Hook(IntPtr h, int msg, IntPtr wp, IntPtr lp, ref bool handled)
     {
-        if (msg == 0x0312) { if (shown && !drag) Key((int)wp); return IntPtr.Zero; }      // WM_HOTKEY
+        if (msg == 0x0312)      // WM_HOTKEY. He may have changed programs within the last 0.1 s; a test asks for that look with lp (Windows' own is never 0)
+        {
+            if ((!tests || lp != IntPtr.Zero) && GetForegroundWindow() != app) Hide(); else if (shown && !drag) Key((int)wp);
+            return IntPtr.Zero;
+        }
         if (msg == 0x0021) { handled = true; return (IntPtr)3; }      // WM_MOUSEACTIVATE: MA_NOACTIVATE
         int y = unchecked((short)((long)lp >> 16));
         double part = Math.Max(0, Math.Min(1, (startY - y) / (Full * k)));

@@ -6,6 +6,12 @@ run without a PIN.
 
 ## Unreleased
 
+## v0.4.8 - 2026-12-29 (Relay 5.5)
+- The glass over Stop no longer blinks away in the Claude app for Windows while an answer is being written, and it is
+  back at once after you switch chats.
+- While you dictate or have a draft waiting, the app shows Send instead of Stop, but Esc could still end the answer. Now
+  Esc needs five presses there too, and one more.
+
 ## v0.4.7 - 2026-12-29 (Relay 5.4)
 - Humanize: one click under a Claude answer and your own ChatGPT rewrites it so it sounds human. No key and nothing to
   set up. It asks for ChatGPT's quick model by default; you can pick any other yourself. The browser extension now also

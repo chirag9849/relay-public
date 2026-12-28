@@ -317,12 +317,15 @@ function Get-Composer {
 }
 
 function Get-Draft {
-    $el = Get-Composer
-    if (-not $el) { return $null }
-    try {
-        $vp = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
-        return [string]$vp.Current.Value
-    } catch { $script:composerEl = $null; return $null }
+    foreach ($try in 1, 2) {      # twice: the app may have replaced the box between finding and reading it
+        $el = Get-Composer
+        if (-not $el) { return $null }
+        try {
+            $vp = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+            return [string]$vp.Current.Value
+        } catch { $script:composerEl = $null }
+    }
+    return $null
 }
 
 function Get-ModelButton {
@@ -2564,7 +2567,7 @@ function ConvertTo-Cell($g) {
 
 function Set-Idle([string]$why) {
     $script:front = $false; $script:idleWhy = $why; $script:viewText = ''; $script:spin = $false
-    if ($script:hatch) { $script:hatch.Off() }
+    if ($script:hatch -and $why -in 'paused', 'nowindow', 'error') { $script:hatch.Off() }      # it sees for itself when Claude is not in front
     Hide-Chip; Close-FreeAnswer
 }
 $script:errRun = 0
@@ -2593,7 +2596,7 @@ function Tick {
     $draft = Get-Draft
     $script:codeOk = ($tab -eq 'code' -and $null -ne $draft)
     if ($null -eq $draft) { Set-Idle 'nocomposer'; return }
-    if ($script:hatch -and -not $script:hatchOff) { $script:hatch.Watch($script:composerEl, $(if ($script:page) { $script:page } else { $script:root }), $h) }
+    if ($script:hatch -and -not $script:hatchOff) { $script:hatch.Watch($script:composerEl, $(if ($script:page) { $script:page } else { $script:root }), $h, [string]$draft) }
     $d = $draft.Trim()
     if (-not $d -and $script:box) { $script:filesAt = [DateTime]::MinValue }      # just sent: its files are gone too
     $k = $d + (Get-FileSig $script:composerEl.Current.BoundingRectangle)

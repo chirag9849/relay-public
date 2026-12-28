@@ -2604,14 +2604,14 @@ class StopHatchTests(Base):
     def keys_are(self, n):
         self.wait(lambda: self.helper_state()["hatch_keys"] == n, 10, "not %d keys held" % n)
 
-    def post(self, msg, wp=0):
+    def post(self, msg, wp=0, lp=0):
         h = ctypes.windll.user32.FindWindowW(None, self.glass())
         self.assertTrue(h)
-        ctypes.windll.user32.PostMessageW(ctypes.c_void_p(h), msg, wp, 0)
+        ctypes.windll.user32.PostMessageW(ctypes.c_void_p(h), msg, wp, lp)
 
-    def esc(self, times, key=0):
+    def esc(self, times, key=0, elsewhere=False):
         for _ in range(times):
-            self.post(0x0312, key)
+            self.post(0x0312, key, elsewhere)      # lp 1: the glass looks which program is in front (on this desktop: none)
             time.sleep(0.1)
 
     def hint_is(self, text):
@@ -2660,8 +2660,104 @@ class StopHatchTests(Base):
         self.assertEqual(self.stop_presses(), 0)
         self.esc(1)
         self.wait(lambda: self.stop_presses() == 1, 5, "Stop was not pressed")
+        self.hatch_is("closed", 3)          # shut at once, long before the 20 s
+        self.esc(1)                         # one too many: it only counts
         time.sleep(1)
         self.assertEqual(self.stop_presses(), 1)
+        time.sleep(1.5)
+        self.esc(4)
+        self.esc(1, elsewhere=True)         # the fifth comes when another program is in front: dropped, and the count with it
+        self.esc(1)
+        time.sleep(1)
+        self.assertEqual(self.helper_state()["hatch"], "closed")
+        self.assertNoKeys()
+
+    def seen_during(self, verb, seconds):
+        """Does verb in the stand-in and looks at the glass every 10 ms: [(tick count, on the screen)]."""
+        h = ctypes.c_void_p(ctypes.windll.user32.FindWindowW(None, self.glass()))
+        threading.Thread(target=self.cmd, args=(verb,)).start()
+        out, end = [], time.time() + seconds
+        while time.time() < end:
+            out.append((ctypes.windll.kernel32.GetTickCount(), bool(ctypes.windll.user32.IsWindowVisible(h))))
+            time.sleep(0.01)
+        return out
+
+    def test_the_glass_stays_when_the_app_replaces_stop_or_the_box(self):
+        self.start()
+        for verb in "stopswap", "stopswap", "boxswap":      # boxswap last: this window's old box stays readable, so the helper keeps it
+            with self.subTest(verb):
+                seen = self.seen_during(verb, 2.5)
+                gone = [t - seen[0][0] for t, on in seen if not on]
+                self.assertEqual(gone, [], "ms after the start at which the glass was not there")
+        self.hatch_is("closed")
+
+    def test_the_glass_is_there_within_200_ms_of_stop(self):
+        self.start("-HatchOpenMs", "20000")
+        late = []
+        for _ in range(5):
+            self.cmd("stopgone")
+            self.hatch_is("hidden")
+            time.sleep(1)
+            seen = self.seen_during("stopback", 2.5)
+            late.append(next((t for t, on in seen if on), seen[-1][0]) - self.standin_state()["stop_back"])
+        self.esc(5)
+        self.hatch_is("open")
+        seen = self.seen_during("chatswap", 2.5)      # another chat: box, card and Stop are all new
+        self.hatch_is("closed", 1)                    # opened over the other chat's Stop, not over this one's
+        swapped = max([t for t, on in seen if not on], default=0) - self.standin_state()["stop_back"]
+        print("glass after Stop, ms:", late, "in another chat:", swapped)
+        self.assertLessEqual(max(late), 200, late)
+        self.assertLessEqual(swapped, 300)
+
+    def test_only_the_stop_button_itself_gets_the_glass(self):
+        self.start()                        # "Stop dictation" stands beside Stop, "Stop all" and "Stop this task" are on the page
+        w, h = self.helper_state()["hatch_stop"][2:]
+        self.assertLessEqual(abs(w - h), 2, "the glass is on another button: only Stop is square")
+        self.cmd("stopother")               # the same button, now "Stop dictation"
+        self.hatch_is("hidden")
+        time.sleep(1)
+        self.hatch_is("hidden")
+        self.keys_are(0)
+
+    def test_with_a_draft_there_is_no_glass_but_esc_still_needs_five(self):
+        self.start("-HatchOpenMs", "5000")
+        self.set_draft("a few words")
+        self.cmd("stopgone")
+        self.hatch_is("hidden")             # no Stop and no sign: Claude is not answering
+        self.keys_are(0)
+        self.cmd("busy")
+        self.hatch_is("busy closed")
+        self.keys_are(1)
+        self.assertFalse(self.covered(), "no glass over Send")
+        self.set_draft("")                  # he dictates: Send is there and the box still empty; just sent: neither Stop nor Send
+        for _ in range(8):
+            time.sleep(0.7)
+            self.assertEqual(self.helper_state()["hatch"], "busy closed")
+        self.keys_are(1)
+        seen = self.seen_during("stopback", 2)
+        self.assertEqual([t - seen[0][0] for t, on in seen if not on], [], "nothing there between the two")
+        self.hatch_is("closed")
+        self.assertTrue(self.covered())
+        self.cmd("stopgone")
+        self.hatch_is("busy closed")
+        for draft, keys in ("look at @rep", 0), ("either/or", 1), ("/mo", 0), ("a few words", 1):
+            with self.subTest(draft):       # a "/" or "@" list may be open: its Esc stays its own
+                self.set_draft(draft)
+                self.keys_are(keys)
+        self.esc(4)
+        self.hint_is("Esc 4 of 5")
+        self.hint_is("")                    # a pause: from the start again
+        self.esc(5)
+        self.hatch_is("busy open")
+        self.hint_is("Esc once more to stop")
+        self.assertTrue(self.take_esc(), "the next Esc would not reach the app")
+        self.give_esc()
+        self.hatch_is("busy closed", 10)
+        self.keys_are(1)
+        self.cmd("idle")
+        self.hatch_is("hidden")
+        self.keys_are(0)
+        self.assertEqual(self.stop_presses(), 0)
         self.assertNoKeys()
 
     def test_the_hint_shows_both_ways_while_the_mouse_is_on_the_glass(self):
@@ -2693,8 +2789,10 @@ class StopHatchTests(Base):
         self.start()
         self.keys_are(1)
         self.assertFalse(self.take_esc(), "the helper says it holds the key, but Windows gave it away")
-        self.cmd("focusmenu")
-        self.keys_are(0)
+        for other, keys in ("menu", 0), ("plain", 1), ("dialog", 0), ("box", 1), ("sheet", 0), ("plain", 1), ("search", 0):
+            with self.subTest(other):       # another button of the page: held; what uses Esc itself: not
+                self.cmd("focus" + other)
+                self.keys_are(keys)
         self.assertEqual(self.helper_state()["hatch"], "closed")
         self.cmd("focusstop")              # Enter and Space would press it too
         self.keys_are(3)

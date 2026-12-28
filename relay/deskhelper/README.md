@@ -212,10 +212,15 @@ Hidden start for daily use: run the `powershell.exe ... -WindowStyle Hidden -Fil
   falls shut. Open: every click goes to the app. It falls shut after 5 s (`-HatchOpenMs`) and goes with the Stop button.
 - The keyboard: while the glass is there it holds Esc, the app's own stop key (`RegisterHotKey`; no key is watched or logged). Five presses,
   each within 1.5 s of the last, lift it open ("Esc 2 of 5"); one more presses Stop. A held key counts once. Enter and Space count the same way
-  while Stop itself has the keyboard. Anywhere else in Claude, such as a menu or a dialog, and in every other program, Esc is not held.
+  while Stop itself has the keyboard. The press that stops also shuts the glass, so one Esc too many cannot stop the next answer. Esc is held on any other button of the page too, but not in a menu, list, dialog or another text field,
+  which use it themselves, not while the draft ends in a "/" or "@" word, not with a keyboard language that composes words (Chinese, Japanese,
+  Korean, Vietnamese, Indian ones), and not in another program. No glass on a screen with another scale than the main one had at sign-in.
+- With a draft in the box, or while he dictates, the app shows Send instead of Stop, but Esc still stops Claude. While its text "Claude is responding" is on the page
+  the same five presses count, with the hint and no glass; then Esc is let go for 5 s and the next press is the app's own.
 - It presses Stop only for that last key, never takes the focus and asks nothing of the server. No glass when Claude is not in front, another program's
   window is on top, Relay is paused, the button's place could not be read for 1.5 s, or anything fails: Stop then works as always.
-- Two threads of its own: one finds the button in the message box's own card (1 to 3 ms) and re-reads only its place while it is there, one draws.
+- Two threads of its own: one finds the button in the message box's own card (1 to 4 ms, each 0.1 s) and re-reads only its place while it is there, one draws.
+  The app often replaces Stop in mid answer: it is looked for again at once, and only the third miss in a row, about 0.15 s later, takes the glass away.
 - Info > "Uncover Stop" / "Cover Stop", kept in `deskhelper_hatch.json` next to the rated file.
 
 ## Relay Memory: search past chats from the app (Dec 2026)
