@@ -405,6 +405,7 @@
   white-space: nowrap;
   cursor: pointer;
 }
+[data-testid="assistant-message"] > .relay-hz-btn { align-self: flex-start; margin: 4px 0 0 -8px; }      /* a Code project: under the answer, not in a row */
 .relay-hz-btn:hover { background: rgba(128, 128, 128, 0.18); }
 .relay-hz-btn:focus-visible { outline: 2px solid #1e6cff; outline-offset: 1px; }
 .relay-human, .relay-gpt, .relay-gpt-line {
@@ -469,43 +470,34 @@
 .relay-human button.relay-human-main, .relay-gpt button.relay-gpt-main { background: #1a5fe0; border-color: #1a5fe0; color: #fff; }
 .relay-human button.relay-human-main:hover, .relay-gpt button.relay-gpt-main:hover { background: #1e6cff; }
 
-/* ---- the glass over Stop (rule 262, stopguard.js) */
-#relay-hatch { position: fixed; z-index: 2147483000; perspective: 190px; pointer-events: none; }
-#relay-hatch .relay-hatch-glass {
-  all: unset; position: absolute; inset: 0; box-sizing: border-box; border-radius: 9px; overflow: hidden;
-  pointer-events: auto; cursor: grab; touch-action: none; transform-origin: 50% 0;
+/* ---- the glass over Stop (rule 262, stopguard.js): part of the page's own Stop button, so it can never lag or miss it */
+:where([data-relay-hatch]) :where([data-testid="chat-input-stop"], [data-testid="stop-button"], [data-testid="code-prompt-stop"], button[aria-label="Stop response"]) { position: relative; }
+[data-relay-hatch] :is([data-testid="chat-input-stop"], [data-testid="stop-button"], [data-testid="code-prompt-stop"], button[aria-label="Stop response"]) { overflow: visible !important; touch-action: none; cursor: grab; }
+[data-relay-hatch] :is([data-testid="chat-input-stop"], [data-testid="stop-button"], [data-testid="code-prompt-stop"], button[aria-label="Stop response"])::before {
+  content: "" !important; display: block !important; position: absolute !important; inset: -8px -4px -4px !important; z-index: 1;
+  width: auto; height: auto; margin: 0; box-sizing: border-box; border-radius: 9px; opacity: 1; pointer-events: auto;
+  transform: perspective(190px) rotateX(var(--relay-hatch-turn, 0deg)); transform-origin: 50% 0;
   border: 1.5px solid rgba(255, 255, 255, .34);
   background:
+    linear-gradient(rgba(255, 255, 255, .85) 0 0) 50% calc(100% - 3px) / 14px 3px no-repeat,
+    repeating-linear-gradient(-45deg, #ffd21f 0 5px, #16181d 5px 10px) 0 0 / 100% 6px no-repeat,
     linear-gradient(118deg, transparent 32%, rgba(255, 255, 255, .42) 33%, rgba(255, 255, 255, .14) 45%, transparent 46%, transparent 54%, rgba(255, 255, 255, .2) 55%, transparent 61%),
     linear-gradient(rgba(255, 72, 60, .30), rgba(255, 40, 40, .16));
   box-shadow: 0 2px 7px rgba(0, 0, 0, .5), inset 0 0 6px rgba(255, 255, 255, .16);
   transition: transform .42s cubic-bezier(.3, 1.55, .55, 1);
 }
-#relay-hatch .relay-hatch-glass:hover { transform: rotateX(13deg); }
-#relay-hatch .relay-hatch-glass:focus-visible { outline: 2px solid #ffd21f; outline-offset: 2px; }
-#relay-hatch .relay-hatch-hinge {
-  position: absolute; left: 0; right: 0; top: 0; height: 6px;
-  background: repeating-linear-gradient(-45deg, #ffd21f 0 5px, #16181d 5px 10px);
-}
-#relay-hatch .relay-hatch-grip {
-  position: absolute; left: 50%; bottom: 3px; width: 14px; height: 3px; margin-left: -7px; border-radius: 2px;
-  background: rgba(255, 255, 255, .85); box-shadow: 0 1px 2px rgba(0, 0, 0, .5);
-}
-#relay-hatch .relay-hatch-ring { position: absolute; inset: 7px 3px 3px; border-radius: 9px; opacity: 0; }
-#relay-hatch .relay-hatch-hint {
-  position: absolute; right: 0; bottom: calc(100% + 8px); padding: 5px 9px; border-radius: 7px; white-space: nowrap;
+[data-relay-hatch="shut"] :is([data-testid="chat-input-stop"], [data-testid="stop-button"], [data-testid="code-prompt-stop"], button[aria-label="Stop response"]):hover::before { transform: perspective(190px) rotateX(var(--relay-hatch-turn, 13deg)); }
+[data-relay-hatch="drag"] :is([data-testid="chat-input-stop"], [data-testid="stop-button"], [data-testid="code-prompt-stop"], button[aria-label="Stop response"]) { cursor: grabbing; }
+[data-relay-hatch="drag"] :is([data-testid="chat-input-stop"], [data-testid="stop-button"], [data-testid="code-prompt-stop"], button[aria-label="Stop response"])::before { transition: none; }
+[data-relay-hatch="open"] :is([data-testid="chat-input-stop"], [data-testid="stop-button"], [data-testid="code-prompt-stop"], button[aria-label="Stop response"]) { cursor: pointer; animation: relay-hatch-glow .9s ease-in-out infinite alternate; }
+[data-relay-hatch="open"] :is([data-testid="chat-input-stop"], [data-testid="stop-button"], [data-testid="code-prompt-stop"], button[aria-label="Stop response"])::before { transform: perspective(190px) rotateX(152deg); pointer-events: none; }
+[data-relay-hatch="shake"] :is([data-testid="chat-input-stop"], [data-testid="stop-button"], [data-testid="code-prompt-stop"], button[aria-label="Stop response"]) { animation: relay-hatch-shake .34s; }
+#relay-hatch-hint {
+  position: fixed; z-index: 2147483000; padding: 5px 9px; border-radius: 7px; white-space: nowrap; pointer-events: none;
   font: 12px/1.3 system-ui, sans-serif; color: #fff; background: #16181d; border: 1px solid rgba(255, 210, 31, .7);
-  opacity: 0; transform: translateY(4px); transition: opacity .15s, transform .15s;
 }
-#relay-hatch.hint .relay-hatch-hint,
-#relay-hatch:not(.open) .relay-hatch-glass:hover ~ .relay-hatch-hint,
-#relay-hatch:not(.open) .relay-hatch-glass:focus-visible ~ .relay-hatch-hint { opacity: 1; transform: none; }
-#relay-hatch.drag .relay-hatch-glass { transition: none; cursor: grabbing; }
-#relay-hatch.open .relay-hatch-glass { transform: rotateX(152deg); pointer-events: none; }
-#relay-hatch.open .relay-hatch-ring { opacity: 1; animation: relay-hatch-glow .9s ease-in-out infinite alternate; }
-#relay-hatch.shake { animation: relay-hatch-shake .34s; }
 @keyframes relay-hatch-glow { from { box-shadow: 0 0 0 1.5px #ff4a3d; } to { box-shadow: 0 0 0 2px #ff4a3d, 0 0 13px 3px rgba(255, 74, 61, .65); } }
 @keyframes relay-hatch-shake { 20%, 60% { transform: translateX(-3px); } 40%, 80% { transform: translateX(3px); } }
 @media (prefers-reduced-motion: reduce) {
-  #relay-hatch, #relay-hatch * { animation: none !important; transition: none !important; }
+  [data-relay-hatch] :is([data-testid="chat-input-stop"], [data-testid="stop-button"], [data-testid="code-prompt-stop"], button[aria-label="Stop response"]), [data-relay-hatch] :is([data-testid="chat-input-stop"], [data-testid="stop-button"], [data-testid="code-prompt-stop"], button[aria-label="Stop response"])::before { animation: none !important; transition: none !important; }
 }

@@ -68,6 +68,7 @@
   function box() { return slot.querySelector('[contenteditable]'); }
   function boxText() { return Array.prototype.map.call(box().children, function (p) { return p.textContent; }).join('\n'); }
   function button() {
+    if (page.starter) return;
     var bar = document.getElementById('bar'), has = !!box().textContent.trim(), b = bar.querySelector('[type="submit"]');
     if (has && !b) { b = document.createElement('button'); b.type = 'submit'; b.setAttribute('aria-label', 'Senden'); b.textContent = '^'; bar.appendChild(b); }
     if (!has && b) b.remove();
@@ -81,7 +82,7 @@
   }
   function turnFor(text, ms) {
     var u = document.createElement('div'); u.className = 'user'; u.textContent = text; thread.appendChild(u);
-    var t = document.createElement('div'); t.setAttribute('data-talvt-turn-state', 'streaming');
+    var t = document.createElement('div'); t.setAttribute('data-talvt-turn-state', 'in_progress');
     t.innerHTML = '<div data-chatgpt-assistant-response><div data-markdown-text-style="assistant-message"><p>A pl</p></div></div>';
     thread.appendChild(t);
     setTimeout(function () { finishTurn(t); }, ms);
@@ -96,7 +97,7 @@
 
   // ---- the worker (background.js has its own test): one job for this tab, or none
   var TEXT = 'Rewrite the answer below.\nKeep the facts.\n\nThe answer:\n\n# Title\n\n1. One  \n2. Two \ud83d\ude00\n\n```python\nx = 1\n```\n';
-  var job = { state: 'waiting', at: Date.now(), message: TEXT }, asked = [], states = [], results = [], copied = [];
+  var job = { state: 'waiting', at: Date.now(), message: TEXT }, asked = [], states = [], chats = [], results = [], copied = [];
   var worker = { result: { ok: true, data: { where: 'claude' } } };
   Object.defineProperty(navigator, 'clipboard', { value: { writeText: function (t) { copied.push(t); return Promise.resolve(); } } });
   window.chrome = { runtime: { sendMessage: function (m, cb) {
@@ -105,6 +106,7 @@
     if (m.type === 'humanize_state') {
       if (m.body.state !== 'sending' || job.state === 'waiting') { r = { ok: true }; states.push(m.body.state); if (m.body.state !== 'signin') job.state = m.body.state; }
     }
+    if (m.type === 'humanize_chat') chats.push(m.body.path);
     if (m.type === 'humanize_result') { results.push(m.body.text); r = worker.result; }
     setTimeout(function () { cb(r); }, 5);
   } } };
@@ -143,6 +145,49 @@
     await sleep(300);
     check('sent once only, nothing else clicked', page.sends.length === 1 && page.clicks.length === 1 && onlySend(), page.clicks.join());
   };
+  // One ChatGPT chat per Claude chat: the older answers there belong to other texts.
+  S.gpt_same_chat = async function () {
+    function key(t, k) { t.setAttribute('data-turn-key', k); return t; }
+    var home = '/c/' + 'a'.repeat(36);
+    job.path = home; window.RELAY_TEST.path = home;
+    drawComposer(); await start();
+    await sleep(100);
+    check('it waits for the older texts to load', !page.sends.length && !boxText().trim(), boxText());
+    finishTurn(key(turnFor('an older text', 1e6), 'old'));
+    var turn = turnFor; turnFor = function (x, ms) { window.RELAY_TEST.path = home; return key(turn(x, ms), 'new'); };
+    check('sent there, once', await until(function () { return page.sends.length === 1; }) && page.sends[0] === TEXT, line());
+    check('it says so only when it was taken', await until(function () { return states.join() === 'sending,sent'; }), states.join());
+    check('buttons under the new answer only', await until(function () { return bars().length === 1; }) && !!bars()[0].closest('[data-turn-key="new"]'), bars().length);
+    check('the worker hears which chat', chats.join() === home, chats.join());
+    var early = key(turn('from long ago, loaded only now', 1e6), 'ancient'); thread.insertBefore(early, thread.firstChild); finishTurn(early);
+    await sleep(200);
+    check('none under an even older one that loads later', bars().length === 1, bars().length);
+  };
+  S.gpt_same_chat_twice = async function () {           // the answer to an earlier text is still to be taken over
+    function key(t, k) { t.setAttribute('data-turn-key', k); return t; }
+    var home = '/c/' + 'a'.repeat(36);
+    job.path = home; job.past = [['old']]; window.RELAY_TEST.path = home;
+    drawComposer();
+    var turn = turnFor;
+    finishTurn(key(turn('an older text', 1e6), 'old'));
+    var first = key(turn('the first text', 1e6), 'first');
+    turnFor = function (x, ms) { window.RELAY_TEST.path = home; return key(turn(x, ms), 'second'); };
+    await start(); await sleep(300);
+    check('it waits for the answer before it, and says so', !page.sends.length && !boxText().trim() && line().indexOf('still writing') > 0, boxText() + line());
+    finishTurn(first);
+    check('buttons under both answers, none under the old one', await until(function () { return page.sends.length === 1 && bars().length === 2; }) && !document.querySelector('[data-turn-key="old"] .relay-gpt'), bars().length + line());
+    var said = []; var pass = chrome.runtime.sendMessage;
+    chrome.runtime.sendMessage = function (m, cb) { if (m.type === 'humanize_result') said.push(m.body.n); return pass(m, cb); };
+    bars()[1].querySelector('button').click(); bars()[0].querySelector('button').click();
+    check('each says which text it belongs to', await until(function () { return said.length === 2; }) && said.join() === '1,0', said.join());
+  };
+  S.gpt_same_chat_deleted = async function () {
+    job.path = '/c/' + 'a'.repeat(36); window.RELAY_TEST.path = job.path;
+    drawComposer(); await start(); await sleep(100);
+    window.RELAY_TEST.path = '/'; drawComposer();
+    check('he deleted it: sent in a new chat', await until(function () { return page.sends.length === 1; }) && page.sends[0] === TEXT, line());
+    check('the button is there', await until(function () { return bars().length === 1; }), line());
+  };
   S.gpt_long_text = async function () {
     var s = ''; while (s.length < 30000) s += 'Line ' + s.length + ' of the text \ud83d\ude00, with words.\n\n';
     job.message = s; drawComposer(); await start();
@@ -152,6 +197,38 @@
     drawComposer(); page.deaf = true; setTimeout(function () { page.deaf = false; }, 500);
     await start();
     check('typed when the box is ready', await until(function () { return page.sends.length === 1; }) && page.sends[0] === TEXT, line());
+  };
+  // ChatGPT's starter page (seen live on 29 Dec 2026): buttons off until the full page takes its place, which writes the
+  // text back with a backslash on every line.
+  function escaped(text) { return text.split('\n').map(function (l) { return l.replace(/^([-#])/, '\\$1') + '\\'; }); }
+  function fill(lines) { box().innerHTML = ''; lines.forEach(function (l) { box().appendChild(document.createElement('p')).textContent = l; }); button(); }
+  function starter(ms) {
+    drawComposer(); page.pastes = 0; page.starter = true;
+    slot.addEventListener('paste', function () { if (++page.pastes === 1 && !ms) setTimeout(full, 100); }, true);
+    slot.querySelector('form').insertAdjacentHTML('beforeend', '<button type="button" disabled>Dictate</button><button type="submit" disabled>Send</button>');
+    function full() { page.starter = false; var was = box().textContent.trim() ? boxText() : ''; drawComposer(); if (was) fill(escaped(was)); }
+    if (ms) setTimeout(full, ms);
+  }
+  S.gpt_starter_page = async function () {
+    starter(250); await start();
+    check('typed once, into the full page, and sent as it is', await until(function () { return page.sends.length === 1; }) && page.sends[0] === TEXT && page.pastes === 1, page.pastes + ' ' + JSON.stringify(page.sends[0]) + line());
+  };
+  S.gpt_starter_late = async function () {
+    starter(0); await start();                         // the full page comes only after Relay has typed
+    check('what the page changed is typed again, and sent once', await until(function () { return page.sends.length === 1; }) && page.sends[0] === TEXT && page.pastes > 1, page.pastes + ' ' + JSON.stringify(page.sends[0]) + line());
+    await sleep(700);
+    check('never a second time', page.sends.length === 1 && states.join() === 'sending,sent', states.join());
+  };
+  S.gpt_starter_between = async function () {          // the swap comes between two pastes: the second lands alone in an empty box
+    job.message = TEXT + 'word '.repeat(900) + 'end';
+    drawComposer(); page.pastes = 0;
+    slot.addEventListener('paste', function () { if (++page.pastes === 1) setTimeout(drawComposer, 0); }, true);
+    await start();
+    check('the whole text is typed again, and sent once', await until(function () { return page.sends.length === 1; }) && page.sends[0] === job.message, page.pastes + ' ' + (page.sends[0] || boxText()).length + line());
+  };
+  S.gpt_old_request = async function () {
+    drawComposer(); fill(escaped('Rewrite the answer below.\nKeep the facts.\n\nThe answer:\n\nAn earlier answer.')); await start();
+    check('an earlier request of Relay itself makes way', await until(function () { return page.sends.length === 1; }) && page.sends[0] === TEXT, JSON.stringify(page.sends[0]) + line());
   };
   S.gpt_sign_in = async function () {
     slot.innerHTML = '<textarea id="mobile-composer-prompt"></textarea>';

@@ -6,6 +6,22 @@ run without a PIN.
 
 ## Unreleased
 
+## v0.4.9 - 2026-12-29 (Relay 5.6)
+- The browser extension now works on every claude.ai page with a message box: chats, projects, and Claude Code on the web
+  with its sessions and projects. Before, it knew a fixed list of addresses, and Claude Code was not on it.
+- The glass over Stop is rebuilt. In the browser it is now part of the Stop button itself instead of a layer laid over
+  it by a timer, so it no longer flickers or goes missing, also when another extension puts its mark on the button.
+- With a draft waiting, Esc needs five presses and one more in the browser too.
+- Humanize also sits under the answers in Claude Code on the web.
+- Humanize sends your text by itself again. ChatGPT opens with a starter page and swaps in the full one some seconds later,
+  which changed the text in the box, so Relay held it back with "Relay could not send your text". Now it waits for the full
+  page, checks the text and types it again if ChatGPT changed it. Same on Windows and Mac.
+- One ChatGPT chat per Claude chat: Humanize goes back to the same ChatGPT chat for every answer of a Claude chat, also weeks
+  later, so your ChatGPT list stays short. After ten texts it starts a new one. Each text is sent as its own piece of work,
+  with nothing taken from the earlier ones.
+- "Use in Claude" closes the ChatGPT tab that Relay opened. The chat stays in ChatGPT; a tab you opened yourself stays open.
+- Switching the model no longer risks stopping a running answer.
+
 ## v0.4.8 - 2026-12-29 (Relay 5.5)
 - The glass over Stop no longer blinks away in the Claude app for Windows while an answer is being written, and it is
   back at once after you switch chats.

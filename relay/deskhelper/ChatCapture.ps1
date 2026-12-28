@@ -21,6 +21,10 @@ keeps judged text 3 days at most (chat_capture.py).
 Known gaps: a message with only a file and no words; a file attached after the last pick may not be seen (then the
 server judges a reply without the file: the unread flag is set whenever the draft was not the last one picked for, or a
 file tile or "Pasted" block shows in the message).
+
+The Code tab (29 Dec 2026, his app): a message is a Group "Message N" ("Currently streaming message" while Claude writes) in the
+Group "Chat messages", and a long one goes on in the Groups after it. Its words are inside class group/message-row, a tool's line and
+output in group/status and group/output, and a ToolBar closes a finished one. Only Humanize reads it (Read-FeedAnswer).
 #>
 
 $script:cap = $null          # the turn being waited for: @{ prompt; at; url; model; effort; shown; tokens; unread; base; seen; checkAt; sig; sigAt }
@@ -29,7 +33,7 @@ $script:capSent = @{}        # turn ids already posted (memory only)
 $script:capWhy = ''          # why the last turn was not sent (never text)
 
 $capDefaults = @{ capture_row_rx = '^Message (\d+) of (\d+)$'; capture_user_rx = '^You said\b'; capture_reply_rx = '^Claude (responded|said)\b'
-                  capture_skip_class_rx = '(^|\s)sr-only(\s|$)'; capture_status_class_rx = '(^|\s)group/status-line(\s|$)'
+                  capture_skip_class_rx = '(^|\s)sr-only(\s|$)'; capture_status_class_rx = '(^|\s)group/(status(-line)?|output)(\s|$)'
                   capture_file_class_rx = '(^|\s)group/tile(\s|$)'; capture_stop_rx = '^Stop( response)?$'
                   capture_private_rx = '(?i)incognito|temporary chat'
                   capture_block_rx = '(?i)^(thought process|thinking\b|thought for\b|extended thinking|searched the web|searching the web|web search|used \d+ tools?|used (a|an|the) [^.]{0,40}tool|ran (code|a command|\d+ commands?)|running (code|a command))'
@@ -101,6 +105,11 @@ function Read-CaptureButtons {
             if ($n -match [string]$cfg.capture_stop_rx) { $res.stop = $true }
             if ($n -match [string]$cfg.capture_private_rx) { $res.private = $true }
         }
+        # Send stands where Stop was while a draft waits: the app's screen-reader text still says so
+        if (-not $res.stop) {
+            $sign = [System.Windows.Automation.AndCondition]::new($PC::new($AE::ControlTypeProperty, $CT::Text), $PC::new($AE::NameProperty, 'Claude is responding'))
+            $res.stop = [bool]$(if ($script:page) { $script:page } else { $script:root }).FindFirst($TS::Descendants, $sign)
+        }
     } catch { return $null }
     return $res
 }
@@ -120,30 +129,38 @@ function Get-CaptureRows {
 # One row: @{ who = 'user' | 'claude' | ''; text; files (file tiles and "Pasted" blocks); open (a thinking or tool part is
 # unfolded, or a block this does not know) }. Left out of the text: the screen-reader heading, buttons, the action row, the
 # thinking or tool line and file tiles. $null when it could not be read or is too big.
-function Read-CaptureRow($el) {
+# Read in the raw view: the control view leaves out words in lists, tables, headings and links (29 Dec 2026).
+# $feed: $el is the parts of one Code tab message; only what is in a message-row counts, and @{ bar (it has its action row); end (its
+# lowest edge) } are filled in too.
+function Read-CaptureRow($el, [bool]$feed = $false) {
     $cr = New-Object System.Windows.Automation.CacheRequest
     foreach ($p in @($AE::NameProperty, $AE::ClassNameProperty, $AE::ControlTypeProperty, $AE::BoundingRectangleProperty)) { $cr.Add($p) }
     $cr.Add([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
     $cr.Add([System.Windows.Automation.ExpandCollapsePattern]::ExpandCollapseStateProperty)
     $cr.TreeScope = $TS::Subtree
-    try { $rowEl = $el.GetUpdatedCache($cr) } catch { return $null }
-    $res = @{ who = ''; text = ''; files = 0; open = $false }
+    $cr.TreeFilter = [System.Windows.Automation.Automation]::RawViewCondition
+    try { $roots = @(@($el) | ForEach-Object { $_.GetUpdatedCache($cr) }) } catch { return $null }
+    $res = @{ who = ''; text = ''; files = 0; open = $false; bar = $false; end = 0 }
     $sb = New-Object System.Text.StringBuilder
     $bottom = $null; $left = [int]$cfg.capture_max_nodes
     $stack = New-Object System.Collections.Stack
-    $stack.Push(@($rowEl, $false))
+    for ($i = $roots.Count - 1; $i -ge 0; $i--) { $stack.Push(@($roots[$i], $false, $feed, $false)) }
     while ($stack.Count -gt 0) {
-        $item = $stack.Pop(); $e = $item[0]; $quiet = $item[1]      # quiet: inside a part whose text is not the message
+        # quiet: inside a part whose text is not the message; out: not in a message-row yet; line: words stand beside it
+        $item = $stack.Pop(); $e = $item[0]; $quiet = $item[1]; $out = $item[2]; $line = $item[3]
         if (--$left -lt 0) { return $null }
-        $name = [string]$e.Cached.Name; $cls = [string]$e.Cached.ClassName; $type = $e.Cached.ControlType
+        $name = [string]$e.Cached.Name; $cls = [string]$e.Cached.ClassName; $type = $e.Cached.ControlType; $r = $e.Cached.BoundingRectangle
+        if (-not $r.IsEmpty -and $r.Bottom -gt $res.end) { $res.end = $r.Bottom }
         if ($type -eq $CT::Button) {
             $o = $null; $state = ''
             if ($e.TryGetCachedPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$o)) { $state = [string]$o.Cached.ExpandCollapseState }
             if ($state -eq 'Expanded' -and ($quiet -or $name -match [string]$cfg.capture_block_rx)) { $res.open = $true }
-            if ($state -ne 'Collapsed' -and $name -match [string]$cfg.capture_block_rx) { $res.open = $true }
+            if (-not $feed -and $state -ne 'Collapsed' -and $name -match [string]$cfg.capture_block_rx) { $res.open = $true }
+            if ($feed -and $line -and -not $quiet -and -not $out -and $name -notmatch '^(Copy|Retry|Edit)\b') { [void]$sb.Append($name) }      # a file's name in a sentence
             continue
         }
-        if ($type -eq $CT::ToolBar -or $type -eq $CT::StatusBar) { continue }
+        if ($type -eq $CT::ToolBar) { $res.bar = $true; continue }
+        if ($type -eq $CT::StatusBar) { continue }
         if ($cls -match [string]$cfg.capture_skip_class_rx) {
             if (-not $res.who) {
                 if ($name -match [string]$cfg.capture_user_rx) { $res.who = 'user' }
@@ -153,14 +170,16 @@ function Read-CaptureRow($el) {
         }
         if ($cls -match [string]$cfg.capture_file_class_rx) { $res.files++; continue }
         if ($cls -match [string]$cfg.capture_status_class_rx) { $quiet = $true }
+        if ($cls -match '(^|\s)group/message-row(\s|$)') { $out = $false }
+        if (($type -eq $CT::DataItem -or $type -eq $CT::HeaderItem) -and $null -ne $bottom -and $r.Top -lt $bottom - 2) { [void]$sb.Append("`t") }      # the next cell of the same row
         $kids = @($e.CachedChildren | ForEach-Object { $_ })
         if ($kids.Count -gt 0) {
-            for ($i = $kids.Count - 1; $i -ge 0; $i--) { $stack.Push(@($kids[$i], $quiet)) }
+            $line = [bool]@($kids | Where-Object { $_.Cached.ControlType -eq $CT::Text -and ([string]$_.Cached.Name).Trim() }).Count
+            for ($i = $kids.Count - 1; $i -ge 0; $i--) { $stack.Push(@($kids[$i], $quiet, $out, $line)) }
             continue
         }
-        if ($quiet -or -not $name) { continue }
-        $r = $e.Cached.BoundingRectangle
-        if ($null -ne $bottom -and -not $r.IsEmpty -and $r.Top -ge $bottom - 2) { [void]$sb.Append("`n") }
+        if ($quiet -or $out -or -not $name) { continue }
+        if ($null -ne $bottom -and -not $r.IsEmpty -and $r.Top -ge $bottom - 2 -and $sb[$sb.Length - 1] -ne "`n") { [void]$sb.Append("`n") }
         if (-not $r.IsEmpty) { $bottom = $r.Bottom }
         [void]$sb.Append($name)
         $m = $null      # a file name is short; on a long paragraph the pattern takes seconds (23 s for 28,800 characters)
@@ -169,6 +188,23 @@ function Read-CaptureRow($el) {
     }
     $res.text = $sb.ToString().Trim()
     return $res
+}
+
+# The Code tab's last message, whole: '' unless its start, its action row and the end of the list are all on the page (only the parts near
+# the screen are).
+function Read-FeedAnswer {
+    try {
+        $all = @(Find-Cached $TS::Descendants ($PC::new($AE::ControlTypeProperty, $CT::Group)) @($AE::NameProperty) | Where-Object { [string]$_.Cached.Name -match '^Message \d+$|^Currently ' })
+        if ($all.Count -eq 0 -or [string]$all[-1].Cached.Name -like 'Currently *') { return '' }
+        $walk = [System.Windows.Automation.TreeWalker]::RawViewWalker
+        $listEnd = $walk.GetParent($all[-1]).Current.BoundingRectangle.Bottom
+        $parts = @(); for ($e = $all[-1]; $e; $e = $walk.GetNextSibling($e)) { $parts += $e }
+        $row = Read-CaptureRow $parts $true
+        if (-not $row -or $row.who -ne 'claude' -or $row.open -or -not $row.bar) { return '' }
+        $below = $(if ($script:page) { $script:page } else { $script:root }).Current.BoundingRectangle.Bottom - $script:composerEl.Current.BoundingRectangle.Top      # the list keeps this much free for the message box
+        if ($listEnd - $row.end -gt $below + 120) { return '' }      # he scrolled up: newer messages may follow
+        return $row.text
+    } catch { return '' }
 }
 
 # Called every tick in the Chat tab with the trimmed draft. Never throws out of here: Tick wraps it.

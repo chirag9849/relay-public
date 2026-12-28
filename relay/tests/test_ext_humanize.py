@@ -17,8 +17,8 @@ HARNESS = r"""
 const fs = require('fs'), vm = require('vm'), path = require('path');
 const src = fs.readFileSync(path.join(process.argv[2], 'background.js'), 'utf8');
 const prompt = fs.readFileSync(path.join(process.argv[2], 'humanize_prompt.txt'), 'utf8').replace(/\r\n/g, '\n');
-const session = {}, posts = [], tabMsgs = [], focused = [];
-let removed = null, claudeThere = true, slowTabs = 0;
+const session = {}, local = {}, posts = [], tabMsgs = [], focused = [];
+let removed = null, claudeThere = true, slowTabs = 0, openChat = null, appChat = '';
 const noop = { addListener() {} };
 const ID = 'a'.repeat(32);
 function worker() {                       // a fresh worker with nothing in memory, as after 30 idle seconds
@@ -29,21 +29,21 @@ function worker() {                       // a fresh worker with nothing in memo
       u = String(u);
       const say = (d, ok) => ({ ok: ok !== false, status: ok === false ? 404 : 200, json: async () => d, text: async () => (typeof d === 'string' ? d : JSON.stringify(d)), arrayBuffer: async () => new ArrayBuffer(0) });
       if (u === 'ext:humanize_prompt.txt') return say(prompt);
-      if (u.endsWith('/humanize/job?id=' + ID)) return say({ text: 'from the app' });
+      if (u.endsWith('/humanize/job?id=' + ID)) return say({ text: 'from the app', chat: appChat });
       if (u.includes('/humanize/') && o && o.method === 'POST') { posts.push([u.split('/humanize/')[1], JSON.parse(o.body)]); return say({ ok: true }); }
       return say({}, false);
     },
     chrome: {
       runtime: { id: 'x', getManifest: () => ({ version: '1' }), getURL: (f) => 'ext:' + f, reload() {}, onInstalled: noop, onStartup: noop,
                  onMessage: { addListener: (f) => { onMessage = f; } } },
-      storage: { local: { get: async () => ({}), set: async () => {} },
+      storage: { local: { get: async (k) => (local[k] ? { [k]: JSON.parse(JSON.stringify(local[k])) } : {}), set: async (v) => { Object.assign(local, v); } },
                  session: { get: async (k) => (k in session ? { [k]: JSON.parse(JSON.stringify(session[k])) } : {}),
                             set: async (v) => { Object.assign(session, JSON.parse(JSON.stringify(v))); }, remove: async (k) => { delete session[k]; } } },
       alarms: { create() {}, onAlarm: noop }, scripting: {},
       windows: { update: async (id) => { focused.push('window ' + id); } },
-      tabs: { query: async () => [], onRemoved: { addListener: (f) => { removed = f; } },
+      tabs: { query: async (q) => (openChat && q.url === 'https://chatgpt.com' + openChat + '*' ? [{ id: 50, windowId: 3 }] : []), reload: async (id) => { focused.push('reload ' + id); }, remove: async (id) => { focused.push('remove ' + id); }, onRemoved: { addListener: (f) => { removed = f; } },
               create: async (o) => { made.push(o); await new Promise((r) => setTimeout(r, slowTabs)); return { id: 50 }; },
-              update: async (id) => { focused.push('tab ' + id); return { windowId: 3 }; },
+              update: async (id, o) => { focused.push('tab ' + id + (o.url ? ' ' + o.url : '')); return { windowId: 3 }; },
               sendMessage: async (id, m) => { if (!claudeThere) throw new Error('gone'); tabMsgs.push([id, m]); return { ok: true }; } },
     },
   };
@@ -79,7 +79,10 @@ const made = [];
   out.push(['no more leave after that', (await ask('humanize_state', { state: 'sending' }, gpt)).ok === false]);
   r = await ask('humanize_result', { text: 'Human.' }, gpt);
   out.push(['back to the Claude tab and its answer', r.ok && r.data.where === 'claude' && tabMsgs[0][0] === 7 && tabMsgs[0][1].text === 'Human.' && tabMsgs[0][1].answer.n === 2 && focused.join() === 'tab 7,window 3', [r, tabMsgs, focused]]);
-  claudeThere = false;
+  const soon = () => new Promise((x) => setTimeout(x, 20));
+  await soon();
+  out.push(['then the tab Relay opened closes', focused.join() === 'tab 7,window 3,remove 50', focused]);
+  claudeThere = false; focused.length = 0;
   out.push(['the Claude tab is gone', (await ask('humanize_result', { text: 'Human.' }, gpt)).ok === false]);
   out.push(['nothing of it went to the Relay server', posts.length === 0, posts]);
   // a job made by the Relay server
@@ -92,6 +95,58 @@ const made = [];
   r = await ask('humanize_result', { text: 'Human two.' }, other);
   out.push(['its result goes to the server', r.data.where === 'server' && JSON.stringify(posts.slice(1)) === JSON.stringify([['state', { id: ID, state: 'sent' }], ['result', { id: ID, text: 'Human two.' }]]), posts]);
   out.push(['an unknown id is no job', (await ask('humanize_job', { id: 'b'.repeat(32) }, { id: 52 })).ok === false && (await ask('humanize_job', { id: '../x' }, { id: 52 })).ok === false]);
+  // one ChatGPT chat per Claude chat
+  const A = '/c/' + 'a'.repeat(36), B = '/c/' + 'b'.repeat(36), from = { n: 1, path: '/chat/' + 'c'.repeat(36) }, open = (p) => ask('humanize_open', { text: 'T', answer: { n: 1, path: p || from.path } }, claude);
+  const sentIn = async (p) => { await ask('humanize_state', { state: 'sending', old: ['k'] }, gpt); await ask('humanize_state', { state: 'sent' }, gpt); return ask('humanize_chat', { path: p }, gpt); };
+  const url = () => made[made.length - 1].url, links = () => local.relayGptChats || {};
+  claudeThere = true;
+  await open();
+  out.push(['the first text: a new chat', url() === 'https://chatgpt.com/?model=instant' && !Object.keys(links()).length, url()]);
+  out.push(['a passing address is not kept', (await sentIn('/c/WEB:' + 'a'.repeat(30))).ok === false]);
+  out.push(['its chat is kept', (await ask('humanize_chat', { path: A }, gpt)).ok && links()[from.path].c === A && links()[from.path].n === 1, links()]);
+  await open();
+  r = await ask('humanize_job', {}, gpt);
+  out.push(['the next one opens that chat', url() === 'https://chatgpt.com' + A && r.data.path === A, [url(), r]]);
+  await open('/chat/' + 'd'.repeat(36));
+  out.push(['another Claude chat has its own', url() === 'https://chatgpt.com/?model=instant']);
+  await open(); await sentIn(A);
+  out.push(['counted, and the older answers are known', links()[from.path].n === 2 && (await ask('humanize_job', {}, gpt)).data.old.join() === 'k', links()]);
+  openChat = A;
+  session['humanize:50'].state = 'waiting';
+  await open();
+  out.push(['a text still being typed is left alone', url() === 'https://chatgpt.com/?model=instant']);
+  await sentIn(A);
+  await ask('humanize_open', { text: 'T2', answer: { n: 9, path: from.path } }, claude);      // the answer before it was not taken yet
+  r = await ask('humanize_job', {}, gpt);
+  out.push(['two texts in a row: one tab, and it knows the turns of the first', r.data.path === A && JSON.stringify(r.data.past) === '[["k"]]', r]);
+  await sentIn(A);
+  tabMsgs.length = 0; focused.length = 0;
+  await ask('humanize_result', { text: 'First.', n: 0 }, gpt); await soon();
+  out.push(['the first answer goes to its own place, the tab stays for the second', tabMsgs[0][1].answer.n === 1 && focused.indexOf('remove 50') < 0, [tabMsgs, focused]]);
+  await ask('humanize_result', { text: 'Second.', n: 1 }, gpt); await soon();
+  out.push(['the second to its own, and the tab closes', tabMsgs[1][1].answer.n === 9 && focused.indexOf('remove 50') > 0, [tabMsgs, focused]]);
+  session['humanize:50'].mine = false; focused.length = 0;    // as in a tab he opened himself
+  await ask('humanize_result', { text: 'Human.', n: 1 }, gpt);
+  await soon();
+  out.push(['his own tab stays open', focused.indexOf('remove 50') < 0, focused]);
+  let n = made.length; focused.length = 0;
+  await open();
+  out.push(['an open tab is used again', made.length === n && focused.join() === 'tab 50,window 3,reload 50' && session['humanize:50'].state === 'waiting' && !session['humanize:50'].mine, focused]);
+  await sentIn(A); await ask('humanize_result', { text: 'Human.' }, gpt);
+  links()[from.path].n = 10;
+  await open();
+  out.push(['after ten texts a new chat', made.length === n + 1 && url() === 'https://chatgpt.com/?model=instant']);
+  await sentIn(B);
+  out.push(['which takes its place', links()[from.path].c === B && links()[from.path].n === 1, links()]);
+  await open('/new'); await sentIn(A);
+  out.push(['a chat without an address is never linked', !links()['/new'] && url() === 'https://chatgpt.com/?model=instant']);
+  // the Claude app: the tab it opened goes to the linked chat, or makes way for the tab that shows it
+  appChat = 'h1'; local.relayGptChats['app:h1'] = { c: B, n: 1 }; openChat = null; focused.length = 0;
+  r = await ask('humanize_job', { id: ID }, { id: 60 });
+  out.push(['the app: its tab goes on to the linked chat', r.ok === false && focused.join() === 'tab 60 https://chatgpt.com' + B && (await ask('humanize_job', {}, { id: 60 })).data.path === B, focused]);
+  delete session['humanize:60']; delete session['humanize:50']; openChat = B; focused.length = 0;
+  await ask('humanize_job', { id: ID }, { id: 60 });
+  out.push(['the app: an open one is used, the new tab closed', focused.join() === 'tab 50,window 3,reload 50,remove 60' && session['humanize:50'].id === ID, focused]);
   removed(50); removed(51);
   await new Promise((x) => setTimeout(x, 5));
   out.push(['gone with the tab', !Object.keys(session).some((k) => k.startsWith('humanize:')), Object.keys(session)]);
@@ -111,7 +166,7 @@ class HumanizeWorker(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         out = json.loads(r.stdout.strip().splitlines()[-1])
         self.assertEqual([row for row in out if not row[1]], [])
-        self.assertEqual(len(out), 20)
+        self.assertEqual(len(out), 38)
 
 
 class HumanizeFiles(unittest.TestCase):

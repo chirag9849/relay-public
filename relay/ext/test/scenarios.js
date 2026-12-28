@@ -49,10 +49,16 @@
   var ATT_POLL = { attachments_restart_settle: 40, close_chip: 40, chip_on_screen: 40 };
   var NO_SETTLE = { settle_from_storage: 1, settle_default_2000: 1, timing_probe: 1 };
   PATHS.fable_not_auto = '/new'; PATHS.grid_after_auto_switch = '/new'; PATHS.click_only_new_chat = '/new';
+  if (name.indexOf('code_web_') === 0) {       // Claude Code on the web: the same parts under other names (read live 29 Dec 2026)
+    PATHS[name] = { code_web_new: '/code', code_web_project: '/code/project/chan_01AbCdEfGh' }[name] || '/code/session_01AbCdEfGhIjKlMnOpQrStUv';
+    document.getElementById('composer').setAttribute('data-testid', 'code-prompt-input');
+    document.getElementById('send').setAttribute('data-testid', 'code-prompt-send');
+    document.querySelector('[data-testid="model-selector-dropdown"]').setAttribute('data-testid', 'epitaxy-cds-model-selector');
+  }
   var LEARN = name.indexOf('learn_') === 0;
   if (name === 'learn_new_chat') PATHS[name] = '/new';
   var QUICK = { quick_first_paint: 300, timing_probe: 600, late_full_answer_keeps_table: 300 };
-  window.RELAY_TEST = { armMs: 250, longStableMs: 900, anchorMs: 300, search: '', auto: !LEARN && name !== 'click_only_new_chat' && name !== 'incognito_no_picker', path: PATHS[name] || CHAT, openTab: function (u) { TEST.tabs = (TEST.tabs || []).concat([u]); }, quick: QUICK[name] != null ? QUICK[name] : 1e9, debounce: NO_SETTLE[name] ? undefined : 50, settle: SETTLE[name], stepWait: 400, attPoll: ATT_POLL[name], lateMs: 300, selfWait: 300, navigate: function (u) { TEST.nav = u; },
+  window.RELAY_TEST = { armMs: 250, longStableMs: 900, anchorMs: 300, search: '', auto: !LEARN && name.indexOf('code_web_') !== 0 && name !== 'click_only_new_chat' && name !== 'incognito_no_picker', path: PATHS[name] || CHAT, openTab: function (u) { TEST.tabs = (TEST.tabs || []).concat([u]); }, quick: QUICK[name] != null ? QUICK[name] : 1e9, debounce: NO_SETTLE[name] ? undefined : 50, settle: SETTLE[name], stepWait: 400, attPoll: ATT_POLL[name], lateMs: 300, selfWait: 300, navigate: function (u) { TEST.nav = u; },
                         stableMs: 150, replyPoll: 40,
                         routeLimit: ['server_down_spinner_ends', 'server_hang_local', 'late_full_answer_keeps_table'].indexOf(name) >= 0 ? 1500 : undefined };
 
@@ -159,7 +165,7 @@
     return Array.prototype.slice.call(c.querySelectorAll('button')).filter(function (b) { return b.textContent.indexOf(label) === 0; })[0] || null;
   }
   function label() { return document.querySelector('[data-testid="model-selector-dropdown"]').getAttribute('aria-label'); }
-  function composer() { return document.querySelector('[data-testid="chat-input"]'); }
+  function composer() { return document.getElementById('composer'); }
   function type(text) {
     var c = composer(); c.focus(); c.textContent = text;
     c.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
@@ -665,7 +671,7 @@
   function infoButton() { return q1('button.relay-info-btn'); }
   // Info's last rows: Pause (rule 202, 30 Nov) and Humanize (rule 247), each the button's label, then its words.
   var PAUSE_ROW = 'Pause Relay' + 'Start it again from Relay on the desktop.';
-  var HUMAN_ROW = 'Hide Humanize' + 'The button under Claude\'s answers.';
+  var HUMAN_ROW = 'Hide Humanize' + 'The button under Claude\'s answers.' + 'Uncover Stop' + 'The glass over the Stop button.';      // and the glass (rule 262)
   function infoBox() { return q1('.relay-info'); }
   function infoText() { var b = infoBox(); return b ? b.textContent : ''; }
   function footText() { var f = q1('.relay-foot'); return f ? f.textContent : ''; }
@@ -1243,6 +1249,89 @@
     check('never sent', stats().sends === 0);
   };
 
+  // claude.ai/code had no box at all until 29 Dec 2026, dictated or typed. The text lands without an input event here,
+  // the way a dictation tool or a restored draft can put it there.
+  async function codeWeb(first) {
+    var stray = 0;
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !window.pageApi.menuOpen()) stray++; }, true);
+    TEST.routePlan = gridPlan('sonnet', 'medium', { free_answer: { eligible: true, kind: 'rewrite', code: '', reason: 'A free model can rewrite this.' } });
+    if (!first) oldTurn('a question', 'An answer.');
+    composer().textContent = 'write me a poem about rain';
+    check('the table shows', await until(tableShown), gridButtons().length);
+    check('asked as a ' + (first ? 'first' : 'follow-up') + ' message', TEST.routeCalls.length && TEST.routeCalls[0].first === first, JSON.stringify(TEST.routeCalls[0]));
+    check('priced as a Code chat', TEST.routeCalls[0].surface === (first ? 'code' : 'extension') && TEST.routeCalls[0].chat_tokens === (first ? 0 : 99500), JSON.stringify(TEST.routeCalls[0]));
+    check('no free answer: its text stays with Claude', chipText().indexOf('free model') < 0, chipText());
+    cellByTitle('Sonnet, medium').click();
+    check('his click switches', await until(function () { return window.pageApi.label() === 'Model: Sonnet 5.5 Medium'; }, 4000), window.pageApi.label());
+    await sleep(300);
+    check('no Escape outside an open menu: there it would stop the answer', stray === 0, stray);
+    check('never sent', stats().sends === 0);
+  }
+  S.code_web_new = function () { return codeWeb(true); };
+  S.code_web_session = function () { return codeWeb(false); };
+  S.code_web_project = function () { return codeWeb(true); };
+  S.code_web_humanize_bare = async function () {          // a Code project shows no action rows at all
+    clearThread();
+    ['First answer.', 'Second answer.'].forEach(function (t) { hzAnswer('<p>' + t + '</p>').querySelector('[data-testid="message-actions"]').remove(); });
+    check('one at the end of every answer', await until(function () { return hzReplies().every(function (r) { return r.lastElementChild.className === 'relay-hz-btn'; }); }), hzButtons().length);
+    await sleep(300);
+    check('never twice', hzButtons().length === 2, hzButtons().length);
+    TEST.storage.relayHumanize = { seen: true };
+    TEST.storageListeners.forEach(function (fn) { fn({ relayHumanize: { newValue: { seen: true } } }, 'local'); });
+    await sleep(50);
+    hzButtons()[1].click();
+    check('the answer goes without the button\'s own word', await until(function () { return (TEST.humanCalls || []).length === 1; }) && TEST.humanCalls[0].text === 'Second answer.', JSON.stringify(TEST.humanCalls));
+  };
+  // Claude Code keeps the newest answer's action row below the list, outside that answer (read live 29 Dec 2026).
+  S.code_web_humanize = async function () {
+    clearThread();
+    oldTurn('first question', 'First answer.');
+    hzAnswer('<p>Second answer.</p>');
+    var row = hzReplies().pop().querySelector('[data-testid="message-actions"]');
+    row.querySelectorAll('.relay-hz-btn').forEach(function (b) { b.remove(); });
+    var tail = document.body.appendChild(document.createElement('div'));
+    tail.setAttribute('data-testid', 'transcript-tail-actions');
+    tail.appendChild(row);
+    check('one on every finished answer, the newest too', await until(function () { return hzButtons().length === 2 && !!tail.querySelector('.relay-hz-btn'); }), hzButtons().length);
+    tail.querySelector('.relay-hz-btn').click();
+    check('it takes the newest answer', await until(function () { return hzEl() && hzReplies().pop().parentNode.contains(hzEl()); }), hzEl() && hzEl().parentNode.className);
+    check('never sent', stats().sends === 0);
+  };
+  S.code_web_stop = async function () {
+    await new Promise(function (r) { var s = document.createElement('script'); s.src = 'stopguard.js'; s.onload = r; document.body.appendChild(s); });
+    var root = document.documentElement;
+    function glassOn(b) { return getComputedStyle(b || stop, '::before').content !== 'none'; }
+    function mode() { return root.getAttribute('data-relay-hatch'); }
+    function hint() { var h = document.getElementById('relay-hatch-hint'); return h ? h.textContent : ''; }
+    function add(tag, css, parent) { var e = (parent || document.body).appendChild(document.createElement(tag)); e.style.cssText = css; return e; }
+    var spot = 'position:fixed;left:200px;top:300px;width:28px;height:28px';
+    var stop = add('button', spot), sign = add('span', '');
+    stop.setAttribute('data-testid', 'code-prompt-stop');
+    sign.className = 'sr-only'; sign.textContent = 'Claude is responding';
+    var mark = add('grammarly-extension', 'pointer-events:none');          // lets clicks through, but its dot is met first
+    add('div', spot + ';pointer-events:auto;z-index:9', mark.attachShadow({ mode: 'open' }));
+    check('the mark is what lies on Stop', document.elementsFromPoint(214, 314)[0] === mark);
+    check('the glass stays under an add-on mark', await until(glassOn, 1000));
+    function esc() {
+      var e = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+      composer().dispatchEvent(e);
+      return e.defaultPrevented;
+    }
+    stop.remove();                                                         // a draft waits: Send stands there now
+    await sleep(150);
+    check('no Stop, no hint', !hint());
+    var held = [1, 2, 3, 4, 5].map(esc);
+    check('five Escapes are held', held.every(Boolean), held);
+    await sleep(100);
+    check('it says what is next, without a glass', hint() === 'Esc once more to stop' && !glassOn(document.querySelector('[data-testid="chat-input-send"],[data-testid="code-prompt-send"],button[aria-label="Send message"]')), hint());
+    check('the sixth reaches the page', !esc());
+    check('and the count starts again', esc());
+    await sleep(1700);
+    check('the hint goes', !hint());
+    sign.remove();
+    check('Claude is not answering: Escape is free', !esc());
+  };
+
   S.effort_fail_cursor = async function () {
     // Setting the effort fails, so Relay opens the menu once more to see what it lists: the cursor must still
     // end up in the message box.
@@ -1356,12 +1445,14 @@
   S.stop_hatch = async function () {
     window.RELAY_TEST.hatchOpen = 700;
     await new Promise(function (r) { var s = document.createElement('script'); s.src = 'stopguard.js'; s.onload = r; document.body.appendChild(s); });
-    function hatch() { return document.getElementById('relay-hatch'); }
-    function glass() { return hatch().querySelector('.relay-hatch-glass'); }
-    function at(type, y) { glass().dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, button: 0, pointerId: 1, clientX: 210, clientY: y })); }
+    var root = document.documentElement;
+    function glassOn(b) { return getComputedStyle(b || stop, '::before').content !== 'none'; }
+    function mode() { return root.getAttribute('data-relay-hatch'); }
+    function hint() { var h = document.getElementById('relay-hatch-hint'); return h ? h.textContent : ''; }
+    function turned() { return root.style.getPropertyValue('--relay-hatch-turn'); }
+    function at(type, y) { stop.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, button: 0, pointerId: 1, clientX: 210, clientY: y })); }
     function slide(from, to) { at('pointerdown', from); at('pointermove', to); at('pointerup', to); }
-    await sleep(120);
-    check('no Stop, no glass', !hatch());
+    await until(mode);                               // the on/off choice is read
     var stops = 0, stop = document.createElement('button');
     stop.setAttribute('aria-label', 'Stop response');
     stop.style.cssText = 'position:fixed;left:200px;top:300px;width:28px;height:28px';
@@ -1369,26 +1460,26 @@
     document.body.appendChild(stop);
     function mouse() { stop.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 })); }
     mouse();
-    check('a press before the first look is held', stops === 0 && !!hatch(), stops);
-    var r = hatch().getBoundingClientRect();
-    check('the glass covers Stop and stays off Dictate, 8 px to its left', r.left <= 200 && r.right >= 228 && r.top <= 300 && r.bottom >= 328 && r.left > 192, JSON.stringify(r));
-    check('the glass is what a click there meets', document.elementFromPoint(214, 314) === glass());
-    slide(320, 320);
-    check('a plain click says how it opens', hatch().classList.contains('hint') && !hatch().classList.contains('open'));
-    slide(320, 310);
-    check('a short slide falls shut', !hatch().classList.contains('open'));
-    slide(320, 290);
-    check('a slide up opens it', hatch().classList.contains('open'));
+    check('the very first press is held', stops === 0 && glassOn(), stops);
+    var g = getComputedStyle(stop, '::before');
+    check('the glass covers Stop and stays off Dictate, 8 px to its left', [g.left, g.right, g.top, g.bottom].join() === '-4px,-4px,-8px,-4px', [g.left, g.right, g.top, g.bottom].join());
+    slide(320, 320); mouse();
+    check('a plain click says how it opens', hint().indexOf('Slide up to stop') === 0 && !isOpen() && stops === 0);
+    slide(320, 310); mouse();
+    check('a short slide falls shut', !isOpen() && stops === 0 && !turned());
+    slide(320, 290); mouse();
+    check('a slide up opens it, and its own click does not stop', isOpen() && stops === 0, stops);
+    await sleep(20);
     check('Stop is free', document.elementFromPoint(214, 314) === stop, document.elementFromPoint(214, 314).outerHTML.slice(0, 80));
     stop.click();
     check('Stop works', stops === 1, stops);
-    check('a press on the open Stop shuts it', !hatch().classList.contains('open'));
+    check('a press on the open Stop shuts it', !isOpen());
     slide(320, 290);
-    check('it shuts by itself', await until(function () { return !hatch().classList.contains('open'); }, 2000));
+    check('it shuts by itself', await until(function () { return !isOpen(); }, 2000));
     mouse();
     check('held again', stops === 1, stops);
-    function isOpen() { return hatch().classList.contains('open'); }
-    function says(t) { return hatch().classList.contains('hint') && hatch().textContent.indexOf(t) >= 0; }
+    function isOpen() { return mode() === 'open'; }
+    function says(t) { return hint().indexOf(t) >= 0; }
     function times(n, f) { for (var i = 0; i < n; i++) f(); }
     function key(k, init, on, type) {
       var e = new KeyboardEvent(type || 'keydown', Object.assign({ key: k, bubbles: true, cancelable: true }, init));
@@ -1397,7 +1488,7 @@
     }
     function passes(init, on) { var e = key('Escape', init, on); return !e.defaultPrevented; }
     times(4, function () { stop.click(); });         // Enter or Space on Stop: a click with detail 0
-    check('four Enters do not open', stops === 1 && !isOpen() && says('Press 4 of 5'), stops + ' ' + hatch().textContent);
+    check('four Enters do not open', stops === 1 && !isOpen() && says('Press 4 of 5'), stops + ' ' + hint());
     stop.click();
     check('the fifth Enter opens', stops === 1 && isOpen(), stops);
     check('a held Enter on Stop cannot click again', key('Enter', { repeat: true }, stop).defaultPrevented);
@@ -1408,15 +1499,15 @@
 
     var seen = stats().docKeys, esc;
     times(4, function () { esc = key('Escape'); });
-    check('four Escapes do not open, and the page sees none', !isOpen() && stops === 2 && esc.defaultPrevented && stats().docKeys === seen && says('Esc 4 of 5'), hatch().textContent);
-    check('the glass is part way up', /rotateX\(121/.test(glass().style.transform), glass().style.transform);
+    check('four Escapes do not open, and the page sees none', !isOpen() && stops === 2 && esc.defaultPrevented && stats().docKeys === seen && says('Esc 4 of 5'), hint());
+    check('the glass is part way up', turned() === '48deg', turned());
     check('the keyup is taken too', key('Escape', {}, null, 'keyup').defaultPrevented);
     await sleep(1700);
-    check('a pause drops it shut', !hatch().classList.contains('hint') && !glass().style.transform, glass().style.transform);
+    check('a pause drops it shut', !hint() && !turned(), turned());
     key('Escape');
-    check('the count starts again', says('Esc 1 of 5'), hatch().textContent);
+    check('the count starts again', says('Esc 1 of 5'), hint());
     times(8, function () { key('Escape', { repeat: true }); });
-    check('a held key counts once', says('Esc 1 of 5') && !isOpen(), hatch().textContent);
+    check('a held key counts once', says('Esc 1 of 5') && !isOpen(), hint());
     times(4, function () { key('Escape'); });
     check('the fifth Escape opens and says what is next', isOpen() && stops === 2 && says('Esc once more to stop'), stops);
     key('Escape', { repeat: true });
@@ -1425,7 +1516,7 @@
     check('the sixth Escape presses Stop once', stops === 3, stops);
     check('and the glass is shut at once', !isOpen());
     key('Escape');
-    check('one Escape more only starts a new count', stops === 3 && says('Esc 1 of 5'), stops + ' ' + hatch().textContent);
+    check('one Escape more only starts a new count', stops === 3 && says('Esc 1 of 5'), stops + ' ' + hint());
     await sleep(1700);
 
     function popup(role) {
@@ -1438,7 +1529,7 @@
     }
     ['menu', 'listbox', 'dialog'].forEach(function (role) {
       var d = popup(role);
-      check('Escape inside a ' + role + ' passes', passes({}, d.firstChild) && !!hatch() && !says('of 5'));
+      check('Escape inside a ' + role + ' passes', passes({}, d.firstChild) && glassOn() && !says('of 5'));
       if (role !== 'listbox') check('Escape elsewhere passes while a ' + role + ' is open', passes());
       d.remove();
     });
@@ -1454,59 +1545,97 @@
     var dialog = document.createElement('div');
     dialog.style.cssText = 'position:fixed;inset:0';
     document.body.appendChild(dialog);
-    check('a dialog over Stop: no glass above it', await until(function () { return !hatch(); }));
+    check('a dialog over Stop lies over the glass too', document.elementFromPoint(214, 314) === dialog && document.elementFromPoint(214, 294) === dialog);
     dialog.remove();
-    check('dialog gone, glass back', await until(function () { return !!hatch(); }));
     TEST.storageListeners.forEach(function (f) { f({ relayHatch: { newValue: { off: true } } }, 'local'); });
-    check('turned off: no glass', await until(function () { return !hatch(); }));
+    check('turned off: no glass', await until(function () { return !glassOn(); }));
     seen = stats().docKeys;
     check('no glass: Escape passes', passes() && stats().docKeys === seen + 1);
     stop.click();
     check('turned off: Stop works', stops === 4, stops);
     TEST.storageListeners.forEach(function (f) { f({ relayHatch: { newValue: null } }, 'local'); });
-    check('on again', await until(function () { return !!hatch(); }));
-    hatch().remove();                                // claude.ai redraws the page
-    var before = stops;
+    check('on again', await until(function () { return glassOn(); }));
+    var before = stops, old = stop;                  // claude.ai draws Stop anew
+    stop = old.cloneNode(true);
+    stop.addEventListener('click', function () { stops++; });
+    old.replaceWith(stop);
     mouse();
-    check('the page removed the glass: a new one comes, Stop stays held', await until(function () { return !!hatch(); }) && stops === before, stops);
-    var css = document.head.appendChild(document.createElement('style'));
-    css.textContent = '#relay-hatch { display: none }';
+    check('a Stop drawn anew has its glass at once and stays held', glassOn() && stops === before, stops);
+    var sheet = document.querySelector('link[href="chip.css"]');
+    sheet.disabled = true;
     mouse();
     check('no glass to see: Stop is not held', stops === before + 1, stops);
     check('no glass to see: Escape passes', passes());
-    css.remove();
+    sheet.disabled = false;
     var relay = window.__relay.state;
     relay.serverPaused = true;
-    check('Relay paused: no glass', await until(function () { return !hatch(); }));
+    check('Relay paused: no glass', await until(function () { return !glassOn(); }));
     mouse();
     check('Relay paused: Stop and Escape are left alone', stops === before + 2 && passes(), stops);
     window.RELAY_TEST.path = '/chat/99999999-1111-2222-3333-444455556666';
     await sleep(1300);
-    check('a new address does not bring it back', relay.serverPaused && !hatch());
+    check('a new address does not bring it back', relay.serverPaused && !glassOn());
     relay.serverPaused = false;
-    check('started again: the glass is back', await until(function () { return !!hatch(); }));
-    function tip() { return hatch().querySelector('.relay-hatch-hint'); }
-    async function shows(on) { return until(function () { return +getComputedStyle(tip()).opacity === (on ? 1 : 0); }, 1500); }
+    check('started again: the glass is back', await until(function () { return glassOn(); }));
     async function mouse_to(x, y) { window.__mouse = [x, y]; await until(function () { return !window.__mouse; }); }
-    await sleep(120);
-    check('no hint by itself', tip().textContent === 'Slide up to stop, or press Esc 5 times' && await shows(false), tip().textContent);
-    await mouse_to(214, 314);
-    check('resting on the glass shows the hint', await shows(true), getComputedStyle(tip()).opacity);
-    var box = tip().getBoundingClientRect();
-    check('inside the window, and it takes no pointer', box.left >= 0 && box.right <= innerWidth && box.top >= 0 && getComputedStyle(tip()).pointerEvents === 'none', JSON.stringify(box));
+    var FULL_HINT = 'Slide up to stop, or press Esc 5 times';
     await mouse_to(2, 2);
-    check('leaving hides it', await shows(false), getComputedStyle(tip()).opacity);
+    check('no hint by itself', await until(function () { return !hint(); }, 3000), hint());
+    await mouse_to(214, 314);
+    check('resting on the glass shows the hint', await until(function () { return hint() === FULL_HINT; }), hint());
+    var tip = document.getElementById('relay-hatch-hint'), box = tip.getBoundingClientRect();
+    check('inside the window, above the glass, and it takes no pointer', box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= 292 && getComputedStyle(tip).pointerEvents === 'none', JSON.stringify(box));
+    await mouse_to(2, 2);
+    check('leaving hides it', await until(function () { return !hint(); }), hint());
     composer().focus();
-    glass().focus({ focusVisible: true });
-    check('keyboard focus shows it', await shows(true), getComputedStyle(tip()).opacity);
-    times(5, function () { glass().click(); });
-    check('an open glass says only what is next', isOpen() && tip().textContent === 'Press once more to stop', tip().textContent);
+    stop.focus({ focusVisible: true });
+    check('keyboard focus shows it', hint() === FULL_HINT, hint());
+    times(5, function () { stop.click(); });
+    check('an open glass says only what is next', isOpen() && hint() === 'Press once more to stop', hint());
     before = stops;
-    glass().click();
-    check('the sixth press on the glass itself stops', stops === before + 1 && !isOpen(), stops);
-    glass().blur();
+    stop.click();
+    check('the sixth press stops', stops === before + 1 && !isOpen(), stops);
+    stop.blur();
+    await mouse_to(214, 314);
     stop.remove();
-    check('Stop gone, glass gone', await until(function () { return !hatch(); }));
+    check('Stop gone, hint gone', await until(function () { return !hint(); }));
+  };
+
+  // 29 Dec 2026, "sometimes it flickers, sometimes it's just not there": every frame with Stop in sight must have its glass,
+  // through what claude.ai does while it answers. The old glass, a layer of its own put there by a timer, failed this.
+  S.stop_hatch_steady = async function () {
+    await new Promise(function (r) { var s = document.createElement('script'); s.src = 'stopguard.js'; s.onload = r; document.body.appendChild(s); });
+    var stop = null, x = 200, y = 300, frames = 0, bare = 0, on = true, why = {}, now = '';
+    function draw() {                                // the page draws Stop anew, as it does between two tool steps
+      if (stop) stop.remove();
+      stop = document.body.appendChild(document.createElement('button'));
+      stop.setAttribute('data-testid', 'code-prompt-stop');
+      stop.style.cssText = 'position:fixed;width:28px;height:28px;left:' + x + 'px;top:' + y + 'px';
+    }
+    function glassed() {
+      if (getComputedStyle(stop, '::before').content !== 'none') return true;
+      var g = document.querySelector('#relay-hatch .relay-hatch-glass'), a = g && g.getBoundingClientRect(), b = stop.getBoundingClientRect();
+      return !!g && Math.abs(a.left + 4 - b.left) < 1.5 && Math.abs(a.top + 8 - b.top) < 1.5;
+    }
+    (function look() {
+      if (!on) return;
+      if (stop && stop.isConnected) { frames++; if (!glassed()) { bare++; why[now] = (why[now] || 0) + 1; } }
+      requestAnimationFrame(look);
+    })();
+    await sleep(300);
+    for (var i = 0; i < 8; i++) {
+      now = 'Stop drawn anew'; draw(); await sleep(260);
+      now = 'the box grew'; y -= 20; stop.style.top = y + 'px'; await sleep(260);
+      now = 'something thin passed over'; var veil = document.body.appendChild(document.createElement('div'));
+      veil.style.cssText = 'position:fixed;inset:0'; await sleep(230); veil.remove(); await sleep(230);
+    }
+    on = false;
+    var mode = function () { return document.documentElement.getAttribute('data-relay-hatch'); };
+    for (i = 0; i < 5; i++) document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    var opened = mode();
+    window.RELAY_TEST.path = '/chat/another';
+    check('another chat shuts an open glass', opened === 'open' && await until(function () { return mode() === 'shut'; }, 1000), opened + ' ' + mode());
+    check('no frame shows Stop without its glass', frames > 60 && bare === 0, bare + ' of ' + frames + ' frames: ' + JSON.stringify(why));
   };
 
   S.attachments_restart_settle = async function () {
@@ -1622,7 +1751,7 @@
     check('a click opens Info', openInfo() && infoButton().getAttribute('aria-expanded') === 'true' && infoButton().textContent === 'Info ▴', chipText());
     var lines = Array.prototype.slice.call(infoBox() ? infoBox().children : []).map(function (e) { return e.textContent; });
     check('its lines, in order', lines.join('\n') === ['Each box: how sure Relay is · cost. 100 = Opus at extra effort, your usual. Lower costs less.',
-          'Gold box: Relay\'s pick. now: what you have selected.', ROUTER_DETAIL, PAUSE_ROW, HUMAN_ROW].join('\n'), JSON.stringify(lines));
+          'Gold box: Relay\'s pick. now: what you have selected.', ROUTER_DETAIL, PAUSE_ROW, HUMAN_ROW.replace('Uncover', '\nUncover')].join('\n'), JSON.stringify(lines));
     check('Info sits under the footer', infoBox().previousElementSibling === q1('.relay-foot') && infoBox() === chipEl().lastElementChild);
     check('no score, limit or month figure while open', banned() === '', banned());
     check('opening Info does not widen the chip', Math.abs(chipEl().clientWidth - closedWidth) <= 1, closedWidth + ' ' + chipEl().clientWidth);

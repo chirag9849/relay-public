@@ -86,11 +86,12 @@
   var AUTO_SWITCH = !!(T && T.auto);
 
   var SEL = {
-    composer: '[data-testid="chat-input"]',
-    picker: '[data-testid="model-selector-dropdown"]',
-    send: '[data-testid="chat-input-send"]',
+    // The second of each is Claude Code on the web, the last the label that every page gives it (read live on 29 Dec 2026).
+    composer: '[data-testid="chat-input"],[data-testid="code-prompt-input"],[role="textbox"][aria-label="Write your prompt to Claude"]',
+    picker: '[data-testid="model-selector-dropdown"],button[aria-haspopup="menu"][aria-label^="Model: "]',
+    send: '[data-testid="chat-input-send"],[data-testid="code-prompt-send"],button[aria-label="Send message"]',
     // A reply is still streaming while the stop button exists. Seen live on 28 Nov 2026.
-    stop: '[aria-label="Stop response"],[data-testid="stop-button"]',
+    stop: '[aria-label="Stop response"],[data-testid="stop-button"],[data-testid="code-prompt-stop"]',
     reply: '[data-testid="assistant-message"],.font-claude-response',
     // The composer's attachment thumbnails (rule 72), all changeable from extension storage (key relaySelectors); a
     // selector that matches nothing just means "no attachments read". Seen live: a pasted block is a file-thumbnail
@@ -112,10 +113,10 @@
     replyDone: '[data-testid="message-actions"] [data-testid="action-bar-retry"]',
     // parts of a reply that are not it: the first four seen live (the fourth, 30 Nov 2026, is the thinking or tool line
     // above the answer and what it opens), the rest guesses at thinking and tool-use blocks
-    notAnswer: '.sr-only,[data-find-omitted],[data-testid="message-actions"],[class~="group/status"],' +
+    notAnswer: '.sr-only,[data-find-omitted],[data-testid="message-actions"],[data-testid="turn-output-row"],[class~="group/status"],' +
       '[data-testid*="thinking"],[data-testid*="thought"],[data-testid*="tool-use"],[data-testid*="tool_use"],' +
       '[data-testid*="tool-call"],[data-testid*="tool-result"],[data-testid*="tool_result"],' +
-      '#relay-human',      // Relay's own card under an answer (rule 247)
+      '#relay-human,.relay-hz-btn',      // Relay's own card and button under an answer (rule 247)
     temporary: '[data-testid="incognito-frame"],[data-testid="chat-input"][aria-label^="Incognito chat"],button[aria-label="Exit incognito"]'
   };
   // Rule 70: the draft must stay unchanged this long before Relay asks the server. Storage key relaySettings
@@ -278,7 +279,7 @@
   };
 
   function ev(event, model, effort, router) {
-    var body = { event: event, surface: 'extension' };
+    var body = { event: event, surface: surface() };
     if (model) body.model = model;
     if (model) body.value = model;
     if (effort) body.effort = effort;
@@ -391,9 +392,24 @@
     return a.count + '|' + a.pasted_chars + '|' + a.files.map(function (f) { return f.name + ':' + f.bytes; }).join(',');
   }
 
+  // Any page with a message box. Never a list of addresses: Code chats and Code projects were left out by one (29 Dec 2026).
   function isChatPage() {
     var p = path();
-    return L.isFirstPath(p) || !!L.chatIdFromPath(p);
+    return L.isFirstPath(p) || !!L.chatIdFromPath(p) || !!composerEl();
+  }
+
+  function isFirst() {
+    var p = path();
+    return L.isFirstPath(p) || !(L.chatIdFromPath(p) || firstMatches(SEL.userMsg).length || firstMatches(SEL.replyMsg).length);
+  }
+
+  // Claude Code on the web. A new one is priced by the server as a new Code chat. An open one has no chat to read here,
+  // so its size is the start every Code chat has. shortcut: a longer one is counted too small, until the page shows its size.
+  var CODE_START = 99500;
+  function onCode() { return /^\/code(\/|$)/.test(path()); }
+  function surface() { return onCode() && isFirst() ? 'code' : 'extension'; }
+  function chatSize(first) {
+    return state.long ? state.long.tokens : state.convo ? L.estimateTokens(state.convo) : onCode() && !first ? CODE_START : 0;
   }
 
   // Put text into the box (only the handover, only after his click). Uses the editor's own insert command.
@@ -484,10 +500,13 @@
     return best;
   }
 
-  function closeMenu() {
+  // Only into a menu that stays open (a choice shuts it by itself): on claude.ai/code any other Escape stops the answer.
+  async function closeMenu() {
+    function open() { return menuItems()[0] || qs('[role="menu"]:not([hidden],[data-state="closed"])'); }
+    await waitFor(function () { return !open(); }, 300);
     try {
-      var tgt = qs('[role="menu"]') || document.body;
-      tgt.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+      var it = open();
+      if (it) (it.closest('[role="menu"]') || it).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
     } catch (e) { /* ignore */ }
   }
 
@@ -540,7 +559,7 @@
       });
     }
     try {
-      if (!(await openPicker())) { closeMenu(); return null; }
+      if (!(await openPicker())) { await closeMenu(); return null; }
       readModels();
       var more = findItem(/^\s*more models\b/i);
       if (more) { hoverOpen(more); press(more); await sleep(150); readModels(); }
@@ -555,7 +574,7 @@
         });
       }
     } catch (e) { offer = null; }
-    closeMenu();
+    await closeMenu();
     if (!offer || !Object.keys(offer.models).length) return null;
     return offer;
   }
@@ -572,10 +591,10 @@
     var before = currentPick();
     try {
       if (before.model !== model) {
-        if (!(await openPicker())) { closeMenu(); return { ok: false }; }
-        if (!(await chooseModel(model))) { closeMenu(); return { ok: false }; }
+        if (!(await openPicker())) { await closeMenu(); return { ok: false }; }
+        if (!(await chooseModel(model))) { await closeMenu(); return { ok: false }; }
         var changed = await waitFor(function () { return currentPick().model === model; }, STEP_WAIT);
-        closeMenu();
+        await closeMenu();
         if (!changed) return { ok: false };
       }
       var res = { ok: true, effortFailed: false };
@@ -584,12 +603,12 @@
         if (await openPicker() && await chooseEffort(effort)) {
           good = !!(await waitFor(function () { return currentPick().effort === effort; }, STEP_WAIT));
         }
-        closeMenu();
+        await closeMenu();
         res.effortFailed = !good;
       }
       return res;
     } catch (e) {
-      closeMenu();
+      await closeMenu();
       return { ok: false };
     }
   }
@@ -697,7 +716,7 @@
   }
 
   async function getPick(text, ctx, fast) {
-    var req = { text: text, first: ctx.first, current: ctx.current, chat_tokens: ctx.chatTokens, attachments: ctx.attachments, surface: 'extension' };
+    var req = { text: text, first: ctx.first, current: ctx.current, chat_tokens: ctx.chatTokens, attachments: ctx.attachments, surface: surface() };
     if (ctx.effort) req.effort = ctx.effort;
     if (fast) req.fast = true;
     // Which chat this is (a hash of its id, as /chat_turn sends it), so the server can tell this chat's last reply
@@ -718,6 +737,7 @@
       if (plan.ok && (plan.paused || Object.keys(plan.options).length)) {
         plan.source = 'server'; plan.asked = ctx.current; plan.chatTokens = ctx.chatTokens;   // for the best pick words
         plan.late = !fast && !!(r.data.haiku && r.data.haiku.opus === 'late');   // the server goes on reading and keeps Opus's answer
+        if (onCode()) plan.freeAnswer = null;      // it needs his project, and its text never goes to a free model
         if (plan.freeAnswer) {           // rule 237: what the Free answer button sends, the same draft the pick read
           plan.freeReq = { text: text, pasted: (att && att.pasted) || '', pasted_chars: (att && att.pasted_chars) || 0,
                            first: ctx.first === true,
@@ -805,10 +825,10 @@
     if (!fixed && (!composerEl() || !pickerEl() || !(qs(SEL.send) || qs(SEL.stop)))) { pause(); return; }   // Stop can stand in for Send while a reply streams
     var cur = currentPick();
     if (!cur.model && !fixed) { state.pick = null; state.split = null; render(); return; }
-    var first = L.isFirstPath(path());
+    var first = isFirst();
     if (!first && !state.long) await withTimeout(refreshLong(), CONVO_WAIT);   // v6: never hold the pick back for a slow page read
     if (mySeq !== state.seq) return;
-    var tokens = state.long ? state.long.tokens : (state.convo ? L.estimateTokens(state.convo) : 0);
+    var tokens = chatSize(first);
     chipTokens = { path: path(), n: tokens };
     var att = readAttachments();
     // The server counts a pasted block once; extra blocks are folded into pasted_chars, so they are not "attachments".
@@ -878,8 +898,8 @@
     var cur = currentPick();
     if (!cur.model) return;
     var mySeq = state.seq;
-    var first = L.isFirstPath(path());
-    var tokens = state.long ? state.long.tokens : (state.convo ? L.estimateTokens(state.convo) : 0);
+    var first = isFirst();
+    var tokens = chatSize(first);
     chipTokens = { path: path(), n: tokens };
     var att = readAttachments();
     var attachments = Math.max(0, att.count - Math.max(0, att.blocks - 1));
@@ -1952,14 +1972,19 @@
 
   function hzSweep() {
     if (hz.card && !hz.card.isConnected) hzPlace();
-    var off = hz.hidden || state.serverPaused || !isChatPage();
+    var off = hz.hidden || state.serverPaused || !isChatPage(), rows = safeQsa(SEL.actions);
     qsa('.relay-hz-btn').forEach(function (b) {
-      if (off || b.getAttribute('data-relay-gen') !== GEN || b.closest(SEL.streaming)) b.remove();
+      if (off || b.getAttribute('data-relay-gen') !== GEN || b.closest(SEL.streaming) || (rows.length && !b.closest(SEL.actions))) b.remove();
     });
-    if (off || qs(SEL.stop) || safeQsa(SEL.streaming).length) return;
-    firstMatches(SEL.replyMsg).forEach(function (reply) {
-      var row = reply.querySelector(SEL.actions);
-      if (!row || row.querySelector('.relay-hz-btn')) return;
+    if (off) return;
+    var all = firstMatches(SEL.replyMsg), last = all[all.length - 1], asked = firstMatches(SEL.userMsg).pop();
+    var busy = qs(SEL.stop) || safeQsa(SEL.streaming).length;
+    // A Code project shows no action rows: there the button stands at the end of the answer itself.
+    (rows.length ? rows : all).forEach(function (row) {
+      // Claude Code keeps the newest answer's row below the list, outside that answer.
+      var tail = row.closest('[data-testid="transcript-tail-actions"]') && !(asked && last && follows(last, asked));
+      var reply = tail ? last : all.filter(function (r) { return r.contains(row); })[0];
+      if (!reply || (busy && reply === last) || row.querySelector('.relay-hz-btn')) return;
       var b = btn('Humanize', function () { hzClick(reply); });
       b.className = 'relay-hz-btn';
       b.title = HZ_TIP;

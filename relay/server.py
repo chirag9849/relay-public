@@ -27,8 +27,8 @@ Endpoints:
                    extension (its Origin) or a local helper sending "X-Relay-Client: deskhelper" (or "extension"),
                    never a request marked Sec-Fetch-Site cross-site / same-site without the extension's Origin.
   Humanize (humanize.py, rule 247: text for ChatGPT, memory only, the ids are never logged):
-  POST /humanize/job {text} -> {id, url, message}; GET /humanize/result?id= -> {state, text, n}: the desk helper.
-  GET  /humanize/job?id= -> {text}; POST /humanize/state {id, state}; POST /humanize/result {id, text}: the extension.
+  POST /humanize/job {text, chat?} -> {id, url, message}; GET /humanize/result?id= -> {state, text, n}: the desk helper.
+  GET  /humanize/job?id= -> {text, chat}; POST /humanize/state {id, state}; POST /humanize/result {id, text}: the extension.
   GET  /api/update -> {installed, newest, whats_new, can_update, page, updating} (update_notice.py): the Relay
        page or the extension, gated as GET /api/pause.
   POST /api/update  install it, as the Relay window's Update button does: the Relay page only.
@@ -882,24 +882,25 @@ class RelayHandler(BaseHTTPRequestHandler):
         if not self._caller_ok("deskhelper"):
             return
         import humanize
-        text = humanize.clean(self._humanize_body(humanize.MAX_CHARS)["text"])
+        body = self._humanize_body(humanize.MAX_CHARS)
+        text = humanize.clean(body["text"])
         try:
             message = humanize.message(text)
         except OSError:
             self._error(500, "the Humanize request file is missing; update or reinstall Relay")
             return
-        job_id = self.server.humanize_jobs().add(text)
+        job_id = self.server.humanize_jobs().add(text, str(body.get("chat") or "")[:80])
         self._send_json(200, {"id": job_id, "url": f"https://chatgpt.com/?model=instant#relay-humanize={job_id}",
                               "message": message})
 
     def _humanize_job_get(self):
         if not self._caller_ok("extension"):
             return
-        text = self.server.humanize_jobs().text(self._query_id())
-        if text is None:
+        todo = self.server.humanize_jobs().todo(self._query_id())
+        if todo is None:
             self._error(404, "this request has expired or was already sent")
         else:
-            self._send_json(200, {"text": text})
+            self._send_json(200, todo)
 
     def _humanize_state(self):
         if not self._caller_ok("extension"):

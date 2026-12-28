@@ -189,11 +189,14 @@ Hidden start for daily use: run the `powershell.exe ... -WindowStyle Hidden -Fil
 ## Humanize (28 Dec 2026; docs/2026-12-28-humanize-design.md)
 
 - "Humanize" on the chip, also with an empty message box, while the chat's last message is a finished answer of Claude's
-  (no Stop button). Looked at every 3 s, less often when the page is slow to read (`Update-HumanButton`).
+  (no Stop button, no "Claude is responding"). In the Code tab, or scrolled up, a Copy button on the page is enough. Looked at every
+  3 s, less often when the page is slow to read (`Update-HumanButton`).
 - A click reads the whole last answer (`Read-LastAnswer`, the reader of `ChatCapture.ps1`, also with `capture_chat` off; nothing
-  is saved or posted to `/chat_turn`). If a part is missing, unfolded or unclear nothing is sent, and the panel offers "Use copied
-  text", which works on any text. Passwords, keys and card numbers ask first (`Test-Secret`, the shapes of `ext/logic.js`).
-- `POST /humanize/job`, then the default browser opens the address, only if it starts with `https://chatgpt.com/`. Then
+  is saved or posted to `/chat_turn`). If a part is missing, unfolded or unclear nothing is sent: the panel asks him to press Copy under
+  the answer and for 2 minutes takes the next copy made in the Claude app by itself (`Test-ClaudeCopied`; a copy made in another program is
+  not read). "Use copied text" works on any text. Passwords, keys and card numbers ask first (`Test-Secret`, the shapes of `ext/logic.js`).
+- `POST /humanize/job` with the text and, once the Claude chat's address has an id, `chat` (that id, hashed): one Claude chat keeps one
+  ChatGPT chat. Then the default browser opens the address, only if it starts with `https://chatgpt.com/`. Then
   `GET /humanize/result` every 1.5 s until the panel is closed, a 404, five failures in a row or 30 minutes. Still waiting after
   12 s (no extension in that browser): the request goes on the clipboard and the panel says to press Ctrl+V in ChatGPT. Sent, but
   nothing back after 2 minutes: the panel says so and what to do.
@@ -202,8 +205,8 @@ Hidden start for daily use: run the `powershell.exe ... -WindowStyle Hidden -Fil
 - The first click explains it and asks. "Hide this button" and Info > "Show Humanize" / "Hide Humanize" are kept in
   `deskhelper_humanize.json` next to the rated file. Info also has "Open Humanize" when the button is not there.
 - Texts are never logged or put in the state file.
-- Code tab: its messages carry no "Message N of M" rows (read live 28 Dec 2026), so there is no button there; Info >
-  "Open Humanize" with "Use copied text" is the way.
+- Code tab (`Read-FeedAnswer`): the app's last message, with what Claude wrote between its tool calls but not the tools' lines, output or
+  cards. The app keeps only the parts near the screen, so the start of a long answer is often missing: then the Copy way above.
 
 ## The glass over Stop (rule 262, 29 Dec 2026; `StopHatch.ps1`, the website's twin is `ext/stopguard.js`)
 
@@ -214,13 +217,15 @@ Hidden start for daily use: run the `powershell.exe ... -WindowStyle Hidden -Fil
   each within 1.5 s of the last, lift it open ("Esc 2 of 5"); one more presses Stop. A held key counts once. Enter and Space count the same way
   while Stop itself has the keyboard. The press that stops also shuts the glass, so one Esc too many cannot stop the next answer. Esc is held on any other button of the page too, but not in a menu, list, dialog or another text field,
   which use it themselves, not while the draft ends in a "/" or "@" word, not with a keyboard language that composes words (Chinese, Japanese,
-  Korean, Vietnamese, Indian ones), and not in another program. No glass on a screen with another scale than the main one had at sign-in.
+  Korean, Vietnamese, Indian ones), and not in another program.
 - With a draft in the box, or while he dictates, the app shows Send instead of Stop, but Esc still stops Claude. While its text "Claude is responding" is on the page
   the same five presses count, with the hint and no glass; then Esc is let go for 5 s and the next press is the app's own.
-- It presses Stop only for that last key, never takes the focus and asks nothing of the server. No glass when Claude is not in front, another program's
-  window is on top, Relay is paused, the button's place could not be read for 1.5 s, or anything fails: Stop then works as always.
-- Two threads of its own: one finds the button in the message box's own card (1 to 4 ms, each 0.1 s) and re-reads only its place while it is there, one draws.
-  The app often replaces Stop in mid answer: it is looked for again at once, and only the third miss in a row, about 0.15 s later, takes the glass away.
+- It presses Stop only for that last key, never takes the focus and asks nothing of the server.
+- Once there it goes only on proof: the answer ended, Send took Stop's place, another program's window lies on Stop, Claude's window is
+  minimised, Relay is paused, or it is turned off. Another program in front changes nothing while Stop can still be seen and clicked, and
+  neither does a failed reading, a slow tick or a fault of the chip. After 5 s without one good reading it goes, so Stop works as always.
+- Two threads of its own, in the screen's real pixels (his screens have two scales): one reads the button each 0.1 s, one draws. The helper's
+  tick only tells it which box and window. While Stop cannot be seen the app's page is not read at all.
 - Info > "Uncover Stop" / "Cover Stop", kept in `deskhelper_hatch.json` next to the rated file.
 
 ## Relay Memory: search past chats from the app (Dec 2026)

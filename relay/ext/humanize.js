@@ -25,6 +25,7 @@
     send: ['button[type="submit"]', '[data-testid="send-button"]', '#composer-submit-button'],     // inside the composer's form
     pastedFile: ['[aria-label*="Remove pasted"]'],
     stop: ['[data-testid="stop-button"]'],
+    coming: ['[data-talvt-turn-state="in_progress"]', '[data-testid="stop-button"]'],              // an answer still being written
     turn: ['[data-talvt-turn-state="complete"]', '[data-message-author-role="assistant"]'],        // finished answers
     body: ['[data-markdown-text-style="assistant-message"]', '.markdown'],                         // inside a turn
     notBody: ['[data-markdown-copy="exclude"]']           // code box headers, and the action row after the answer
@@ -35,8 +36,12 @@
   var WAIT_MS = T ? T.waitMs || 60000 : 10 * 60 * 1000;   // it waits this long for the sign-in
   var PIECE = 3000;                            // one paste of 10,000 characters becomes a file attachment, 3,000 never did
   var PIECE_GAP = 30;
+  var FULL_MS = T ? 400 : 15000;               // for ChatGPT's full page to replace its starter page
+  var SEND_MS = T ? 600 : 60000;               // for its Send button, which only the full page switches on
   var TYPED_MS = T ? 400 : 3000;               // for the page to show what was pasted
   var SENT_MS = T ? 600 : 10000;               // for the page to take the message
+
+  var CHAT = /^\/c\/[\w-]{20,64}$/;           // a chat's lasting address; for a moment it may have another
 
   var job = null, line = null, hideTimer = null;
 
@@ -64,7 +69,7 @@
       } catch (e) { resolve({ ok: false }); }     // the extension was reloaded or removed
     });
   }
-  function setState(state) { job.state = state; return send('humanize_state', { state: state }); }
+  function setState(state) { job.state = state; return send('humanize_state', { state: state, old: job.old }); }
 
   // ------------------------------------------------------------------ the small line at the top
 
@@ -109,13 +114,36 @@
   function tight(s) { return String(s || '').replace(/[\s\u200b\ufeff]+/g, ''); }
   function inBox() { var c = composer(); return c ? tight(c.textContent) : ''; }
   function wholeText() { return inBox() === tight(job.message) && !all(SEL.pastedFile).length; }
+  // The box holds Relay's own request, maybe an earlier one: ChatGPT keeps a draft of its box and writes it back with a
+  // backslash on every line. Only letters and digits are compared: the first line, or, once Relay has typed (`typed`), any
+  // part of the message, since the page may swap itself between two pastes and keep only the second.
+  function ours(typed) {
+    var plain = function (s) { return s.replace(/[^\p{L}\p{N}]+/gu, ''); };
+    var there = plain(composer().textContent);
+    return there.indexOf(plain(job.message.split('\n')[0])) === 0 || (typed && plain(job.message).indexOf(there) >= 0);
+  }
+  function form() { var c = composer(); return c && c.closest('form'); }
+  // ChatGPT opens with a starter page, its buttons switched off, and swaps the full page in a second or so later. What was
+  // typed before that comes back changed, so Relay types after it (seen live on 29 Dec 2026).
+  function fullPage() { var f = form(); return !!f && !f.querySelector('button:disabled'); }
   function sendButton() {
-    var c = composer(), form = c && c.closest('form');
-    var b = form && all(SEL.send, form)[0];
+    var f = form();
+    var b = f && all(SEL.send, f)[0];
     return b && !b.disabled && b.getAttribute('aria-disabled') !== 'true' ? b : null;
   }
-  // The page took the message: the chat has its own address, or an answer is there.
-  function arrived() { return /^\/c\//.test(path()) || all(SEL.turn).length > 0; }
+  // The chat may hold earlier texts (one ChatGPT chat per Claude chat): job.old has the ids of the turns that were there.
+  function turnId(t) { var k = t.closest('[data-turn-key]'); return k ? k.getAttribute('data-turn-key') : ''; }
+  // ChatGPT unloads far turns: one that stands before a known old one is old too.
+  function wasThere(t, old) { var ts = all(SEL.turn); return ts.slice(ts.indexOf(t)).some(function (x) { return old.indexOf(turnId(x)) >= 0; }); }
+  function isNew(t) { return !wasThere(t, job.old); }
+  // Which of the texts sent from this tab a turn answers: the last one that came before it, -1 for none.
+  function owner(t) {
+    var olds = job.past.concat([job.old]), n = olds.length - 1;
+    while (n >= 0 && wasThere(t, olds[n])) n--;
+    return n;
+  }
+  // The page took the message: the chat has a new address, or an answer is there.
+  function arrived() { return (path() !== job.path && /^\/c\//.test(path())) || (!!job.old && all(SEL.turn).some(isNew)); }
 
   // Pieces of at most PIECE characters, never cut beside white space (the page may trim it) or inside a character.
   function pieces(text) {
@@ -137,9 +165,9 @@
     for (var tries = 0; tries < 3; tries++) {
       if (inBox()) {
         if (wholeText()) return '';                    // from before a reload
-        if (tight(job.message).indexOf(inBox()) !== 0) return tries ? 'typing' : 'draft';
+        if (!ours(tries) && tight(job.message).indexOf(inBox()) !== 0) return tries ? 'typing' : 'draft';
         composer().focus();
-        document.execCommand('selectAll');             // the start of this very message: the paste replaces it
+        document.execCommand('selectAll');             // Relay's own text: the paste replaces it
         await sleep(50);
       }
       var list = pieces(job.message);
@@ -164,22 +192,32 @@
 
   async function deliver() {
     var t0 = Date.now(), told = '';
-    while (path() !== '/' || !composer()) {            // only ever into a new chat
+    while ((path() !== '/' && path() !== job.path) || !composer()) {      // only a new chat, or the one of this Claude chat
       if (Date.now() - job.at > WAIT_MS) { fail('Relay stopped waiting for ChatGPT. Your text was not sent.'); return; }
       var tell = arrived() ? 'Open a new chat here and Relay will carry on.'
         : /^\/auth/.test(path()) || Date.now() - t0 > SIGNIN_MS ? 'Sign in to ChatGPT and Relay will carry on.' : '';
       if (tell && tell !== told) { say(tell); if (!told) setState('signin'); told = tell; }
       await sleep(POLL);
     }
+    await waitFor(fullPage, FULL_MS);
+    // A chat he deleted sends the page on to a new one.
+    await waitFor(function () { return path() === '/' || all(SEL.turn).length; }, FULL_MS);
+    if (all(SEL.coming).length) say('ChatGPT is still writing the answer before this one. Relay types your text after it.');
+    await waitFor(function () { return !all(SEL.coming).length; }, 3 * SEND_MS);
     say('Relay is typing your text...');
-    var bad = await type();
-    if (bad) {
-      if (bad === 'typing' && inBox()) { composer().focus(); document.execCommand('selectAll'); }     // so that his own paste replaces the part
-      fail(bad === 'draft' ? 'There is a draft in the box already, so Relay did not type your text.' : 'Relay could not type your text.');
-      return;
+    job.old = [].concat.apply([], job.past).concat(all(SEL.turn).map(turnId)).filter(Boolean);
+    // ChatGPT may still change the box up to the last moment: then the text is typed again. Send is pressed once at most.
+    for (var tries = 0, leave = false; tries < 3 && !(leave && wholeText() && sendButton()); tries++) {
+      var bad = await type();
+      if (bad) {
+        if (bad === 'typing' && inBox() && ours(true)) { composer().focus(); document.execCommand('selectAll'); document.execCommand('delete'); }     // a part left there would block the next text
+        fail(bad === 'draft' ? 'There is a draft in the box already, so Relay did not type your text.' : 'Relay could not type your text.');
+        return;
+      }
+      if (!(await waitFor(sendButton, SEND_MS))) { fail('ChatGPT would not take the text.'); return; }
+      if (wholeText() && !leave && !(leave = (await setState('sending')).ok)) break;
     }
-    if (!(await waitFor(sendButton, SENT_MS))) { fail('ChatGPT would not take the text.'); return; }
-    if (!(await setState('sending')).ok || !wholeText() || !sendButton()) { fail('Relay could not send your text.'); return; }
+    if (!leave || !wholeText() || !sendButton()) { fail('Relay could not send your text.'); return; }
     sendButton().click();
     if (await waitFor(function () { return arrived() || !inBox(); }, SENT_MS)) sent();
     else fail('ChatGPT did not take the text.');
@@ -189,6 +227,7 @@
     setState('sent');
     job.message = '';
     say('Sent. When the answer is ready, "Use in Claude" is under it.', { hide: true });
+    waitFor(function () { return CHAT.test(path()); }, SENT_MS).then(function (there) { if (there) send('humanize_chat', { path: path() }); });
   }
 
   // ------------------------------------------------------------------ under each finished answer
@@ -199,14 +238,15 @@
 
   function sweep() {
     keepLine();
-    var turns = all(SEL.turn).filter(function (t) { return all(SEL.body, t).length > 0; });
+    if (!job.old) return;
+    var turns = all(SEL.turn).filter(function (t) { return owner(t) >= 0 && all(SEL.body, t).length > 0; });
     if (all(SEL.stop).length) turns.pop();             // the older page marks no turn as finished: the last one is still coming
     all(['.relay-gpt']).forEach(function (bar) {
       if (!turns.some(function (t) { return t.contains(bar); })) bar.remove();      // being answered again
     });
     turns.forEach(function (turn) {
       if (turn.querySelector('.relay-gpt')) return;
-      if (job.state === 'failed') hush();            // he pasted and sent it himself: the hint has done its work
+      if (job.state === 'failed' && isNew(turn)) hush();            // he pasted and sent it himself: the hint has done its work
       var body = all(SEL.body, turn).pop();
       var row = all(SEL.notBody, turn).filter(function (e) {        // the action row: the last such block after the answer
         return (body.compareDocumentPosition(e) & 4) && !body.contains(e) && !e.parentElement.closest(SEL.notBody[0]);
@@ -224,7 +264,7 @@
     var text = answerText(turn);
     if (!text) { say('There is no text in this answer.', { hide: true }); return; }
     var copied = await copy(text);
-    var r = await send('humanize_result', { text: text });
+    var r = await send('humanize_result', { text: text, n: owner(turn) });
     var key = /Mac/.test(navigator.platform) ? 'Cmd+V' : 'Ctrl+V';
     if (r.ok) say(r.data.where === 'server' ? 'Done. Go back to the Claude app.' : 'Shown in your Claude tab.', { hide: true });
     else say(copied ? 'Relay could not reach the Claude tab. The text is on the clipboard: press ' + key + ' in your Claude chat.'
@@ -237,6 +277,9 @@
     var r = await send('humanize_job', id ? { id: id[1] } : {});
     if (!r.ok) return;                                 // no job for this tab: nothing else ever happens here
     job = r.data;
+    job.path = job.path || '/';
+    job.past = job.past || [];
+    if (job.path === '/') job.old = job.old || [];
     setInterval(sweep, POLL);
     if (job.state === 'waiting') deliver();
     // Reloaded right after the click: never a second send.

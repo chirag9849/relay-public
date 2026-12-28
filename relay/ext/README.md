@@ -5,8 +5,11 @@ While you type a message on claude.ai, a small chip above the message box says w
 in the message box, and an Undo button appears. It never opens claude.ai's menu by itself (until 28 Nov 2026 it
 switched a new chat by itself, which took the cursor out of the box while you were typing).
 
+It also works in Claude Code on the web (claude.ai/code and its sessions, since 5.6). A session there is never read for
+size or learning.
+
 It never sends your message, never touches the Enter key in the message box, and holds no API key. The only keys it takes
-are Alt+M, the keys typed in its own panels, and, while the glass is over Stop, Escape and a held Enter on Stop.
+are Alt+M, the keys typed in its own panels, and, while Claude is answering, Escape and a held Enter on Stop (the glass).
 It reads the message box, the model picker, each finished turn on the page (see "Learning from your chats") and, for long chats, the chat text
 through claude.ai's own page. All of it is read only.
 
@@ -82,7 +85,9 @@ in the box, you press send, then click **Use this summary**.
 - Keys: Escape five times in a row (under 1.5 s apart) lifts it step by step and opens it; a sixth Escape presses Stop.
   Enter or Space on Stop counts the same way. A held key counts once. One press on the open Stop shuts the glass again.
   While Relay is paused there is no glass. Escape is left alone in other text fields, inside menus, lists and
-  dialogs, while a menu or dialog is open, while typing with an input method, and when there is no glass.
+  dialogs, while a menu or dialog is open, while typing with an input method, and when there is no glass (except below).
+- With a draft waiting, the page shows Send where Stop was. While Claude is still answering, the five Escapes are still
+  held and only the hint shows; the sixth reaches the page.
 
 ## Humanize (rule 247)
 
@@ -94,11 +99,15 @@ in the box, you press send, then click **Use this summary**.
 - In that ChatGPT tab each finished answer gets **Use in Claude** (it is copied, the Claude tab comes back and shows it in a
   "Human version" card under the answer it came from) and **Copy**. Nothing is typed into the Claude message box unless
   you press "Put in message box", and that never sends.
+- One ChatGPT chat per Claude chat: every answer of a Claude chat goes to the same ChatGPT chat, also weeks later, and a new one
+  starts after ten texts or when you deleted the old one. "Use in Claude" closes the tab if Relay opened it; a tab you opened
+  yourself stays open.
 - If you are signed out, sign in: Relay waits up to 10 minutes and carries on. If ChatGPT does not take the text, it is put
   on the clipboard and the line at the top says to press Ctrl+V, then Enter (Cmd+V on a Mac).
 - `humanize.js` runs on chatgpt.com but does nothing in a tab without a Relay job. The job is in `chrome.storage.session`
-  (memory, gone with the tab); the text goes to ChatGPT and nowhere else. The page marks it relies on are in `SEL` at the
-  top of `humanize.js` (seen live on 28 Dec 2026).
+  (memory, gone with the tab); the text goes to ChatGPT and nowhere else. Which ChatGPT chat belongs to which Claude chat (the
+  two addresses, no text) stays in `chrome.storage.local`, the last 1,000. The page marks it relies on are in `SEL` at the
+  top of `humanize.js` (seen live on 29 Dec 2026).
 
 ## Waiting, the table, files and split advice
 
@@ -177,7 +186,8 @@ them is stored, logged or treated as a draft, and it works the same in a tempora
   does not hold Enter back, on purpose.
 - A record of what you picked is sent to the local server (`127.0.0.1:8765`) for the learning store. If the server
   is off, the last 500 records stay in the extension's own storage.
-- Tests: `python ext/test/run_dom_tests.py` (headless Brave, a stand-in page, no real account).
+- Tests: `python ext/test/run_dom_tests.py` (headless Brave, a stand-in page, no real account). Claude Code on the web:
+  `code_web_new`, `code_web_session`, `code_web_stop`.
 
 ## Usage index and router cost (v6)
 

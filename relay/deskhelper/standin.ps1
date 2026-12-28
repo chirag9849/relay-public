@@ -142,6 +142,13 @@ public class SrTextPeer : TextBlockAutomationPeer
     protected override string GetClassNameCore() { return "sr-only select-none"; }
 }
 
+// Words only the raw view has, as the app's page keeps those of a list or a table.
+public class RawText : TextBlock
+{
+    protected override AutomationPeer OnCreateAutomationPeer() { return new RawTextPeer(this); }
+    class RawTextPeer : TextBlockAutomationPeer { public RawTextPeer(RawText o) : base(o) { } protected override bool IsControlElementCore() { return false; } }
+}
+
 // The page address (-Chat): a Document element with a read-only Value, as the app's page shows one.
 public class DocBox : Border
 {
@@ -227,6 +234,8 @@ public class StandIn
         else chatBar.Children.Remove(b);
     }
     static ChatMsg lastReply;
+    static ChatMsg Part(string cls, params UIElement[] kids) { ChatMsg m = new ChatMsg(); m.ClassText = cls; foreach (UIElement u in kids) m.Children.Add(u); return m; }
+    static StackPanel Row(params UIElement[] kids) { StackPanel p = Part("", kids); p.Orientation = Orientation.Horizontal; return p; }
 
     static System.Collections.Generic.List<ChatMsg> msgs = new System.Collections.Generic.List<ChatMsg>();
 
@@ -269,6 +278,27 @@ public class StandIn
             Shown(stopBtn, true);
         }
         else if (verb == "append") { if (lastReply != null) lastReply.Children.Add(Tb(arg)); }
+        else if (verb == "item")      // "<bold> <rest>|<cell>|<cell>": a list item and a table row
+        {
+            string[] q = arg.Split('|'); int at = q[0].IndexOf(' ');
+            StackPanel li = Row(Tb(q[0].Substring(0, at)), new RawText { Text = q[0].Substring(at) }), tr = Row();
+            foreach (string c1 in new string[] { q[1], q[2] }) { KindPanel cell = new KindPanel(AutomationControlType.DataItem, ""); cell.Children.Add(new RawText { Text = c1 }); tr.Children.Add(cell); }
+            lastReply.Children.Add(li); lastReply.Children.Add(tr);
+        }
+        else if (verb == "feed" || verb == "feedcut")      // the Code tab's message list: one finished answer in several parts; feedcut: its start is not on the page
+        {
+            ChatMsg list = new ChatMsg(); ChatMsg feed = Part("", list); feed.NameText = "Chat messages";
+            if (verb == "feed")
+            {
+                SrText h = new SrText(); h.Text = "Claude responded: x";
+                ChatMsg first = Part("relative", h, Part("group/message-row flex", Tb("First words."))); first.NameText = "Message 4"; list.Children.Add(first);
+            }
+            list.Children.Add(Part("relative", Part("group/message-row flex", Part("group/status flex", Btn("Ran a command"), Tb("TOOL LINE")))));
+            list.Children.Add(Part("", Tb("A CARD")));
+            list.Children.Add(Part("relative", Part("group/message-row flex", Row(Tb("See "), Btn("notes.txt"), Tb(" for the rest.")))));
+            KindPanel bar = new KindPanel(AutomationControlType.ToolBar, ""); bar.Children.Add(Btn("Copy")); list.Children.Add(bar);
+            conv.Children.Clear(); conv.Children.Add(feed);
+        }
         else if (verb == "block") { if (lastReply != null) lastReply.Children.Add(Btn(arg)); }
         else if (verb == "status") { if (lastReply != null) StatusLine(arg, false); }
         else if (verb == "statusopen") { if (lastReply != null) StatusLine(arg, true); }

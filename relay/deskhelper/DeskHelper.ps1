@@ -55,6 +55,8 @@ public static class RelayNative
 {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
+    [DllImport("user32.dll")] public static extern IntPtr GetClipboardOwner();
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
@@ -2122,7 +2124,7 @@ $HumanizeFile = [System.IO.Path]::Combine([string](Split-Path -Parent $RatedFile
 $script:hz = @{ seen = $false; hidden = $false; ready = $false; draft = ''; lookAt = [DateTime]::MinValue
                 open = $false; state = ''; why = ''; note = ''; text = ''; call = $null; copy = 'Copy'; put = 'Put in message box'
                 id = ''; message = ''; pasted = $false; openAt = [DateTime]::MinValue; poll = $null; pollAt = [DateTime]::MinValue
-                fails = 0; n = 0; sig = ''; h = 0; rect = $null }
+                fails = 0; n = 0; sig = ''; h = 0; rect = $null; mark = 0; markAt = [DateTime]::MinValue }
 try {
     if (Test-Path -LiteralPath $HumanizeFile) {
         $j = [System.IO.File]::ReadAllText($HumanizeFile) | ConvertFrom-Json
@@ -2139,10 +2141,11 @@ function Save-Humanize([bool]$seen, [bool]$hidden) {
     catch { Write-Log ('saving the Humanize choice failed: ' + $_.Exception.GetType().Name) }
 }
 
-# Is the chat's last message a finished answer? Looked at every few seconds, less often when the page is slow to read.
+# Is the chat's last message a finished answer? Looked at every few seconds, less often when the page is slow to read. In the Code tab, or
+# scrolled up, a Copy button on the page is enough: a click that cannot read the answer says what to do.
 function Update-HumanButton([string]$d) {
     $hz = $script:hz; $now = [DateTime]::Now
-    if ($hz.hidden -or -not $script:readerOn -or $script:surface -ne 'desktop') { $hz.ready = $false; return }     # the Code tab has no message rows to find
+    if ($hz.hidden -or -not $script:readerOn) { $hz.ready = $false; return }
     if (-not $d -and $hz.draft) { $hz.ready = $false; $hz.lookAt = $now.AddMilliseconds($RatingPollMs) }      # a message was just sent
     $hz.draft = $d
     if ($now -lt $hz.lookAt) { return }
@@ -2150,11 +2153,11 @@ function Update-HumanButton([string]$d) {
     $hz.ready = $false
     $b = Read-CaptureButtons
     if ($b -and -not $b.stop) {
-        $rows = Get-CaptureRows
+        $rows = $null; if ($script:surface -eq 'desktop') { $rows = Get-CaptureRows }
         if ($rows -and $rows[-1].n -eq $rows[-1].of) {
             $t = $rows[-1].el.FindFirst($TS::Descendants, $PC::new($AE::ControlTypeProperty, $CT::Text))      # the screen-reader heading
             $hz.ready = [bool]($t -and [string]$t.Current.Name -match [string]$cfg.capture_reply_rx)
-        }
+        } else { $hz.ready = (Get-DoneCount) -gt 0 }
     }
     $hz.lookAt = [DateTime]::Now.AddMilliseconds([Math]::Max(2 * $RatingPollMs, 10 * $sw.ElapsedMilliseconds))
 }
@@ -2166,6 +2169,7 @@ function Read-LastAnswer {
     $b = Read-CaptureButtons
     if (-not $b) { return '' }
     if ($b.stop) { return $null }
+    if ($script:surface -eq 'code') { return (Read-FeedAnswer) }
     $rows = Get-CaptureRows
     if (-not $rows -or $rows[-1].n -ne $rows[-1].of) { return '' }
     $parts = @()
@@ -2223,13 +2227,25 @@ function Close-Humanize {
     if ($script:humanForm.Visible) { $script:humanForm.Hide() }
 }
 
+# The open Claude chat, hashed: the same chat goes on in the same ChatGPT chat. '' while its address has no id yet (a new chat).
+function Get-HumanChat {
+    try {
+        if ($script:surface -eq 'desktop') { $id = Get-CaptureChatId (Get-CaptureUrl) }
+        else { $id = [regex]::Match([string]$script:page.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value, '^https://claude\.ai/epitaxy/([a-z]+_[\w-]{8,})/?$').Groups[1].Value }
+        if ($id) { return (Get-Sha256Hex $id).Substring(0, 32) }
+    } catch { }
+    return ''
+}
+
 function Send-Humanize([string]$text, [bool]$sure = $false) {
     $hz = $script:hz
     $hz.state = 'asking'
     Stop-HumanJob
     if ($text.Length -gt 100000) { Stop-HumanJob 'This text is too long for one ChatGPT message (over 100,000 characters).'; return }
     if (-not $sure -and (Test-Secret $text)) { $hz.state = 'secret'; $hz.text = $text; return }
-    $hz.call = Start-Route @{ text = $text } '/humanize/job' 10000
+    $job = @{ text = $text }
+    $chat = Get-HumanChat; if ($chat) { $job.chat = $chat }
+    $hz.call = Start-Route $job '/humanize/job' 10000
     if (-not $hz.call) { Stop-HumanJob 'Relay did not answer. Is it running?' }
 }
 
@@ -2237,13 +2253,32 @@ function Send-LastAnswer {
     $t = Read-LastAnswer
     if ($t) { Send-Humanize $t; return }
     $script:hz.state = $(if ($null -eq $t) { 'writing' } else { 'unread' })
+    $script:hz.mark = Get-ClipMark; $script:hz.markAt = [DateTime]::Now
     Stop-HumanJob
+}
+
+# A number that changes with every copy.
+function Get-ClipMark {
+    if ($ClipFile) { return [System.IO.File]::GetLastWriteTimeUtc($ClipFile).Ticks }
+    return [RelayNative]::GetClipboardSequenceNumber()
+}
+# The last copy was made in the Claude app, not in another program.
+function Test-ClaudeCopied {
+    if ($ClipFile) { return $true }
+    [uint32]$p = 0
+    [void][RelayNative]::GetWindowThreadProcessId([RelayNative]::GetClipboardOwner(), [ref]$p)
+    return ($p -gt 0 -and $script:root -and $p -eq $script:root.Current.ProcessId)
 }
 
 # Every tick, also while the browser is in front: the server's answers, the 12 second fallback, the panel.
 function Update-Humanize {
     $hz = $script:hz; $now = [DateTime]::Now
     if (-not $hz.open) { return }
+    # The answer could not be read and he was asked to press Copy under it: his copy is taken by itself, for 2 minutes.
+    if ($hz.state -eq 'unread' -and ($now - $hz.markAt).TotalMinutes -lt 2 -and (Get-ClipMark) -ne $hz.mark) {
+        $hz.mark = Get-ClipMark
+        if (Test-ClaudeCopied) { Invoke-HumanAction 'clip'; return }
+    }
     if ($hz.call -and $hz.call.task.IsCompleted) {
         $got = Read-Reply $hz.call; $hz.call = $null; $d = $got.data
         if ($got.status -eq 403) { Stop-HumanJob 'Relay is paused or not activated. Nothing was sent.' }
@@ -2294,7 +2329,7 @@ function Show-HumanPanel {
             $v.color = $script:sui.warn
             $v.buttons = @(@{ label = 'Send it anyway'; tag = 'human:sure' }, @{ label = 'Cancel'; tag = 'human:close'; primary = $true }, $clip)
         }
-        'unread' { $v.text = 'Relay could not read the answer. Copy it in Claude, then click Use copied text.'; $clip.primary = $true; $v.buttons = @($clip) }
+        'unread' { $v.text = 'Relay could not read the whole answer from the page. Press Copy under it in Claude: Relay takes it from there.'; $clip.primary = $true; $v.buttons = @($clip) }
         'writing' { $v.text = 'Claude is still writing. Click Humanize again when the answer has finished.'; $v.buttons = @($clip) }
         'asking' { $v.text = 'Opening ChatGPT...'; $v.color = $script:sui.dim }
         'picked' { $v.text = 'Relay is typing your text in ChatGPT.'; $v.buttons = @($clip) }
@@ -2567,7 +2602,7 @@ function ConvertTo-Cell($g) {
 
 function Set-Idle([string]$why) {
     $script:front = $false; $script:idleWhy = $why; $script:viewText = ''; $script:spin = $false
-    if ($script:hatch -and $why -in 'paused', 'nowindow', 'error') { $script:hatch.Off() }      # it sees for itself when Claude is not in front
+    if ($script:hatch -and $why -eq 'paused') { $script:hatch.Off() }      # the rest it sees for itself
     Hide-Chip; Close-FreeAnswer
 }
 $script:errRun = 0
@@ -2596,7 +2631,7 @@ function Tick {
     $draft = Get-Draft
     $script:codeOk = ($tab -eq 'code' -and $null -ne $draft)
     if ($null -eq $draft) { Set-Idle 'nocomposer'; return }
-    if ($script:hatch -and -not $script:hatchOff) { $script:hatch.Watch($script:composerEl, $(if ($script:page) { $script:page } else { $script:root }), $h, [string]$draft) }
+    if ($script:hatch -and -not $script:hatchOff) { $script:hatch.Watch($script:composerEl, $(if ($script:page) { $script:page } else { $script:root }), $h) }
     $d = $draft.Trim()
     if (-not $d -and $script:box) { $script:filesAt = [DateTime]::MinValue }      # just sent: its files are gone too
     $k = $d + (Get-FileSig $script:composerEl.Current.BoundingRectangle)

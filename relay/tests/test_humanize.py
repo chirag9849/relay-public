@@ -67,7 +67,7 @@ class TestFlow(HumanizeCase):
                      "*Relay: Sonnet would do this well.*", "**Sonnet** is enough here; choose it in the model picker."):
             job = self.job(line + "\n\nThe answer.")
             self.assertTrue(job["message"].endswith("Text:\nThe answer."), line)
-            self.assertEqual(self.req("GET", f"/humanize/job?id={job['id']}", headers=EXTENSION)[1], {"text": "The answer."})
+            self.assertEqual(self.req("GET", f"/humanize/job?id={job['id']}", headers=EXTENSION)[1], {"text": "The answer.", "chat": ""})
         for kept in ("Haiku is a short poem.\n\nIt has three lines.", "Haiku would do this well.", "The answer.\n\nHaiku would do this well.\n\nEnd."):
             self.assertEqual(humanize.clean(kept), kept)
 
@@ -75,7 +75,7 @@ class TestFlow(HumanizeCase):
         job_id = self.job()["id"]
         self.assertEqual(self.result(job_id), (200, {"state": "waiting", "text": None, "n": 0}))
         for headers in ({"Origin": EXT_ORIGIN}, EXTENSION):
-            self.assertEqual(self.req("GET", f"/humanize/job?id={job_id}", headers=headers), (200, {"text": TEXT}))
+            self.assertEqual(self.req("GET", f"/humanize/job?id={job_id}", headers=headers), (200, {"text": TEXT, "chat": ""}))
         for state in ("picked", "signin", "failed", "sent"):
             self.assertEqual(self.req("POST", "/humanize/state", {"id": job_id, "state": state}, EXTENSION),
                              (200, {"ok": True}))

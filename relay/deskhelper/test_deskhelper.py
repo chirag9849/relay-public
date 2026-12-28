@@ -312,10 +312,13 @@ class Base(unittest.TestCase):
     settle_ms = 600          # rule 70 wait before /route (the real default, 2000, comes from config.json; tests shorten it)
     quick_ms = 0             # v6 first paint is off in the old tests (they count /route calls); V6Tests turn it on
     config_file = None       # a test may point the helper at its own config
+    human = False            # the Humanize button is hidden, as his choice in Info: it would stand on every chip with a Copy button on the page
     auto = False             # tests run with -NoAuto (config.json keeps auto_switch true); only the auto-switch tests turn it on
 
     def start_helper(self, server_url=None, *extra):
         self.need_hidden_desktop()
+        if not self.human:
+            (self.tmp / "deskhelper_humanize.json").write_text('{"seen": true, "hidden": true}', encoding="utf-8")
         self.chip_title = "Relay chip test " + uuid.uuid4().hex[:8]
         cmd = PS + ["-File", str(HERE / "DeskHelper.ps1"), "-InvisibleChip", "-ChipTitle", self.chip_title,
                     "-ProcessId", str(self.standin.pid),
@@ -1035,6 +1038,7 @@ class NothingOnScreenTests(Base):
 
 CHAT_ID = "0f3a9c1e-1111-4222-8333-444455556666"
 CHAT_URL = "https://claude.ai/chat/" + CHAT_ID
+HUMAN_CHAT = hashlib.sha256(CHAT_ID.encode()).hexdigest()[:32]
 
 
 def sha(text):
@@ -2709,6 +2713,59 @@ class StopHatchTests(Base):
         self.assertLessEqual(max(late), 200, late)
         self.assertLessEqual(swapped, 300)
 
+    def test_only_a_window_that_covers_stop_takes_the_glass_away(self):
+        self.start()
+        u = ctypes.windll.user32
+        u.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
+        u.CreateWindowExW.restype = ctypes.c_void_p
+        glass = ctypes.c_void_p(u.FindWindowW(None, self.glass()))      # looked at itself: this window answers no messages, which holds the helper's tick
+        for style, there in (0x080800A8, 1), (0x08000088, 0):           # the first lets every click through
+            with self.subTest(there=there):
+                h = ctypes.c_void_p(u.CreateWindowExW(style, "Static", "over", 0x80000100, self.mid[0] - 150, self.mid[1] - 150, 300, 300, None, None, None, None))
+                u.SetLayeredWindowAttributes(h, 0, 1, 2)
+                u.ShowWindow(h, 4)
+                time.sleep(1)
+                seen = u.IsWindowVisible(glass)
+                u.DestroyWindow(h)
+                self.assertEqual(seen, there)
+                time.sleep(0.6)
+                self.assertEqual(u.IsWindowVisible(glass), 1, "Stop is in view again, without the glass")
+
+    def test_another_program_in_front_or_a_silent_helper_changes_nothing(self):
+        """29 Dec 2026: the glass went each time another program came to the front, though Stop was still in view. The real source, with the
+        front window and the hot keys replaced: this desktop has no front window, and a real hot key would take his Esc."""
+        self.start_standin("-Messages", "2", "-Stop")
+        src = (HERE / "StopHatch.ps1").read_text(encoding="ascii")
+        for real, stand_in in (
+                ("static extern IntPtr GetForegroundWindow();", "public static IntPtr Fg; static IntPtr GetForegroundWindow() { return Fg; }"),
+                ("static extern bool RegisterHotKey(IntPtr h, int id, uint mods, uint key);", "static bool RegisterHotKey(IntPtr h, int id, uint mods, uint key) { return true; }"),
+                ("static extern bool UnregisterHotKey(IntPtr h, int id);", "static bool UnregisterHotKey(IntPtr h, int id) { return true; }")):
+            real = '[DllImport("user32.dll")] ' + real
+            self.assertEqual(src.count(real), 1, real)
+            src = src.replace(real, stand_in)
+        (self.tmp / "hatch.ps1").write_text(src, encoding="ascii")
+        (self.tmp / "front.ps1").write_text(r"""
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+. "$PSScriptRoot\hatch.ps1"
+$A = [System.Windows.Automation.AutomationElement]; $C = [System.Windows.Automation.PropertyCondition]
+foreach ($root in $A::RootElement.FindAll('Children', $C::new($A::ProcessIdProperty, %d))) {
+    $box = $root.FindFirst('Descendants', $C::new($A::NameProperty, 'Write your prompt to Claude')); if ($box) { break }
+}
+$h = [IntPtr]$root.Current.NativeWindowHandle
+[StopHatch]::Fg = $h
+$g = New-Object StopHatch -ArgumentList 'front test', 5000, $false
+$g.Watch($box, $root, $h)      # once: the helper is silent from here on
+for ($i = 0; $i -lt 100 -and -not ($g.State -eq 'closed' -and $g.Held); $i++) { Start-Sleep -Milliseconds 100 }
+$seen = @($g.State, $g.Held)
+[StopHatch]::Fg = [IntPtr]1
+$all = @{}; for ($i = 0; $i -lt 240; $i++) { Start-Sleep -Milliseconds 50; $all[$g.State] = 1 }
+$seen += (@($all.Keys) -join '+'), $g.Held
+[StopHatch]::Fg = $h; Start-Sleep -Milliseconds 500
+($seen + $g.State + $g.Held) -join ' '
+""" % self.standin.pid, encoding="ascii")
+        out = subprocess.run(PS + ["-File", str(self.tmp / "front.ps1")], capture_output=True, text=True, creationflags=NO_WINDOW, timeout=60)
+        self.assertEqual(out.stdout.strip(), "closed 1 closed 0 closed 1", out.stderr)      # Esc is the other program's own meanwhile
+
     def test_only_the_stop_button_itself_gets_the_glass(self):
         self.start()                        # "Stop dictation" stands beside Stop, "Stop all" and "Stop this task" are on the page
         w, h = self.helper_state()["hatch_stop"][2:]
@@ -3505,6 +3562,7 @@ class HumanizeTests(Base):
     """Rule 247: "Humanize" on the chip takes Claude's whole last answer to ChatGPT through the Relay server, and what he
     picks there comes back into the helper's panel. The address goes to a test file, the clipboard is the test clip file."""
 
+    human = True
     PARTS = ["First part of the answer.", "Second part, with an address me@example.com and 98765 43210."]
 
     def st(self, key):
@@ -3661,14 +3719,13 @@ class HumanizeTests(Base):
         self.ready()
         self.chat("statusopen", "Thinking about rain")       # an unfolded part: what is the answer is unclear
         self.go()
-        self.says("Relay could not read the answer. Copy it in Claude, then click Use copied text")
+        self.says("Relay could not read the whole answer from the page. Press Copy under it in Claude: Relay takes it from there.")
         self.press("Use copied text", window=self.title())
         self.says("There is no copied text.")
         self.assertEqual(self.server.humanize_posts, [])
-        self.clip().write_text("The answer, copied by hand.", encoding="utf-8")
-        self.press("Use copied text", window=self.title())
+        self.clip().write_text("The answer, copied by hand.", encoding="utf-8")      # his Copy: no second click
         self.wait(lambda: self.opened() == [HUMAN_URL], 10, "ChatGPT was not opened")
-        self.assertEqual(self.server.humanize_posts, [{"text": "The answer, copied by hand."}])
+        self.assertEqual(self.server.humanize_posts, [{"text": "The answer, copied by hand.", "chat": HUMAN_CHAT}])
 
     def test_a_password_or_card_asks_first_and_too_long_is_refused(self):
         self.ready(parts=["Use the password: hunter2024 to sign in."])
@@ -3713,22 +3770,36 @@ class HumanizeTests(Base):
         self.says("Relay did not answer. Is it running?", 20)
         self.assertEqual(self.opened(), [])
 
-    def test_code_tab_info_opens_it_for_copied_text(self):
-        """The Code tab's own messages are not known to be readable: there Info opens the panel."""
+    def test_words_in_lists_and_tables_are_not_left_out(self):
+        self.ready()
+        self.chat("item", "Bold and the rest of the item|cell one|cell two")
+        self.go()
+        self.wait(lambda: self.opened() == [HUMAN_URL], 10, "ChatGPT was not opened")
+        self.assertEqual(self.server.humanize_posts, [{"text": "\n".join(self.PARTS + ["Bold and the rest of the item", "cell one\tcell two"]), "chat": HUMAN_CHAT}])
+        self.chat("url", "https://claude.ai/new")
+        self.clip().write_text("From a new chat.", encoding="utf-8")
+        self.press("Use copied text", window=self.title())
+        self.wait(lambda: self.server.humanize_posts[1:] == [{"text": "From a new chat."}], 10, "a new chat has no id to send")
+
+    def test_code_tab_reads_a_whole_message_and_takes_a_copy_of_the_rest(self):
         (self.tmp / "deskhelper_humanize.json").write_text('{"seen": true}', encoding="utf-8")
         self.server.reply = grid_reply()
-        self.start_standin("-Messages", "2")
-        self.start_helper(None, "-OpenFile", str(self.tmp / "opened.txt"))
+        self.start_standin("-Chat", "-Url", CHAT_URL)
         self.set_tab("code")
-        self.set_draft(LONG_DRAFT)
-        self.wait(lambda: self.table_up() and self.st("tab") == "code", 20, "no table")
-        self.assertNotIn("human", self.layout())
-        self.open_info()
-        self.press("Open Humanize")
-        self.says("Relay could not read the answer.")
+        self.start_helper(None, "-OpenFile", str(self.tmp / "opened.txt"))
+        self.chat("feed")
+        self.wait(lambda: self.st("tab") == "code" and "human" in self.layout(), 20, "no Humanize button")
+        self.go()
+        self.wait(lambda: self.server.humanize_posts == [{"text": "First words.\nSee notes.txt for the rest."}], 10, "not the whole message, or more than it")
+        self.press("Close", window=self.title())
+        self.chat("feedcut")
+        self.wait(lambda: not self.st("human_open"), 10)
+        self.go()
+        self.says("Press Copy under it in Claude")
         self.clip().write_text("Copied in the Code tab.", encoding="utf-8")
-        self.press("Use copied text", window=self.title())
-        self.wait(lambda: self.server.humanize_posts == [{"text": "Copied in the Code tab."}], 10)
+        self.wait(lambda: len(self.server.humanize_posts) == 2, 10, "the copy was not taken")
+        self.assertEqual(self.server.humanize_posts[1], {"text": "Copied in the Code tab."})
+        self.assertNoKeys()
 
     def test_a_long_result_fits_at_150_percent_and_the_panel_never_takes_the_focus(self):
         self.ready("-TestScale", "1.5")

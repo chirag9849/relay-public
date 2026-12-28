@@ -1,10 +1,13 @@
 # The glass over Stop (rule 262): while Claude answers, the app's Stop button sits where the voice button was. A small glass
 # hatch lies on it: slide it up, then press Stop. The same look and timings as ext/stopguard.js and chip.css.
-# Loaded by DeskHelper.ps1, which calls Watch each tick while Claude is in front with a message box, and Off when Relay is paused.
+# Loaded by DeskHelper.ps1, which calls Watch each tick while Claude is in front with a message box, and Off when Relay is paused. Between
+# those calls the glass looks after itself, so a slow tick or a fault of the chip changes nothing.
 # Esc, the app's own stop key, is held while the glass is there: five presses open it, one more presses Stop. Nothing else presses it.
 # With a draft in the box the app shows Send in its place, and Esc still stops Claude: then the same count runs with no glass ("bare"),
 # and after the fifth press Esc is let go for a while, so that the next one is the app's own.
-# Any fault, an old reading, another window on top: no glass, and Stop works as the app made it.
+# Once there, the glass goes only on proof: the answer ended, Send took Stop's place, another window covers Stop, or Claude's window is away.
+# A reading that failed is no proof, and neither is another program in front while Stop can still be seen and clicked (29 Dec 2026: the
+# glass left on any doubt, and that was the flicker). Without one good reading for 5 seconds it goes, and Stop works as the app made it.
 # Two threads of its own, so a slow tick or a busy app cannot freeze the glass over Stop: one reads the button's place, one draws.
 
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
@@ -102,16 +105,22 @@ public class StopHatch
     [DllImport("user32.dll")] static extern bool ReleaseCapture();
     [DllImport("user32.dll")] static extern bool RegisterHotKey(IntPtr h, int id, uint mods, uint key);
     [DllImport("user32.dll")] static extern bool UnregisterHotKey(IntPtr h, int id);
-    [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint which);
+    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int what, out int v, int size);
     [DllImport("user32.dll")] static extern IntPtr GetKeyboardLayout(uint thread);
     [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
 
     const double Pad = 6;                // px of glass round Stop
     const double Full = 34, LetGo = 0.55;      // px of upward drag that open it fully; let go past this part of the way and it opens
     const int Presses = 5, GapMs = 1500; // keys: so many in a row open it; a longer pause starts again
+    const double Lift = 12;              // degrees per press: near 90 the glass is seen edge on and looks gone
     static readonly string[] Keys = { "Esc", "Enter", "Space" };      // the last two only while Stop itself has the keyboard
     static readonly uint[] Codes = { 0x1B, 0x0D, 0x20 };
-    const int StaleMs = 1500;            // a reading older than this is not trusted: no glass
+    const int StaleMs = 5000;            // no good reading for this long: no glass
     static readonly uint Me = (uint)Process.GetCurrentProcess().Id;
     readonly int openMs;
     readonly bool tests;                 // the stand-in lets clicks through and may not be in front: those two looks are left out
@@ -120,7 +129,7 @@ public class StopHatch
     AutomationElement box, page;
     IntPtr app;
     Rect stop = Rect.Empty;
-    int readAt, watched;
+    int readAt;
     volatile int stirred;               // when the page last changed under it: for 3 s after that it is searched more often
     Dispatcher ui;
     Window win;
@@ -136,12 +145,12 @@ public class StopHatch
     readonly bool[] held = new bool[3];
     volatile int want;                   // how many of Keys to hold
     static readonly string[] StopNames = { "Stop", "Stop response" };      // exact: "Stop dictation", "Stop all" and "Stop this task" are others
-    static readonly System.Windows.Automation.Condition StopButton = new AndCondition(new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
-        new OrCondition(new PropertyCondition(AutomationElement.NameProperty, StopNames[0]), new PropertyCondition(AutomationElement.NameProperty, StopNames[1])));
+    static System.Windows.Automation.Condition Called(string n) { return new PropertyCondition(AutomationElement.NameProperty, n); }
+    static readonly System.Windows.Automation.Condition StopOrSend = new AndCondition(new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
+        new OrCondition(Called(StopNames[0]), Called(StopNames[1]), Called("Send"), Called("Send message")));
     const string Sign = "Claude is responding";      // the app's screen reader text while it answers
     AutomationElement sign;
     int signAt;                          // when to look for it next; 0: now
-    volatile bool draft;                 // text waits in the message box
     bool busy, bare;                     // busy: as read, bare: as shown
     volatile AutomationElement current, press;      // the Stop button as last read; the one the reading thread is to press
 
@@ -156,20 +165,17 @@ public class StopHatch
         this.openMs = openMs; this.tests = tests;
         Thread draw = new Thread(delegate()
         {
-            try { Build(title); ui.UnhandledException += delegate(object s, DispatcherUnhandledExceptionEventArgs e) { e.Handled = true; Die(); }; Dispatcher.Run(); }
+            try { RealPixels(); Build(title); ui.UnhandledException += delegate(object s, DispatcherUnhandledExceptionEventArgs e) { e.Handled = true; Die(); }; Dispatcher.Run(); }
             catch (Exception) { dead = true; }
         });
         draw.SetApartmentState(ApartmentState.STA); draw.IsBackground = true; draw.Start();
         Thread look = new Thread(Look); look.IsBackground = true; look.Start();
     }
 
-    // Each tick while Claude is in front: the message box, its page (or the window), the window's handle and the text waiting in the box.
-    public void Watch(AutomationElement box, AutomationElement page, IntPtr app, string text)
+    // Each tick while Claude is in front: the message box, its page (or the window) and the window's handle.
+    public void Watch(AutomationElement box, AutomationElement page, IntPtr app)
     {
         lock (gate) { this.box = box; this.page = page; this.app = app; }
-        watched = Environment.TickCount;
-        if (draft && text.Trim() == "") Stir();      // just sent
-        draft = text.Trim() != "";
         on.Set();
     }
     public void Off() { on.Reset(); Report(Rect.Empty, false); }
@@ -195,63 +201,93 @@ public class StopHatch
     void Look()
     {
         AutomationElement known = null, card = null, found = null;
-        Rect r = Rect.Empty;                       // the message box: where it was last, should it just have been replaced
+        Rect r = Rect.Empty, at = Rect.Empty;      // the message box and Stop, where they were last
+        bool noGlass = false, sending = false;     // noGlass: Claude answers, but Send is where Stop was
         int next = Environment.TickCount;          // when the whole page may be searched again
-        int left = 0;                              // looks left before a Stop that was there counts as gone
-        bool away = false;
+        int goodAt = next, goneAt = 0;             // the last good reading; since when Stop is not found (0: it is there)
+        RealPixels();
         while (!dead)
         {
             on.WaitOne();
-            int rest = found != null ? 120 : 100;
+            int rest = 100;
             try
             {
                 AutomationElement go = press; press = null;
                 AutomationElement b, p;
                 IntPtr a;
                 lock (gate) { b = box; p = page; a = app; }
-                if (!tests && GetForegroundWindow() != a)      // another program is in front: only that is looked at, so that the glass is back at once
+                if (!r.IsEmpty && !Clear(at.IsEmpty ? r : at, a))      // Stop cannot be seen: the app is left alone
                 {
-                    watched = Environment.TickCount;
-                    if (!away) { away = true; Report(Rect.Empty, false); }
-                    Thread.Sleep(100); continue;
+                    current = found = null; at = Rect.Empty; noGlass = false; goodAt = Environment.TickCount;
+                    Report(at, false); Thread.Sleep(100); continue;
                 }
-                away = false;
-                if (unchecked(Environment.TickCount - watched) > 10000) { Off(); continue; }      // he is in a part of the app without a message box
-                if (!ReferenceEquals(b, known)) { if (known != null) Shut(); known = b; card = null; sign = null; next = Environment.TickCount; Stir(); }
-                Rect at = Place(found);
-                if (at.IsEmpty)
+                if (at.IsEmpty && !Front(a)) rest = 300;
+                if (!Same(b, known)) { if (known != null) Shut(); card = found = null; sign = null; next = Environment.TickCount; Stir(); }
+                known = b;
+                if (go != null && !Place(go).IsEmpty) ((InvokePattern)go.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+
+                Rect stopAt = Place(found), sendAt = Rect.Empty;
+                bool read = !stopAt.IsEmpty, had = card != null;
+                try
                 {
-                    found = null;                  // none yet, gone, or replaced in mid answer: looked for at once
-                    bool here = card != null;
-                    try
-                    {
-                        Rect q = b.Current.BoundingRectangle;
-                        if (q.IsEmpty) card = null; else { r = q; if (card == null) card = CardOf(b, r); }
-                        if (card != null) found = StopIn(card, r);
-                    }
-                    catch (Exception) { card = null; }
-                    if (here && card == null) { Stir(); Shut(); }      // another chat was opened
-                    if (left > 0 || here && card == null) next = Environment.TickCount;      // the whole page at once
-                    if (card == null && unchecked(Environment.TickCount - next) >= 0)
-                    {
-                        Stopwatch sw = Stopwatch.StartNew();
-                        found = StopIn(p, r);
-                        next = After(sw.ElapsedMilliseconds, 3, 20, 250, 2000);
-                    }
-                    at = Place(found);
-                    if (at.IsEmpty) { found = null; if (--left > 0) { Stir(); Thread.Sleep(60); continue; } }      // a miss or two may be a change of the page
+                    Rect q = b.Current.BoundingRectangle;
+                    if (q.IsEmpty) card = null; else { r = q; if (card == null) card = CardOf(b, r); }
                 }
-                else if (go != null && ReferenceEquals(go, found)) ((InvokePattern)found.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
-                current = found; left = found != null ? 3 : 0;
-                bool noGlass = found == null && Busy(p);
-                if (noGlass && !r.IsEmpty) at = new Rect(r.Right - 35, r.Bottom, 35, 35);      // about where Send is
+                catch (ElementNotAvailableException) { card = null; }
+                if (had && card == null) { Shut(); Stir(); next = Environment.TickCount; }      // another chat was opened
+                if (!read && (card != null || unchecked(Environment.TickCount - next) >= 0))
+                {
+                    found = null;
+                    Stopwatch sw = Stopwatch.StartNew();
+                    if (card == null) next = After(0, 0, 0, 250, 2000);      // should the search fail
+                    foreach (AutomationElement e in (card ?? p).FindAll(TreeScope.Descendants, StopOrSend))
+                    {
+                        Rect q = e.Current.BoundingRectangle;
+                        if (!Beside(q, r)) continue;
+                        if (!Place(e).IsEmpty) { found = e; stopAt = q; } else if (Array.IndexOf(StopNames, e.Current.Name) < 0) sendAt = q;
+                    }
+                    read = true;
+                    if (card == null) next = After(sw.ElapsedMilliseconds, 3, 20, 250, 2000);
+                }
+
+                int now = Environment.TickCount;
+                if (!stopAt.IsEmpty) { at = stopAt; noGlass = false; goneAt = 0; }
+                else if (read)
+                {
+                    if (goneAt == 0 || sending && sendAt.IsEmpty) { goneAt = now | 1; Stir(); }
+                    sending = !sendAt.IsEmpty;
+                    if (sending) Report(sendAt, true);      // Send is free at once; whether Claude still answers takes a search
+                    bool answers = Busy(p);
+                    if (at.IsEmpty || noGlass || sending || unchecked(now - goneAt) > (answers ? 1000 : 200))      // not just the app redrawing its button
+                    {
+                        noGlass = answers;
+                        at = !answers ? Rect.Empty : sending ? sendAt : !at.IsEmpty || r.IsEmpty ? at : new Rect(r.Right - 35, r.Bottom, 35, 35);      // about where Send is
+                    }
+                    else rest = 60;
+                }
+                else if (unchecked(now - goodAt) > StaleMs) { at = Rect.Empty; noGlass = false; }
+                if (read) goodAt = now;
+                current = found;
                 if (!at.IsEmpty) want = KeysFor(b, p, found);
                 Report(on.WaitOne(0) ? at : Rect.Empty, noGlass);
             }
-            catch (Exception) { current = found = null; left = 0; signAt = 0; Report(Rect.Empty, false); }
+            catch (Exception)
+            {
+                card = found = null;
+                if (unchecked(Environment.TickCount - goodAt) > StaleMs) { at = Rect.Empty; noGlass = false; }
+                Report(on.WaitOne(0) ? at : Rect.Empty, noGlass);
+            }
             Thread.Sleep(rest);
         }
     }
+
+    static bool Same(AutomationElement x, AutomationElement y)
+    {
+        try { return ReferenceEquals(x, y) || (x != null && y != null && Automation.Compare(x, y)); } catch (Exception) { return false; }
+    }
+
+    // His screens have different scales: this thread sees every place in the screen's own pixels.
+    static void RealPixels() { try { SetThreadDpiAwarenessContext((IntPtr)(-4)); } catch (EntryPointNotFoundException) { } }
 
     // Where the button is; Empty: gone, another button by now, or an odd size.
     static Rect Place(AutomationElement e)
@@ -264,12 +300,6 @@ public class StopHatch
         }
         catch (Exception) { return Rect.Empty; }
     }
-    static AutomationElement StopIn(AutomationElement where, Rect r)
-    {
-        foreach (AutomationElement e in where.FindAll(TreeScope.Descendants, StopButton)) if (Beside(e.Current.BoundingRectangle, r)) return e;
-        return null;
-    }
-
     // How many of Keys to hold, by where the keyboard is. A message box that was just replaced: none.
     int KeysFor(AutomationElement b, AutomationElement p, AutomationElement s)
     {
@@ -391,27 +421,37 @@ public class StopHatch
         Rect r; int age; IntPtr a; bool noGlass;
         lock (gate) { r = stop; noGlass = busy; age = unchecked(Environment.TickCount - readAt); a = app; }
         if (dead || r.IsEmpty || age > StaleMs || !Clear(r, a)) { Hide(); return; }
-        if (bare != noGlass) { if (noGlass) Hide(); bare = noGlass; if (shown) Rest(); glass.Opacity = bare ? 0 : 1; }      // Stop is back: the glass at once
+        if (bare != noGlass) { bare = noGlass; if (shown) Rest(); glass.Opacity = bare ? 0 : 1; }
         double w = r.Width / k + 2 * Pad + HatchGlass.Left + HatchGlass.Right, h = r.Height / k + 2 * Pad + HatchGlass.Top + HatchGlass.Bottom;
         if (win.Width != w) win.Width = w;
         if (win.Height != h) win.Height = h;
         SetWindowPos(hwnd, IntPtr.Zero, (int)Math.Round(r.X - (HatchGlass.Left + Pad) * k), (int)Math.Round(r.Y - (HatchGlass.Top + Pad) * k), 0, 0, 0x0001 | 0x0004 | 0x0010);      // place only
         if (!shown) { Rest(); win.Show(); shown = true; guard.Start(); }
-        Hold(bare && open ? 0 : want);
+        Hold(!Front(a) || (bare && open) ? 0 : want);
     }
 
-    // Claude in front, on a screen of the scale the glass was made for, and nothing of another program on Stop.
-    // The glass itself hides what is under it, so a point just below it is looked at too.
-    bool Clear(Rect r, IntPtr a)
+    bool Front(IntPtr a) { return tests || GetForegroundWindow() == a; }
+
+    // Stop can be seen: Claude's window is on the screen and no window above it, of another program, lies on Stop.
+    static bool Clear(Rect r, IntPtr a)
     {
-        if (tests) return true;
-        return GetForegroundWindow() == a && !IsIconic(a) && GetDpiForWindow(a) == (uint)Math.Round(96 * k) && Ours(r.X + r.Width / 2, r.Y + r.Height / 2, a) && Ours(r.X + r.Width / 2, r.Bottom + (Pad + 3) * k, a);
+        if (!IsWindowVisible(a) || IsIconic(a) || Cloaked(a)) return false;
+        uint its = Owner(a);
+        int x = (int)(r.X + r.Width / 2), y = (int)(r.Y + r.Height / 2), below = (int)r.Bottom + 12;      // below: clear of the glass itself
+        IntPtr z = a;
+        for (int i = 0; i < 1000 && (z = GetWindow(z, 3)) != IntPtr.Zero; i++)      // 3: the next one up
+        {
+            RECT q;
+            if (!IsWindowVisible(z) || !GetWindowRect(z, out q) || x < q.L || x >= q.R || y < q.T || y >= q.B || (GetWindowLong(z, -20) & 0x20) != 0 || Cloaked(z)) continue;
+            uint pid = Owner(z);
+            if (pid == Me || pid == its) continue;      // Claude's own small windows, such as a tooltip
+            if (below < q.B && Owner(WindowFromPoint(new POINT { X = x, Y = below })) == its) continue;      // see-through, as the overlay of a graphics card is
+            return false;
+        }
+        return true;
     }
-    static bool Ours(double x, double y, IntPtr a)
-    {
-        uint pid, its;      // Claude's own small windows, such as a tooltip, do not count as another program
-        return GetWindowThreadProcessId(WindowFromPoint(new POINT { X = (int)x, Y = (int)y }), out pid) != 0 && (pid == Me || (GetWindowThreadProcessId(a, out its) != 0 && pid == its));
-    }
+    static uint Owner(IntPtr h) { uint pid; return GetWindowThreadProcessId(h, out pid) == 0 ? 0 : pid; }
+    static bool Cloaked(IntPtr h) { int v; return DwmGetWindowAttribute(h, 14, out v, 4) == 0 && v != 0; }      // on another virtual desktop
 
     // Windows gives a held key to the glass, not to the app; one that another program owns stays with it. Tests take F22 to F24 with
     // Ctrl, Alt, Shift and Win instead: a hot key is taken for every desktop, his too.
@@ -474,7 +514,7 @@ public class StopHatch
     void Key(int i)
     {
         if (open) { if (!bare) { press = current; Close(); } }      // shut at once: one more Esc must not stop the next answer
-        else if (++n < Presses) { Turn(HatchGlass.OpenAngle * n / Presses, 150, null); Say(Keys[i] + " " + n + " of " + Presses); ShutIn(GapMs); }
+        else if (++n < Presses) { Turn(Lift * n, 150, null); Say(Keys[i] + " " + n + " of " + Presses); ShutIn(GapMs); }
         else { Open(); Say(Keys[i] + " once more to stop"); }
     }
 
@@ -483,7 +523,7 @@ public class StopHatch
     {
         if (msg == 0x0312)      // WM_HOTKEY. He may have changed programs within the last 0.1 s; a test asks for that look with lp (Windows' own is never 0)
         {
-            if ((!tests || lp != IntPtr.Zero) && GetForegroundWindow() != app) Hide(); else if (shown && !drag) Key((int)wp);
+            if ((!tests || lp != IntPtr.Zero) && GetForegroundWindow() != app) { Hold(0); if (!open) Close(); } else if (shown && !drag) Key((int)wp);
             return IntPtr.Zero;
         }
         if (msg == 0x0021) { handled = true; return (IntPtr)3; }      // WM_MOUSEACTIVATE: MA_NOACTIVATE

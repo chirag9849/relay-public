@@ -106,6 +106,12 @@ SCENARIOS = {
     "grid_when_already_on_rec": "",
     "fable_not_auto": "",
     "click_only_new_chat": "",
+    "code_web_new": "",
+    "code_web_project": "",
+    "code_web_humanize": "",
+    "code_web_humanize_bare": "",
+    "code_web_session": "",
+    "code_web_stop": "",
     "effort_fail_cursor": "&noEffort=1",
     "should_switch_line": "",
     "attachments_pasted_and_files": "",
@@ -113,6 +119,7 @@ SCENARIOS = {
     "attachments_none": "",
     "draft_without_input_event": "",
     "stop_hatch": "",
+    "stop_hatch_steady": "",
     "attachments_restart_settle": "",
     "thumb_selector_override": "",
     "split_card": "",
@@ -193,7 +200,8 @@ for _w, _h in ((1440, 900), (768, 1024), (375, 812)):
 SCENARIOS["chip_place_from_other_tab"] = "&w=1440&h=900&strip=roomy"
 # Humanize (rule 247): on claude.ai (fixture.html), then on ChatGPT (chatgpt.html, every name that starts with gpt_).
 for _n in ("hz_button", "hz_text", "hz_first_click", "hz_secret", "hz_result", "hz_result 390",
-           "gpt_no_job", "gpt_types_and_sends", "gpt_long_text", "gpt_page_starts_slowly", "gpt_sign_in","gpt_sign_in_page", "gpt_draft",
+           "gpt_no_job", "gpt_types_and_sends", "gpt_long_text", "gpt_page_starts_slowly", "gpt_starter_page", "gpt_starter_late", "gpt_starter_between", "gpt_old_request", "gpt_same_chat", "gpt_same_chat_twice", "gpt_same_chat_deleted",
+           "gpt_sign_in","gpt_sign_in_page", "gpt_draft",
            "gpt_no_typing", "gpt_not_taken", "gpt_reload_sent", "gpt_reload_not_sent", "gpt_use_in_claude", "gpt_use_no_tab",
            "gpt_use_server", "gpt_old_marks", "gpt_line_fits 390"):
     SCENARIOS[_n] = "&w=390&h=800" if _n.endswith(" 390") else ""

@@ -52,20 +52,20 @@ class Jobs:
             del self._jobs[k]
         return self._jobs.get(job_id) if isinstance(job_id, str) else None
 
-    def add(self, text: str) -> str:
+    def add(self, text: str, chat: str = "") -> str:
         job_id = secrets.token_urlsafe(24)
         with self._lock:
             self._find(None)
             while len(self._jobs) >= MAX_JOBS:
                 del self._jobs[next(iter(self._jobs))]
-            self._jobs[job_id] = {"made": self.clock(), "text": text, "state": "waiting", "result": None, "n": 0}
+            self._jobs[job_id] = {"made": self.clock(), "text": text, "chat": chat, "state": "waiting", "result": None, "n": 0}
         return job_id
 
-    def text(self, job_id):
-        """The text still to be typed; None when unknown, expired or already sent."""
+    def todo(self, job_id):
+        """{text, chat} still to be typed; None when unknown, expired or already sent. chat: which Claude chat, or ""."""
         with self._lock:
             job = self._find(job_id)
-            return job["text"] if job else None
+            return {"text": job["text"], "chat": job["chat"]} if job and job["text"] is not None else None
 
     def set_state(self, job_id, state: str) -> bool:
         with self._lock:
