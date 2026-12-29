@@ -266,9 +266,9 @@ def start_update(folder=None, data=None, popen=subprocess.Popen):
     with open(data / RUN_LOG, "wb") as log:
         options = dict(stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                        cwd=os.environ.get("WINDIR") or None, close_fds=True)
-        flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         try:
-            return popen(command, creationflags=flags | subprocess.CREATE_BREAKAWAY_FROM_JOB, **options)
+            return popen(command, creationflags=flags | getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0), **options)
         except OSError:                 # a job that does not allow leaving it
             return popen(command, creationflags=flags, **options)
 
