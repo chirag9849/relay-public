@@ -37,10 +37,11 @@ import threading
 import time
 from pathlib import Path
 
+from code_rating import family
+
 FILE = "fable_evidence.json"
 STRONG = ("high", "xhigh", "max")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
-FAMILIES = ("haiku", "sonnet", "opus", "fable")
 FAIL = ("bad", "worst", "both_bad")    # his own marks only (judge "user"); never "claude_better", a comparison
                                        # verdict the model itself can send through the MCP tool
 MCP_NOTE = "[mcp]"               # mcp_server.tool_feedback starts its outcome note with this (the model made the call)
@@ -79,11 +80,6 @@ def enabled(cfg) -> bool:
 def top_enabled(cfg) -> bool:
     """Source 3 ("hardest"): router_v5.fable_top exactly true, and fable_pick true as well."""
     return enabled(cfg) and (cfg.get("router_v5") or {}).get("fable_top") is True
-
-
-def family(model) -> str | None:
-    m = str(model or "").lower()
-    return next((f for f in FAMILIES if f in m), None)
 
 
 def effort_of(effort) -> str | None:

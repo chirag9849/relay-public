@@ -826,20 +826,6 @@ def handle_message(msg: Any, relay_factory: Callable[[], Any]) -> dict | list | 
         return _error(mid, INTERNAL_ERROR, f"Internal error: {type(e).__name__}: {e}")
 
 
-def handle_line(line: str | bytes, relay_factory: Callable[[], Any]) -> dict | list | None:
-    """Parse one line from stdin and handle it. Malformed JSON gives error -32700 with id null."""
-    if isinstance(line, bytes):
-        line = line.decode("utf-8", "replace")
-    line = line.strip().lstrip("﻿").strip()  # some Windows tools prefix a BOM
-    if not line:
-        return None
-    try:
-        msg = json.loads(line)
-    except (json.JSONDecodeError, ValueError) as e:
-        return _error(None, PARSE_ERROR, f"Parse error: {e}")
-    return handle_message(msg, relay_factory)
-
-
 # --------------------------------------------------------------------------- relay factories
 
 class DemoRelay:

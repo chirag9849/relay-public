@@ -10,7 +10,6 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import audit_share
 import code_rating
 import fable_pick
 import judge
@@ -36,7 +35,7 @@ class NameTests(unittest.TestCase):
     def test_every_reader_knows_both_versions(self):
         statusline = _module("statusline_56", RELAY / "hooks" / "statusline.py")
         readers = {"turn_cost": turn_cost.family, "judge": judge.family, "code_rating": code_rating.family,
-                   "fable_pick": fable_pick.family, "terminal": terminal.family, "audit_share": audit_share._family,
+                   "fable_pick": fable_pick.family, "terminal": terminal.family,
                    "savings_replay": savings_replay.family, "statusline": statusline._family,
                    "shared_learning": shared_learning.model_of}
         for fam in ("opus", "sonnet"):

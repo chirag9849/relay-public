@@ -137,7 +137,3 @@ def find(state: dict, browser: str, folder: str, now: float):
     """The install the person named for this browser profile (by its Add), or None."""
     hits = [r for r in recent(state, browser, now) if r.get("folder") == folder]
     return max(hits, key=lambda r: r["ts"]) if hits else None
-
-
-def any_seen(data_dir, now: float) -> bool:
-    return any(now - r["ts"] <= USED_WITHIN_S for r in read(data_dir)["installs"])

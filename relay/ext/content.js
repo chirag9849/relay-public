@@ -376,10 +376,6 @@
     return out;
   }
 
-  function draftAttachments() {
-    return readAttachments().count;
-  }
-
   // Something to route: a few typed characters, or a block or file waiting in the box (it has a Remove button; the
   // thumbnails of sent messages or of a project's files do not count).
   function hasDraft(text) {

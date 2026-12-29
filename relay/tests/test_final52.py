@@ -29,7 +29,7 @@ import msg_stats  # noqa: E402
 import pick_record  # noqa: E402
 import route_hook  # noqa: E402
 from tests.test_fable_pick import OFF, ON, OPUS_HIGH, TEXT, picked  # noqa: E402
-from tests.test_server_v4 import T0, V4Case  # noqa: E402
+from tests.test_server_v4 import V4Case  # noqa: E402
 
 HASH = "ab" * 32
 JUDGE = {"judge": {"enabled": True, "inr_per_usd": 88, "window_days": 14, "week_total_inr": [500, 250]}}

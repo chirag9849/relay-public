@@ -30,7 +30,6 @@ import ext_version as ev  # noqa: E402
 import server as srv  # noqa: E402
 
 NODE = shutil.which("node")
-HEX = "0123456789abcdef"
 
 
 class Brand(unittest.TestCase):
@@ -123,7 +122,7 @@ class Records(unittest.TestCase):
         self.assertEqual(ei.find(st, "chrome", "Default", 100.0)["id"], "6" * 16)
         self.assertIsNone(ei.find(st, "chrome", "Default", 20.0 + ei.USED_WITHIN_S + 1))
         self.assertIsNone(ei.find(st, "brave", "Default", 100.0))
-        self.assertTrue(ei.any_seen(self.d, 100.0))
+        self.assertTrue(ei.recent(ei.read(self.d), "chrome", 100.0))
 
     def test_the_file_is_bounded_and_a_broken_file_reads_as_empty(self):
         for n in range(ei.MAX_INSTALLS + 10):
@@ -351,7 +350,7 @@ class Privacy(unittest.TestCase):
             if re.search(r"ext_installs|ext_add_pending|\bbrowsers\b\s*(?:import|\.)|import browsers", text):
                 hits.add(p.name)
         self.assertTrue(hits <= self.ALLOWED | {"free_keys.py"}, hits - self.ALLOWED)
-        for sender in ("shared_learning.py", "message_share.py", "audit_share.py", "chat_capture.py", "learning_switch.py"):
+        for sender in ("shared_learning.py", "message_share.py", "chat_capture.py", "learning_switch.py"):
             if (ROOT / sender).exists():
                 self.assertNotIn(sender, hits)
 

@@ -3,26 +3,27 @@
  * The tokens below are the SUI design tokens, copied here so nothing is linked at run time. The desk helper
  * uses the same values.
  */
-#relay-chip {
+#relay-chip, .relay-human, .relay-gpt, .relay-gpt-line { --sui-dim: #96a0b6; }
+#relay-chip, .relay-human, .relay-gpt, .relay-gpt-line, #relay-dock, #relay-memory, #relay-free {
   --sui-black: #040509;
-  --sui-navy: #081646;
   --sui-blue: #1e6cff;
   --sui-white: #eef2fa;
   --sui-text: #f4f6fc;
-  --sui-dim: #96a0b6;
   --sui-line: #283450;
-  --sui-warn: #ff7050;
-  --sui-best: #ffd23f;   /* only the best pick uses this gold */
   --sui-panel: #06080e;
   --sui-panel-2: #0a0e18;
   --sui-hair: #161d2e;
   --ramp-1: #060f2d;
-  --ramp-2: #081646;
   --ramp-3: #133e9c;
-  --ramp-4: #1e6cff;
-  --ramp-5: #86aef8;
-  --ramp-6: #eef2fa;
   --sui-mono: Consolas, "Cascadia Mono", "Courier New", monospace;
+}
+#relay-memory, #relay-free { --sui-dim: #a3acc0; }
+#relay-chip {
+  --sui-warn: #ff7050;
+  --sui-best: #ffd23f;   /* only the best pick uses this gold */
+  --ramp-2: #081646;
+  --ramp-4: #1e6cff;
+  --ramp-6: #eef2fa;
   position: fixed;
   z-index: 2147483000;
   display: none;
@@ -176,11 +177,6 @@
    Its default place is only this style sheet; a dragged place is set from the script. Above the panel's backdrop, so a
    second click closes the panel. */
 #relay-dock {
-  --sui-black: #040509;
-  --sui-blue: #1e6cff;
-  --sui-white: #eef2fa;
-  --sui-line: #283450;
-  --ramp-1: #060f2d;
   position: fixed;
   top: 12px;
   right: 200px;
@@ -210,18 +206,6 @@
 /* Relay Memory search panel (J22): one overlay, the card anchored under the search dock (script). Like a command palette. The chip's own dark
    look, so it reads the same over claude.ai's light and dark themes. Modal: Esc or a click outside closes it. */
 #relay-memory {
-  --sui-black: #040509;
-  --sui-blue: #1e6cff;
-  --sui-white: #eef2fa;
-  --sui-text: #f4f6fc;
-  --sui-dim: #a3acc0;
-  --sui-line: #283450;
-  --sui-panel: #06080e;
-  --sui-panel-2: #0a0e18;
-  --sui-hair: #161d2e;
-  --ramp-1: #060f2d;
-  --ramp-3: #133e9c;
-  --sui-mono: Consolas, "Cascadia Mono", "Courier New", monospace;
   position: fixed;
   inset: 0;
   z-index: 2147483600;
@@ -303,16 +287,6 @@
 #relay-chip .relay-update { padding-top: 3px; padding-bottom: 3px; font-size: 11px; }
 #relay-chip .relay-update button { padding: 1px 8px; font-size: 11px; }
 #relay-free {
-  --sui-black: #040509;
-  --sui-blue: #1e6cff;
-  --sui-white: #eef2fa;
-  --sui-text: #f4f6fc;
-  --sui-dim: #a3acc0;
-  --sui-line: #283450;
-  --sui-panel: #06080e;
-  --sui-panel-2: #0a0e18;
-  --ramp-1: #060f2d;
-  --ramp-3: #133e9c;
   position: fixed;
   left: 0;
   top: 0;
@@ -409,15 +383,6 @@
 .relay-hz-btn:hover { background: rgba(128, 128, 128, 0.18); }
 .relay-hz-btn:focus-visible { outline: 2px solid #1e6cff; outline-offset: 1px; }
 .relay-human, .relay-gpt, .relay-gpt-line {
-  --sui-blue: #1e6cff;
-  --sui-white: #eef2fa;
-  --sui-text: #f4f6fc;
-  --sui-dim: #96a0b6;
-  --sui-line: #283450;
-  --sui-panel: #06080e;
-  --sui-panel-2: #0a0e18;
-  --ramp-1: #060f2d;
-  --ramp-3: #133e9c;
   box-sizing: border-box;
   font: 400 13px/1.5 "Segoe UI", system-ui, sans-serif;
 }

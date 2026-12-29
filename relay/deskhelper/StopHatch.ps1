@@ -112,8 +112,10 @@ public class StopHatch
     [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int what, out int v, int size);
     [DllImport("user32.dll")] static extern IntPtr GetKeyboardLayout(uint thread);
+    [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LASTINPUT i);
     [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)] struct RECT { public int L, T, R, B; }
+    [StructLayout(LayoutKind.Sequential)] struct LASTINPUT { public int Size, At; }
 
     const double Pad = 6;                // px of glass round Stop
     const double Full = 34, LetGo = 0.55;      // px of upward drag that open it fully; let go past this part of the way and it opens
@@ -146,6 +148,11 @@ public class StopHatch
     int startY, n;                       // n: presses so far
     readonly bool[] held = new bool[3];
     volatile int want;                   // how many of Keys to hold
+    int told;                            // want, as the drawing thread was last told
+    // All that is read of one part, in one question to the app instead of one for each word of it.
+    static readonly CacheRequest All = Ask(AutomationElement.NameProperty, AutomationElement.BoundingRectangleProperty, AutomationElement.HasKeyboardFocusProperty);
+    static readonly CacheRequest AllOfBox = Ask(AutomationElement.BoundingRectangleProperty, AutomationElement.HasKeyboardFocusProperty, ValuePattern.ValueProperty);
+    static CacheRequest Ask(params AutomationProperty[] what) { CacheRequest q = new CacheRequest(); foreach (AutomationProperty p in what) q.Add(p); return q; }
     static readonly string[] StopNames = { "Stop", "Stop response" };      // exact: "Stop dictation", "Stop all" and "Stop this task" are others
     static System.Windows.Automation.Condition Called(string n) { return new PropertyCondition(AutomationElement.NameProperty, n); }
     static readonly System.Windows.Automation.Condition StopOrSend = new AndCondition(new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
@@ -158,7 +165,7 @@ public class StopHatch
     volatile AutomationElement current, press;      // the Stop button as last read; the one the reading thread is to press
 
     public string State { get { return dead ? "dead" : !shown ? "hidden" : (bare ? "busy " : "") + (open ? "open" : drag ? "drag" : "closed"); } }
-    public int[] StopRect { get { lock (gate) { return stop.IsEmpty ? null : new int[] { (int)stop.X, (int)stop.Y, (int)stop.Width, (int)stop.Height }; } } }
+    public int[] StopRect { get { lock (gate) { return dead || stop.IsEmpty ? null : new int[] { (int)stop.X, (int)stop.Y, (int)stop.Width, (int)stop.Height }; } } }
 
     public string Hint { get { return hint; } }
     public int Held { get { int c = 0; foreach (bool b in held) if (b) c++; return c; } }
@@ -194,10 +201,26 @@ public class StopHatch
 
     // ---- reading (never on the drawing thread: a busy app would hold it)
 
+    // When he last touched the mouse or a key. The tests' clicks are no input of Windows: there, always now.
+    int Touched()
+    {
+        LASTINPUT i = new LASTINPUT { Size = 8 };
+        return tests || !GetLastInputInfo(ref i) ? Environment.TickCount : i.At;
+    }
+    // 0.1 s between two looks while he does something or the page has just changed, else up to 0.25 s: his next touch ends that wait.
+    void Wait()
+    {
+        int t = Touched(), from = Environment.TickCount;
+        bool calm = unchecked(from - t) > 1500 && unchecked(from - stirred) > 3000;
+        Thread.Sleep(100);
+        while (calm && Touched() == t && unchecked(Environment.TickCount - from) < 250) Thread.Sleep(50);
+    }
+
+    // The guard timer looks after a glass that is there; the drawing thread hears of changes only.
     void Report(Rect r, bool noGlass)
     {
         bool change;
-        lock (gate) { change = !r.IsEmpty || !stop.IsEmpty; stop = r; busy = noGlass; readAt = Environment.TickCount; }
+        lock (gate) { change = r != stop || noGlass != busy || want != told || (!shown && !r.IsEmpty); stop = r; busy = noGlass; told = want; readAt = Environment.TickCount; }
         if (change && ui != null && !dead) ui.BeginInvoke(new Action(Follow));
     }
 
@@ -208,11 +231,12 @@ public class StopHatch
         bool noGlass = false, sending = false;     // noGlass: Claude answers, but Send is where Stop was
         int next = Environment.TickCount;          // when the whole page may be searched again
         int goodAt = next, goneAt = 0;             // the last good reading; since when Stop is not found (0: it is there)
+        int recordAt = next; bool records = false; // when to look for a recording again without a touch of his
         RealPixels();
         while (!dead)
         {
             on.WaitOne();
-            int rest = 100;
+            int rest = 0;                          // 0: Wait's own pace
             try
             {
                 AutomationElement go = press; press = null;
@@ -222,18 +246,20 @@ public class StopHatch
                 if (!r.IsEmpty && !Clear(at.IsEmpty ? r : at, a))      // Stop cannot be seen: the app is left alone
                 {
                     current = found = null; at = Rect.Empty; noGlass = false; goodAt = Environment.TickCount;
-                    Report(at, false); Thread.Sleep(100); continue;
+                    Report(at, false); Wait(); continue;
                 }
                 if (at.IsEmpty && !Front(a)) rest = 300;
                 if (!Same(b, known)) { if (known != null) Shut(); card = found = null; sign = null; next = Environment.TickCount; Stir(); }
                 known = b;
-                if (go != null && !Place(go).IsEmpty) ((InvokePattern)go.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+                if (go != null && !Place(Fresh(go)).IsEmpty) ((InvokePattern)go.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
 
+                found = Fresh(found);
                 Rect stopAt = Place(found), sendAt = Rect.Empty;
                 bool read = !stopAt.IsEmpty, had = card != null;
                 try
                 {
-                    Rect q = b.Current.BoundingRectangle;
+                    b = b.GetUpdatedCache(AllOfBox);
+                    Rect q = b.Cached.BoundingRectangle;
                     if (q.IsEmpty) card = null; else { r = q; if (card == null) card = CardOf(b, r); }
                 }
                 catch (ElementNotAvailableException) { card = null; }
@@ -243,11 +269,13 @@ public class StopHatch
                     found = null;
                     Stopwatch sw = Stopwatch.StartNew();
                     if (card == null) next = After(0, 0, 0, 250, 2000);      // should the search fail
-                    foreach (AutomationElement e in (card ?? p).FindAll(TreeScope.Descendants, StopOrSend))
+                    AutomationElementCollection all;
+                    using (All.Activate()) all = (card ?? p).FindAll(TreeScope.Descendants, StopOrSend);
+                    foreach (AutomationElement e in all)
                     {
-                        Rect q = e.Current.BoundingRectangle;
+                        Rect q = e.Cached.BoundingRectangle;
                         if (!Beside(q, r)) continue;
-                        if (!Place(e).IsEmpty) { found = e; stopAt = q; } else if (Array.IndexOf(StopNames, e.Current.Name) < 0) sendAt = q;
+                        if (!Place(e).IsEmpty) { found = e; stopAt = q; } else if (Array.IndexOf(StopNames, e.Cached.Name) < 0) sendAt = q;
                     }
                     read = true;
                     if (card == null) next = After(sw.ElapsedMilliseconds, 3, 20, 250, 2000);
@@ -271,8 +299,12 @@ public class StopHatch
                 else if (unchecked(now - goodAt) > StaleMs) { at = Rect.Empty; noGlass = false; }
                 if (read) goodAt = now;
                 current = found;
-                // While he records, Esc is the app's own: it ends the recording, not the answer.
-                if (!at.IsEmpty) want = card != null && card.FindFirst(TreeScope.Descendants, Recording) != null ? 0 : KeysFor(b, p, found);
+                // While he records, Esc is the app's own: it ends the recording, not the answer. A recording starts and ends with a touch.
+                if (!at.IsEmpty)
+                {
+                    if (unchecked(now - recordAt) >= 0) { records = card != null && card.FindFirst(TreeScope.Descendants, Recording) != null; recordAt = now + (unchecked(now - Touched()) < 1500 ? 250 : 1000); }
+                    want = records || !Front(a) ? 0 : KeysFor(b, p, found);
+                }
                 Report(on.WaitOne(0) ? at : Rect.Empty, noGlass);
             }
             catch (Exception)
@@ -281,7 +313,7 @@ public class StopHatch
                 if (unchecked(Environment.TickCount - goodAt) > StaleMs) { at = Rect.Empty; noGlass = false; }
                 Report(on.WaitOne(0) ? at : Rect.Empty, noGlass);
             }
-            Thread.Sleep(rest);
+            if (rest > 0) Thread.Sleep(rest); else Wait();
         }
     }
 
@@ -293,25 +325,23 @@ public class StopHatch
     // His screens have different scales: this thread sees every place in the screen's own pixels.
     static void RealPixels() { try { SetThreadDpiAwarenessContext((IntPtr)(-4)); } catch (EntryPointNotFoundException) { } }
 
-    // Where the button is; Empty: gone, another button by now, or an odd size.
+    // Read again; null: gone.
+    static AutomationElement Fresh(AutomationElement e) { try { return e == null ? null : e.GetUpdatedCache(All); } catch (Exception) { return null; } }
+    // Where the button is, as just read; Empty: gone, another button by now, or an odd size.
     static Rect Place(AutomationElement e)
     {
-        try
-        {
-            if (e == null || Array.IndexOf(StopNames, e.Current.Name) < 0) return Rect.Empty;
-            Rect at = e.Current.BoundingRectangle;
-            return at.IsEmpty || at.Width < 12 || at.Width > 200 || at.Height < 12 || at.Height > 100 ? Rect.Empty : at;
-        }
-        catch (Exception) { return Rect.Empty; }
+        if (e == null || Array.IndexOf(StopNames, e.Cached.Name) < 0) return Rect.Empty;
+        Rect at = e.Cached.BoundingRectangle;
+        return at.IsEmpty || at.Width < 12 || at.Width > 200 || at.Height < 12 || at.Height > 100 ? Rect.Empty : at;
     }
     // How many of Keys to hold, by where the keyboard is. A message box that was just replaced: none.
     int KeysFor(AutomationElement b, AutomationElement p, AutomationElement s)
     {
         try
         {
-            if (b.Current.HasKeyboardFocus)      // a "/" or "@" word at the end: its list closes with Esc
-                return Composes(app) || Regex.IsMatch(((ValuePattern)b.GetCurrentPattern(ValuePattern.Pattern)).Current.Value, @"(^|\s)[/@]\S*$") ? 0 : 1;
-            return p.Current.HasKeyboardFocus ? 1 : s != null && s.Current.HasKeyboardFocus ? 3 : Elsewhere(p);
+            if (b.Cached.HasKeyboardFocus)      // a "/" or "@" word at the end: its list closes with Esc
+                return Composes(app) || Regex.IsMatch(b.GetCachedPropertyValue(ValuePattern.ValueProperty) as string ?? "", @"(^|\s)[/@]\S*$") ? 0 : 1;
+            return p.Current.HasKeyboardFocus ? 1 : s != null && s.Cached.HasKeyboardFocus ? 3 : Elsewhere(p);
         }
         catch (Exception) { return 0; }
     }
@@ -431,7 +461,8 @@ public class StopHatch
         double w = r.Width / k + 2 * Pad + HatchGlass.Left + HatchGlass.Right, h = r.Height / k + 2 * Pad + HatchGlass.Top + HatchGlass.Bottom;
         if (win.Width != w) win.Width = w;
         if (win.Height != h) win.Height = h;
-        SetWindowPos(hwnd, IntPtr.Zero, (int)Math.Round(r.X - (HatchGlass.Left + Pad) * k), (int)Math.Round(r.Y - (HatchGlass.Top + Pad) * k), 0, 0, 0x0001 | 0x0004 | 0x0010);      // place only
+        RECT was; int x = (int)Math.Round(r.X - (HatchGlass.Left + Pad) * k), y = (int)Math.Round(r.Y - (HatchGlass.Top + Pad) * k);
+        if (!GetWindowRect(hwnd, out was) || was.L != x || was.T != y) SetWindowPos(hwnd, IntPtr.Zero, x, y, 0, 0, 0x0001 | 0x0004 | 0x0010);      // place only
         if (!shown) { Rest(); win.Show(); shown = true; guard.Start(); }
         Hold(!Front(a) || (bare && open) ? 0 : want);
     }

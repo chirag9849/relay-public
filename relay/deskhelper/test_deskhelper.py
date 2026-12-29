@@ -2896,6 +2896,65 @@ $seen += (@($all.Keys) -join '+'), $g.Held
         self.hatch_is("open")
 
 
+class QuietTests(Base):
+    """While nothing changes the helper only looks whether something did (Glance), no whole tick (29 Dec 2026, processor use)."""
+
+    def quiet(self, msg):
+        self.wait(lambda: self.helper_state()["still"] >= 3, 15, "never quiet: " + msg)
+
+    def test_quiet_when_nothing_changes_and_every_change_ends_it(self):
+        self.server.reply = plan("sonnet", 0.9, "medium")
+        self.start_standin("-Messages", "2")
+        self.start_helper()
+        self.quiet("an empty box")
+        self.set_draft("please summarise this paragraph for me")
+        self.wait(lambda: self.chip_visible(), 10, "the draft was not seen")
+        self.quiet("the pick shows")
+        self.assertTrue(self.chip_visible(), "the box stays while nothing changes")
+        self.set_draft("please summarise this paragraph for me in two lines")
+        self.wait(lambda: self.server.requests[-1]["text"].endswith("in two lines"), 10, "the longer draft was not seen")
+        self.quiet("the second pick shows")
+        self.set_tab("code")
+        self.wait(lambda: self.helper_state()["tab"] == "code", 5, "the other tab was not seen")
+        self.assertNoKeys()
+
+    def test_typing_takes_the_short_way_and_loses_nothing(self):
+        self.settle_ms = 2500
+        self.server.reply = plan("sonnet", 0.9, "medium")
+        self.start_standin("-Messages", "2")
+        self.set_tab("code")
+        self.start_helper()
+        text, short, spins = "please summarise", 0, set()
+        for word in "this paragraph for me in two short lines and then stop there".split():
+            text += " " + word
+            self.set_draft(text)
+            time.sleep(0.6)
+            short += self.helper_state()["typing"]
+            heads = self.driver("captions")["texts"]
+            spins |= {t[0] for t in heads if "stop typing" in t}
+        self.assertGreaterEqual(short, 3, "typing never took the short way")
+        self.assertGreaterEqual(len(spins), 3, "the spinner stood still: %s" % heads)
+        self.assertEqual(self.server.requests, [], "asked while he still types")
+        self.wait(lambda: self.server.requests, 10, "never asked")
+        self.assertEqual(self.server.requests[0]["text"], text)
+        self.set_draft(text + " now")
+        self.set_draft(text + " now or later")
+        time.sleep(1.2)
+        self.set_draft("")
+        self.wait(lambda: self.server.sent, 10, "the send was not seen")
+        self.assertEqual(self.server.sent[0]["text"], text + " now or later")
+
+    def test_a_pause_is_seen_while_quiet(self):
+        self.server.reply = plan("sonnet", 0.9, "medium")
+        self.start_standin("-Messages", "2")
+        self.start_helper()
+        self.set_draft("please summarise this paragraph for me")
+        self.wait(lambda: self.chip_visible(), 20, "chip never appeared")
+        self.quiet("the pick shows")
+        (self.tmp / "pause.json").write_text('{"paused": true}', encoding="utf-8")
+        self.wait(lambda: not self.chip_visible(), 5, "the box stayed while Relay is paused")
+
+
 class V6Tests(Base):
     """v6: the usage index instead of rupees, the router cost, the effort in the request and the first paint."""
 

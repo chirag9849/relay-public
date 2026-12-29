@@ -219,17 +219,6 @@ def _calibrated(conf: float, table: list | None) -> float:
     return pts[-1][1]
 
 
-def probabilities(text: str, context: dict | None = None, weights: dict | None = None) -> dict | None:
-    w = weights or load_weights()
-    if not w:
-        return None
-    vec = build_vector(text, context, w["vocab"], w["dense"], bool(w.get("vocab_hashed")))
-    pm = _softmax(_scores(vec, w["model"]))
-    first = (context or {}).get("first", True)
-    first = True if first is None else bool(first)
-    return {"model": dict(zip(MODELS, pm)), "vec": vec, "first": first}
-
-
 def decide_model(pm: dict, q: float) -> str:
     """The cheapest model that is at least `q` likely to be strong enough (the probability that the ideal model
     is this one or a weaker one). q is the risk setting: 0.5 is the plain best guess, higher is safer and dearer."""

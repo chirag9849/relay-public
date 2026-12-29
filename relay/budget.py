@@ -24,7 +24,6 @@ threads cannot both pass the check on the last rupee. `now` is epoch seconds or 
 from __future__ import annotations
 
 import datetime as _dt
-import json
 import os
 import sqlite3
 import threading

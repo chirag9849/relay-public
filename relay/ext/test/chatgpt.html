@@ -119,7 +119,6 @@
   function line() { var l = document.getElementById('relay-gpt-line'); return l ? l.textContent : ''; }
   function bars() { return Array.prototype.slice.call(document.querySelectorAll('.relay-gpt')); }
   function press(root, label) { Array.prototype.filter.call(root.querySelectorAll('button'), function (b) { return b.textContent === label; })[0].click(); }
-  function tight(s) { return s.replace(/\s+/g, ''); }
   function onlySend() { return page.clicks.every(function (c) { return c.indexOf('type="submit"') > 0; }); }
 
   var S = {};

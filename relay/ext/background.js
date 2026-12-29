@@ -6,7 +6,6 @@ const SERVER = 'http://127.0.0.1:8765';
 const ROUTE_LIMIT_MS = 6000;   // the server waits up to 2.5 s for Haiku: a shorter limit threw away its answer and the table
 const HANDOVER_LIMIT_MS = 30000;
 const EVENT_LIMIT_MS = 1500;
-const MAX_STORED_EVENTS = 500;
 const DRAFT_LIMIT_MS = 1500;
 const GET_LIMIT_MS = 1500;
 const CHAT_TURN_LIMIT_MS = 3000;
@@ -336,15 +335,6 @@ async function getUpdate() {
   return r;
 }
 
-async function storeEvent(ev) {
-  try {
-    const got = await chrome.storage.local.get('relayEvents');
-    const list = Array.isArray(got.relayEvents) ? got.relayEvents : [];
-    list.push(Object.assign({ ts: Date.now() }, ev));
-    await chrome.storage.local.set({ relayEvents: list.slice(-MAX_STORED_EVENTS) });
-  } catch (e) { /* nothing more to do */ }
-}
-
 async function handle(msg, sender) {
   if (msg.type === 'free_chat_open') {
     return openFreeChat(sender);           // first, before anything waits: the side panel needs his click
@@ -369,7 +359,6 @@ async function handle(msg, sender) {
   }
   if (msg.type === 'event') {
     const r = await postJson('/event', msg.body, EVENT_LIMIT_MS);
-    if (!r.ok) await storeEvent(msg.body);
     return { ok: r.ok };
   }
   if (msg.type === 'draft') {

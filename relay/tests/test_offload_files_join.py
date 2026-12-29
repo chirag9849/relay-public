@@ -20,7 +20,7 @@ for p in (str(ROOT), str(ROOT / "hooks")):
         sys.path.insert(0, p)
 
 import offload  # noqa: E402
-from tests.test_offload import KEYS, completion, make_cfg  # noqa: E402
+from tests.test_offload import KEYS, completion  # noqa: E402
 from tests.test_offload_wide import WideBase  # noqa: E402
 
 SECRET_NAMES = [".credentials.json", ".git-credentials", ".netrc", ".npmrc", ".pypirc", "id_ed25519", "id_ed25519.pub",

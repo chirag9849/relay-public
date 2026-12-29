@@ -458,6 +458,10 @@ class HaikuFirst(Base):
 
 class FreeBlocks(HaikuFirst):
     """free_estimate and free_brain blocks (13 Dec 2026): numbers only, from temp data dirs."""
+    # HaikuFirst's own tests run once, in HaikuFirst; only its setup is shared here
+    test_baseline_is_one_opus_helper_and_relay_pays_haiku_check_and_redo = test_the_saving_can_be_below_zero = None
+    test_the_haiku_pass_is_lifted_even_when_haiku_helpers_are_left_alone = None
+    test_the_tag_pattern_is_the_hooks_own = test_no_brief_words_are_kept = None
 
     def est(self, **kw):
         d = {"generated_at": "2026-12-13T10:00:00+05:30", "samples": {"chat": 120, "code": 80},

@@ -5,7 +5,6 @@ a friend's PC). Fakes only: no network, no key, a temp data folder (tests/__init
 """
 from __future__ import annotations
 
-import json
 import sys
 import unittest
 from pathlib import Path

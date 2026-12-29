@@ -720,7 +720,6 @@
     return bad.concat(crowded(p)).slice(0, 4);
   }
   function saysNow(b) { var n = b && b.querySelector('.relay-cur'); return !!n && n.textContent === 'now'; }
-  function pickButtons() { return Array.prototype.slice.call(document.querySelectorAll('#relay-chip .relay-pick > button')); }
   function gridButtons() { return Array.prototype.slice.call(document.querySelectorAll('#relay-chip .relay-grid button')); }
   function cellByTitle(prefix) { return gridButtons().filter(function (b) { return b.title.indexOf(prefix) === 0; })[0] || null; }
   function currentCells() { return gridButtons().filter(function (b) { return b.classList.contains('relay-current'); }); }
@@ -1628,9 +1627,7 @@
       stop.style.cssText = 'position:fixed;width:28px;height:28px;left:' + x + 'px;top:' + y + 'px';
     }
     function glassed() {
-      if (getComputedStyle(stop, '::before').content !== 'none') return true;
-      var g = document.querySelector('#relay-hatch .relay-hatch-glass'), a = g && g.getBoundingClientRect(), b = stop.getBoundingClientRect();
-      return !!g && Math.abs(a.left + 4 - b.left) < 1.5 && Math.abs(a.top + 8 - b.top) < 1.5;
+      return getComputedStyle(stop, '::before').content !== 'none';
     }
     (function look() {
       if (!on) return;

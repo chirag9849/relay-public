@@ -46,9 +46,12 @@ param(
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
 
-Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
+Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes, WindowsBase -TypeDefinition @'
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.InteropServices;
+using System.Windows.Automation;
 using System.Windows.Forms;
 
 public static class RelayNative
@@ -57,8 +60,6 @@ public static class RelayNative
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
     [DllImport("user32.dll")] public static extern IntPtr GetClipboardOwner();
-    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
-    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     // Relay Memory search window (Alt+M while the Claude app is in front)
     [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr h, int id, uint mods, uint vk);
@@ -67,6 +68,50 @@ public static class RelayNative
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [StructLayout(LayoutKind.Sequential)] struct LASTINPUT { public int Size, At; }
+    [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LASTINPUT i);
+    // How long ago he last touched the mouse or a key.
+    public static int IdleMs() { LASTINPUT i = new LASTINPUT { Size = 8 }; return GetLastInputInfo(ref i) ? unchecked(Environment.TickCount - i.At) : 0; }
+}
+
+// One small look at all that a tick goes by: the window in front, the app's place, the pause file, and the name, place, words and
+// choice of the parts given. True: as at the last look, so a whole tick would find what it found then. Typed: only the box's words differ.
+public static class Glance
+{
+    static readonly CacheRequest All = Ask();
+    static List<object> was;
+    public static bool Typed;
+    static CacheRequest Ask()
+    {
+        CacheRequest q = new CacheRequest { AutomationElementMode = AutomationElementMode.None };
+        foreach (AutomationProperty p in What) q.Add(p);
+        return q;
+    }
+    static AutomationProperty[] What { get { return new AutomationProperty[] { AutomationElement.NameProperty, AutomationElement.BoundingRectangleProperty, AutomationElement.IsOffscreenProperty, ValuePattern.ValueProperty, SelectionItemPattern.IsSelectedProperty }; } }
+    public static bool Same(IntPtr app, string pauseFile, bool answers, AutomationElement[] parts)
+    {
+        List<object> before = was, now = new List<object>();
+        was = null; Typed = false;      // should the look fail
+        RelayNative.RECT r;
+        RelayNative.GetWindowRect(app, out r);
+        now.AddRange(new object[] { RelayNative.GetForegroundWindow(), r, System.IO.File.GetLastWriteTimeUtc(pauseFile), answers, parts.Length });
+        foreach (AutomationElement e in parts)
+        {
+            if (e == null) { now.Add(null); continue; }
+            try
+            {
+                AutomationElement got = e.GetUpdatedCache(All);
+                foreach (AutomationProperty p in What) now.Add(got.GetCachedPropertyValue(p));
+            }
+            catch (Exception) { return false; }      // redrawn or gone
+        }
+        was = now;
+        if (before == null || before.Count != now.Count) return false;
+        int words = 5 + What.Length + 3, other = Enumerable.Range(0, now.Count).Count(i => i != words && !object.Equals(before[i], now[i]));      // parts[1] is the box
+        bool same = words >= now.Count || object.Equals(before[words], now[words]);
+        Typed = other == 0 && !same;
+        return other == 0 && same;
+    }
 }
 
 // A hidden window that only receives the Alt+M hot key (WM_HOTKEY, id 0x524D). Tests post the same message to it.
@@ -233,6 +278,19 @@ function Find-Cached($scope, $cond, $props, $from = $script:page) {
     return @($col | ForEach-Object { $_ })
 }
 
+# Parts of one type called one of $is, or with one of $has in the name, big or small letters. The app does the sorting: to be handed every
+# button (167) and sort them here cost 40 times as much (29 Dec 2026). Before Windows 10 1809 it cannot, so the callers look at the names too.
+$script:inName = [Enum]::ToObject([System.Windows.Automation.PropertyConditionFlags], 3)      # any case, part of the name (.NET has no word for it)
+$script:holds = ([Environment]::OSVersion.Version.Build -ge 17763)
+function New-Named($type, [string[]]$is, [string[]]$has) {
+    $kind = $PC::new($AE::ControlTypeProperty, $type)
+    if (-not $script:holds) { return $kind }
+    $names = @($is | Where-Object { $_ } | ForEach-Object { $PC::new($AE::NameProperty, $_, 'IgnoreCase') }) +
+             @($has | Where-Object { $_ } | ForEach-Object { $PC::new($AE::NameProperty, $_, $script:inName) })
+    if ($names.Count -gt 1) { $names = [System.Windows.Automation.OrCondition]::new([System.Windows.Automation.Condition[]]$names) } else { $names = $names[0] }
+    return [System.Windows.Automation.AndCondition]::new($kind, $names)
+}
+
 function Get-FrontTarget {
     if ($AssumeFront -and $ProcessId -gt 0) {
         # Process.MainWindowHandle is 0 for a borderless, taskbar-less window: ask UI Automation for the process's window.
@@ -335,8 +393,7 @@ function Get-ModelButton {
         try { if ($script:modelEl.Current.Name -like 'Model: *') { return $script:modelEl } } catch { }
         $script:modelEl = $null
     }
-    $cond = $PC::new($AE::ControlTypeProperty, $CT::Button)
-    $all = Find-Cached $TS::Descendants $cond @($AE::NameProperty, $AE::IsOffscreenProperty)
+    $all = Find-Cached $TS::Descendants (New-Named $CT::Button @() @('Model: ')) @($AE::NameProperty, $AE::IsOffscreenProperty)
     $pick = $null
     foreach ($e in $all) {
         if ($e.Cached.Name -like 'Model: *') {
@@ -366,10 +423,6 @@ function Get-CurrentModel {
     $b = Get-ModelButton
     if (-not $b) { return $null }
     try { return (ConvertFrom-ModelName $b.Current.Name) } catch { $script:modelEl = $null; return $null }
-}
-
-function Get-ExpandState($el) {
-    try { return $el.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Current.ExpandCollapseState } catch { return $null }
 }
 
 function Expand-El($el) {
@@ -611,11 +664,14 @@ function Test-NearBox($r, $rect) {
 # Tick adds it to the text, so a file alone is a draft and a file added or taken away is a changed one.
 $script:filesAt = [DateTime]::MinValue
 $script:fileSig = ''
-function Get-FileSig($rect) {
-    if ([DateTime]::Now -lt $script:filesAt -or $rect.IsEmpty) { return $script:fileSig }
+$script:fileCond = New-Named $CT::Button @() @('Remove', 'Delete')      # attach_remove_rx picks among these
+function Get-FileSig {
+    if (-not (Test-Due $script:filesAt)) { return $script:fileSig }
+    $rect = $script:composerEl.Current.BoundingRectangle
+    if ($rect.IsEmpty) { return $script:fileSig }
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     try {
-        $names = @(Find-Cached $TS::Descendants ($PC::new($AE::ControlTypeProperty, $CT::Button)) @($AE::NameProperty, $AE::BoundingRectangleProperty) |
+        $names = @(Find-Cached $TS::Descendants $script:fileCond @($AE::NameProperty, $AE::BoundingRectangleProperty) |
             Where-Object { $_.Cached.Name -match $cfg.attach_remove_rx -and (Test-NearBox $_.Cached.BoundingRectangle $rect) } | ForEach-Object { [string]$_.Cached.Name })
         $script:fileSig = $(if ($names.Count) { [char]0 + ($names -join [char]0) } else { '' })
     } catch { $script:fileSig = ''; Write-Log ('attached files not seen: ' + $_.Exception.GetType().Name) }
@@ -724,7 +780,7 @@ function Get-Scan($compRect) {
     $actions = 0; $chars = 0; $firstText = ''; $firstTop = [double]::MaxValue
     try {
         $props = @($AE::NameProperty, $AE::BoundingRectangleProperty)
-        foreach ($e in (Find-Cached $TS::Descendants ($PC::new($AE::ControlTypeProperty, $CT::Button)) $props)) {
+        foreach ($e in (Find-Cached $TS::Descendants (New-Named $CT::Button $cfg.action_buttons) $props)) {
             $r = $e.Cached.BoundingRectangle
             if ($r.IsEmpty -or $r.Bottom -gt $compRect.Top + 2 -or $r.Right -lt $compRect.Left -or $r.Left -gt $compRect.Right) { continue }
             if (@($cfg.action_buttons) -contains $e.Cached.Name) { $actions++ }
@@ -961,7 +1017,6 @@ $script:chip.BackColor = $script:sui.panel
 $script:chip.Size = New-Object System.Drawing.Size(300, 30)
 if ($InvisibleChip) { $script:chip.Opacity = 0 }
 $null = $script:chip.Handle
-$script:chipHandle = $script:chip.Handle
 $script:chipShown = $false
 $script:chipSig = ''
 $script:chipRect = $null
@@ -988,6 +1043,7 @@ function Get-OnScreen([int]$x, [int]$y, [int]$w, [int]$h, $under) {
 
 $script:onDragDown = {
     param($s, $e)
+    $script:still = 0
     try {
         if ($e.Button -ne [System.Windows.Forms.MouseButtons]::Left) { return }
         if ($e.Clicks -ge 2) {      # double-click: back to the default place (the next tick moves it)
@@ -1208,7 +1264,7 @@ function Build-Chip($view, $maxRowW) {
         if ($row.table) { $y = Add-HeatTable $f $row.table $geo $pad $y; continue }
         $x = $pad
         $btns = @($row.buttons)
-        if ($row.kind -eq 'header' -or $row.kind -eq 'footer' -or $row.kind -eq 'memory') {
+        if ($row.kind -eq 'header' -or $row.kind -eq 'footer') {
             $font = $script:titleFont; $color = $light; $h = 24; $bh = 20
             if ($row.spin) { $font = $script:font }
             if ($row.kind -ne 'header') { $font = $script:footFont; $color = $script:sui.dim; $h = 22; $bh = 18 }
@@ -1298,7 +1354,7 @@ $script:chip.Add_Paint({ param($s, $e)
 
 $script:spinFrames = @('|', '/', '-', '\')
 
-function Show-Chip($view, $compRect, $veto = $null) {
+function Show-Chip($view, $compRect) {
     $script:compRect = $compRect
     if ($script:drag) {      # in his hand: no move, no rebuild (that would dispose the control holding the mouse)
         if (([DateTime]::Now - $script:drag.at).TotalMilliseconds -lt $script:dragLostMs) { return }
@@ -1311,11 +1367,7 @@ function Show-Chip($view, $compRect, $veto = $null) {
     if ($view.wide) { $maxRowW = [Math]::Max((Px 640), [Math]::Min((Px 840), [int]$compRect.Width)) }
     else { $maxRowW = [Math]::Max((Px 320), [Math]::Min((Px 640), [int]$compRect.Width)) }
     if ($sig -ne $script:chipSig) { Build-Chip $view $maxRowW; $script:chipSig = $sig; $script:chipRect = $null }
-    foreach ($c in @($script:chip.Controls)) {     # the spinner turns without rebuilding the chip
-        if ($c -is [System.Windows.Forms.Label] -and $c.Tag -eq 'spin') {
-            $c.Text = $script:spinFrames[$script:ticks % $script:spinFrames.Count] + ' ' + (@($view.rows | Where-Object { $_.spin })[0]).text
-        }
-    }
+    Step-Spinner
     $w = $script:chipSize.Width; $h = $script:chipSize.Height
     # Above the composer at its top right corner (owner, 29 Nov 2026), and always entirely on the composer's screen: with the
     # table the chip is tall, so where there is not enough room above it is clamped to the top of the screen (it then overlaps
@@ -1328,11 +1380,6 @@ function Show-Chip($view, $compRect, $veto = $null) {
     }
     $x, $y = Get-OnScreen $x $y $w $h $under
     $rect = @($x, $y, $w, $h)
-    if ($veto -and (& $veto $rect)) {       # a veto (none is used now) hides the chip rather than cover anything (built controls kept)
-        if ($script:chip.Visible) { $script:chip.Hide() }
-        $script:chipShown = $false; $script:chipRect = $null; $script:gridShown = $false
-        return
-    }
     $f = $script:chip
     # Form.Show() (not a raw ShowWindow) so the child controls get real windows and show up in UI Automation.
     # The form never activates (ShowWithoutActivation + WS_EX_NOACTIVATE).
@@ -1346,6 +1393,12 @@ function Show-Chip($view, $compRect, $veto = $null) {
     }
     $script:chipShown = $true
     $script:gridShown = (@($view.rows | Where-Object { $_.table }).Count -gt 0)
+}
+
+function Step-Spinner {      # it turns without rebuilding the chip
+    foreach ($c in @($script:chip.Controls)) {
+        if ($c -is [System.Windows.Forms.Label] -and $c.Tag -eq 'spin') { $c.Text = $script:spinFrames[$script:ticks % $script:spinFrames.Count] + $c.Text.Substring(1) }
+    }
 }
 
 function Hide-Chip {
@@ -1502,7 +1555,7 @@ function Invoke-ChipClick([string]$tag) {
     # the nested ticks read the same window and held a switch back (28 Nov 2026: from 2 s to over 60 s on the tests'
     # desktop). A timer that is already stopped (the click arrived during a tick) stays stopped; that tick restarts it.
     $polling = $timer.Enabled
-    $timer.Stop()
+    $timer.Stop(); $script:still = 0
     try { Invoke-ChipAction $tag } finally { if ($polling) { $timer.Start() } }
 }
 
@@ -1527,8 +1580,6 @@ function Invoke-ChipAction([string]$tag) {
         }
     } elseif ($tag -eq 'hatch') {
         Switch-Hatch
-    } elseif ($tag -eq 'memory') {
-        Open-Memory
     } elseif ($tag -eq 'quiet') {
         Set-QuietChat
     } elseif ($tag -eq 'close') {
@@ -1769,7 +1820,7 @@ function Test-RelayPaused {
 function Get-DoneCount {
     $n = 0
     try {
-        foreach ($e in (Find-Cached $TS::Descendants ($PC::new($AE::ControlTypeProperty, $CT::Button)) @($AE::NameProperty))) {
+        foreach ($e in (Find-Cached $TS::Descendants (New-Named $CT::Button $cfg.reply_done_buttons) @($AE::NameProperty))) {
             if (@($cfg.reply_done_buttons) -contains $e.Cached.Name) { $n++ }
         }
     } catch { return -1 }
@@ -2141,8 +2192,9 @@ function Save-Humanize([bool]$seen, [bool]$hidden) {
 
 # The row of buttons (a ToolBar with Copy in it) under Claude's last answer, or $null: the last message is his own, or the end of the
 # chat is not on the page. A code block's Copy is in no ToolBar. $hz.barW: how far the row's last item reaches.
+$script:rowCond = New-Named $CT::Group @() @('Message')      # 'Chat messages', 'Message 3', 'Message 3 of 4'
 function Find-AnswerBar {
-    $groups = Find-Cached $TS::Descendants ($PC::new($AE::ControlTypeProperty, $CT::Group)) @($AE::NameProperty, $AE::BoundingRectangleProperty)
+    $groups = Find-Cached $TS::Descendants $script:rowCond @($AE::NameProperty, $AE::BoundingRectangleProperty)
     $list = $null; $in = @($groups | Where-Object { $_.Cached.Name -ceq 'Chat messages' })[0]      # the Code tab's list
     if ($in) {
         $list = $in.Cached.BoundingRectangle
@@ -2172,12 +2224,14 @@ function Find-AnswerBar {
     return $null
 }
 
-# Every tick. Is the chat's last message a finished answer? Looked at every few seconds, less often when the page is slow to read.
+# Is the chat's last message a finished answer? Looked at every few seconds, less often when the page is slow to read, and not at all while
+# the glass sees Claude answering: then at once when it ends.
 function Update-HumanButton([string]$d) {
     $hz = $script:hz; $now = [DateTime]::Now
     if ($hz.hidden -or -not $script:readerOn) { $hz.bar = $null }
     elseif (-not $d -and $hz.draft) { $hz.bar = $null; $hz.lookAt = $now.AddMilliseconds($RatingPollMs) }      # a message was just sent
-    elseif ($now -ge $hz.lookAt) {
+    elseif ($script:answers) { $hz.bar = $null; $hz.lookAt = $now }
+    elseif (Test-Due $hz.lookAt) {
         $sw = [System.Diagnostics.Stopwatch]::StartNew()
         $hz.bar = $null
         $b = Read-CaptureButtons
@@ -2673,8 +2727,62 @@ $script:errRun = 0
 $script:fastFor = ''
 $script:lastError = ''
 
+# Two looks alike in a row (Glance): nothing has changed, and the last whole tick already saw it so. Then only what runs by itself is looked after
+# (Tick-Still), with a whole tick every 10 s all the same. A whole tick each time was half of this helper's use of the processor (29 Dec 2026).
+$script:still = 0               # so many looks alike in a row
+$script:wholeAt = [DateTime]::MinValue
+$script:typing = $false
+$script:answers = $false        # the glass sees Claude answering
+$script:answerAt = [DateTime]::MinValue
+function Test-Still {
+    $now = [DateTime]::Now
+    $script:answers = [bool]($script:hatch -and -not $script:hatchOff -and $script:hatch.StopRect)
+    if ($script:answers) { $script:answerAt = $now }
+    $parts = @(); if ($script:front) { $parts = @($script:tabEl, $script:composerEl, $script:modelEl, $script:hz.bar) }
+    $same = [Glance]::Same($script:rootHwnd, $script:pauseFile, $script:answers, $parts)
+    # Something of his is under way, or runs on a clock.
+    $busy = $script:pending -or $script:paused -or $script:drag -or $script:dockDrag -or $script:note -or
+            $script:free.open -or $script:free.brainCall -or $script:hz.open -or $script:mem.open -or $script:mem.statusCall -or $script:mem.startTries -gt 0 -or
+            $now -lt $script:failUntil -or $now -lt $script:warnUntil
+    if ($script:front) { $known = $script:tabEl -and $script:composerEl -and $script:modelEl } else { $known = $script:idleWhy -eq 'background' }
+    # He goes on typing and the chip only waits for him to stop: nothing but the words is new.
+    $script:typing = [Glance]::Typed -and -not $busy -and $known -and $script:spin -and -not $script:queried -and -not $script:fastFor -and -not $script:closed -and -not $script:infoOpen -and $now -lt $script:wholeAt
+    if (-not $same -or $busy -or -not $known -or $script:spin -or $script:lastDraft -ne $script:queried) { $script:still = 0; return $false }
+    $script:still++
+    return ($script:still -ge 2 -and $now -lt $script:wholeAt)
+}
+
+# A search of the page is due. He touched nothing for 10 s and Claude wrote nothing: it can wait 8 s longer. Without the glass nobody sees
+# Claude writing, so then never.
+function Test-Due([DateTime]$at) {
+    $now = [DateTime]::Now
+    $away = (-not $AssumeFront -and $script:hatch -and -not $script:hatchOff -and ($now - $script:answerAt).TotalSeconds -gt 10 -and [RelayNative]::IdleMs() -gt 10000)
+    return ($now -ge $(if ($away -and $at -ne [DateTime]::MinValue) { $at.AddSeconds(8) } else { $at }))
+}
+
+function Tick-Still {
+    if (-not $script:front) { return }
+    $now = [DateTime]::Now; $files = $script:fileSig; $bar = $script:hz.barAt
+    if ($now -ge $script:filesAt -and (Get-FileSig) -cne $files) { $script:still = 0 }
+    if ($script:captureOn -and ($script:cap -or ($script:typing -and $script:tabName -eq 'chat'))) { try { Update-Capture $script:hz.draft } catch { $script:cap = $null; Write-Log ('chat capture failed: ' + $_.Exception.GetType().Name) } }
+    if ($now -ge $script:hz.lookAt -and -not $script:hz.hidden -and -not $script:answers -and (Test-Due $script:hz.lookAt)) {
+        Update-HumanButton $script:hz.draft
+        if ($script:hz.barAt -cne $bar) { $script:still = 0 }      # it shows at the second look at the same place
+    }
+}
+
+function Tick-Typed {
+    $d = ([string](Get-Draft)).Trim()
+    if ($d.Length -lt 3) { Tick; return }
+    $script:hz.draft = $d
+    Tick-Still
+    $script:lastDraft = $d + $script:fileSig; $script:lastChangeAt = [DateTime]::Now
+    Update-Sent $d
+    Step-Spinner
+}
+
 function Tick {
-    $script:ticks++
+    $script:wholeAt = [DateTime]::Now.AddSeconds(10)
     $h = Get-FrontTarget
     # Relay Memory works also while Relay is paused: its status, the Alt+M key and the search window are looked after first.
     try { Update-Memory $h } catch { Write-Log ('relay memory failed: ' + $_.Exception.GetType().Name) }    # never the words
@@ -2698,7 +2806,7 @@ function Tick {
     if ($script:hatch -and -not $script:hatchOff) { $script:hatch.Watch($script:composerEl, $(if ($script:page) { $script:page } else { $script:root }), $h) }
     $d = $draft.Trim()
     if (-not $d -and $script:box) { $script:filesAt = [DateTime]::MinValue }      # just sent: its files are gone too
-    $k = $d + (Get-FileSig $script:composerEl.Current.BoundingRectangle)
+    $k = $d + (Get-FileSig)
     Update-Sent $d
     if ($script:captureOn -and $tab -eq 'chat') {
         try { Update-Capture $d } catch { $script:cap = $null; Write-Log ('chat capture failed: ' + $_.Exception.GetType().Name) }   # never the text
@@ -2742,9 +2850,7 @@ function Tick {
 # Heartbeat for the Relay hook: it leaves the Code tab mod alone while this file is fresh (under 30 s old) and
 # says code_ok. A change of code_ok is written at once.
 function Write-Alive {
-    $now = [DateTime]::Now
-    if ($now -lt $script:aliveAt -and $script:codeOk -eq $script:aliveCodeOk) { return }
-    $script:aliveAt = $now.AddMilliseconds($AliveMs)
+    $script:aliveAt = [DateTime]::Now.AddMilliseconds($AliveMs)
     $script:aliveCodeOk = $script:codeOk
     try {
         $dir = Split-Path -Parent $AliveFile
@@ -2753,7 +2859,7 @@ function Write-Alive {
                          code_ok = [bool]$script:codeOk }
         $tmp = $AliveFile + '.tmp'
         [System.IO.File]::WriteAllText($tmp, ($o | ConvertTo-Json -Compress), (New-Object System.Text.UTF8Encoding($false)))
-        Move-Item -LiteralPath $tmp -Destination $AliveFile -Force
+        if ([System.IO.File]::Exists($AliveFile)) { [System.IO.File]::Replace($tmp, $AliveFile, [NullString]::Value) } else { [System.IO.File]::Move($tmp, $AliveFile) }
     } catch { }
 }
 
@@ -2803,11 +2909,10 @@ function Get-Clipped($form, [bool]$shown) {
 }
 
 function Write-State {
-    if (-not $StateFile) { return }
     $rect = $null; if ($script:chipRect -and $script:chipShown) { $rect = $script:chipRect }
     $kinds = @(); if ($script:chipShown) { $kinds = @($script:layout) }
     $st = [ordered]@{
-        ticks = $script:ticks; front = $script:front; tab = $script:tabName; idle = $script:idleWhy
+        ticks = $script:ticks; still = $script:still; typing = $script:typing; front = $script:front; tab = $script:tabName; idle = $script:idleWhy
         chip_visible = $script:chipShown; chip_text = $script:viewText; chip_rect = $rect
         mode = $script:mode; route = $script:routeOk; last_event = $script:lastEvent; paused = $script:paused
         spinner = [bool]$script:spin; grid_shown = [bool]$script:gridShown; surface = $script:surface
@@ -3407,6 +3512,7 @@ $script:dockBtn.Add_Paint({ param($s, $e)
     } catch { }
 })
 $script:dockBtn.Add_MouseDown({ param($s, $e)
+    $script:still = 0
     try {
         if ($e.Button -ne [System.Windows.Forms.MouseButtons]::Left) { return }
         if ($e.Clicks -ge 2) {       # double-click: back to the default place (the next tick moves it)
@@ -3528,19 +3634,18 @@ $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = $PollMs
 $timer.Add_Tick({
     $timer.Stop()
-    try { Tick } catch {
+    $script:ticks++
+    try { if (Test-Still) { Tick-Still } elseif ($script:typing) { Tick-Typed } else { Tick } } catch {
         # One bad tick (a UI Automation element that went away) must not blink the chip: its buttons would be rebuilt under
         # a click. Only a run of three failed ticks hides it.
         $script:errRun++
         $script:lastError = [string]$_.Exception.Message
         Write-Log ('tick failed: ' + $script:lastError)
-        $script:composerEl = $null
+        $script:composerEl = $null; $script:still = 0
         if ($script:errRun -ge 3) { try { Set-Idle 'error' } catch { } }
     }
-    try { Write-Alive } catch { }
-    try { Write-State } catch { }
-    # Another program is in front: half as often (the only cost is a chip 0.7 s later when he comes back).
-    $timer.Interval = $(if ($script:front -or $script:hz.open -or $script:mem.open) { $PollMs } else { 2 * $PollMs })
+    try { if ([DateTime]::Now -ge $script:aliveAt -or $script:codeOk -ne $script:aliveCodeOk) { Write-Alive } } catch { }
+    try { if ($StateFile) { Write-State } } catch { }
     $timer.Start()
 })
 Write-Log ('started; server ' + $Server)

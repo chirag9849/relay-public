@@ -121,13 +121,6 @@ def _key(name: str) -> str | None:
         return None
 
 
-def _mask(text: str, secrets: list) -> str:
-    for s in secrets:
-        if s and len(s) > 6:
-            text = text.replace(s, "***")
-    return text
-
-
 def _sensitive(text: str) -> bool:
     """True when privacy.py flags the text, or cannot be checked (then nothing is sent)."""
     try:
@@ -164,10 +157,6 @@ def fence(text: str) -> str:
     """Text for inside <message>, <chat> and the other tags of a reader's question: a closing tag in it is broken, so the
     text cannot end its own data early."""
     return FENCE_RE.sub(r"<\\/", text)
-
-
-def _words(n: str) -> int:
-    return len(n.split())
 
 
 def _system_prompt() -> str | None:

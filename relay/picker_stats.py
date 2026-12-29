@@ -136,54 +136,9 @@ def paired(data_dir=None) -> dict:
     return out
 
 
-# --------------------------------------------------------------------------- scores that over-picking cannot win
-# Research, 2 Dec 2026. "Strong enough" (the share of picks at least as strong as needed) is 100% for "always Opus", and
-# the saving replay counts a too-weak pick as a saving. These two put a number on both mistakes at once. Nothing calls
-# them but `python picker_stats.py --honest` and the tests; nothing is sent anywhere.
-COST = {"haiku": 0.05, "sonnet": 1.0, "opus": 2.0}      # list prices of the same tokens, Sonnet = 1 (turn_cost.PRICES)
-
-
-def scorecard(pairs, cost: dict | None = None, redo: float | None = None, hassle: float = 0.0) -> dict:
-    """pairs: (pick, needed) or (pick, needed, weight) with model names; rows with an unknown model are skipped.
-    Shares in percent of the weight: exact, one_over (one model stronger than needed), too_strong (any stronger),
-    too_weak, strong_enough (today's accuracy), exact_or_one_step (exact or one model stronger).
-    regret: what the picks cost above a perfect picker, in percent of the perfect picker's cost. A stronger pick costs
-    the price gap; a weaker pick costs its own answer, a redo on the strongest model (redo, default its cost) and
-    `hassle`, in the same unit as cost. regret_over + regret_under = regret. Always Opus: strong_enough 100, regret large."""
-    cost = {**COST, **(cost or {})}
-    top = max(cost.values())
-    again = top if redo is None else float(redo)
-    tot = dict.fromkeys(("n", "w", "exact", "one_over", "too_strong", "too_weak", "ideal", "over", "under"), 0.0)
-    for row in pairs or ():
-        try:
-            pick, need = row[0], row[1]
-            w = float(row[2]) if len(row) > 2 else 1.0
-        except (TypeError, IndexError, ValueError):
-            continue
-        if pick not in RANK or need not in RANK or pick not in cost or need not in cost or w <= 0:
-            continue
-        gap = RANK[pick] - RANK[need]
-        tot["n"] += 1
-        tot["w"] += w
-        tot["ideal"] += w * cost[need]
-        if gap == 0:
-            tot["exact"] += w
-        elif gap > 0:
-            tot["too_strong"] += w
-            tot["one_over"] += w * (gap == 1)
-            tot["over"] += w * (cost[pick] - cost[need])
-        else:
-            tot["too_weak"] += w
-            tot["under"] += w * (cost[pick] + again + float(hassle) - cost[need])
-    if not tot["w"]:
-        return {}
-    pct = lambda v, base=tot["w"]: round(100.0 * v / base, 1) if base else 0.0      # noqa: E731
-    return {"n": int(tot["n"]), "exact": pct(tot["exact"]), "one_over": pct(tot["one_over"]),
-            "too_strong": pct(tot["too_strong"]), "too_weak": pct(tot["too_weak"]),
-            "strong_enough": pct(tot["exact"] + tot["too_strong"]),
-            "exact_or_one_step": pct(tot["exact"] + tot["one_over"]),
-            "regret": pct(tot["over"] + tot["under"], tot["ideal"]),
-            "regret_over": pct(tot["over"], tot["ideal"]), "regret_under": pct(tot["under"], tot["ideal"])}
+# --------------------------------------------------------------------------- a score that over-picking cannot win
+# Research, 2 Dec 2026: "always Opus" is never too weak, so needless strength is counted as a miss too. Only
+# `python picker_stats.py --honest` and the tests call it; nothing is sent anywhere.
 
 
 def live_card(rows) -> dict:

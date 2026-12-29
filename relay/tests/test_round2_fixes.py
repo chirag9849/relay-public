@@ -2,7 +2,6 @@
 repeated text, answer handling, a deeply nested config.local.json and the route hook's slow pattern.
 All values are made up. Key-shaped strings are built at run time so secret scanners do not flag this file."""
 import base64
-import os
 import pathlib
 import re
 import tempfile

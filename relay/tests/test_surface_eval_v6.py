@@ -10,7 +10,6 @@ from __future__ import annotations
 import os
 import shutil
 import sys
-import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -81,6 +80,8 @@ class OpusFloorSetting(OpusKeepsHighEffort):
     """router_v5.opus_floor "medium" (4 Dec 2026, off by default): Opus may run at medium on simple kinds of work;
     hard, high-stakes, stuck, risk and serious medical messages keep high, as before."""
     MEDIUM = {"router_v5": {"opus_floor": "medium"}}
+    # the parent's own tests run once, in the parent; only its setUp is shared here
+    test_opus_effort_below_high_is_raised_to_high = test_a_grid_effort_the_rules_set_themselves_is_left_alone = None
 
     def effort(self, text, config):
         res = route_hook.apply_v5(text, {"current": "sonnet", "first": True}, "opus", {"opus": {"effort": "high"}},

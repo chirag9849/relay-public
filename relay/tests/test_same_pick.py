@@ -12,8 +12,6 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "hooks"))
 
-import followup  # noqa: E402
-import learning  # noqa: E402
 import route_hook  # noqa: E402
 import router_v5_wire as W  # noqa: E402
 import smart_route as sr  # noqa: E402

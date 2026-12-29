@@ -249,7 +249,6 @@ NET_NAMES = {"urlopen", "HTTPSConnection", "HTTPConnection", "create_connection"
 # must go through offload.send(); anything else must be added here on purpose, after review.
 KNOWN_NET = {
     "activation.py": {"_post"},
-    "audit_share.py": {"post"},
     "chatsearch_bridge.py": {"<module>", "_timed_out"},   # J22: GETs to Chat Search's own page on 127.0.0.1 only
     "cloud_kit/route.py": {"haiku_pick"},
     "hooks/turn_done_hook.py": {"post"},

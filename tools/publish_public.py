@@ -38,7 +38,6 @@ import base64
 import bisect
 import bz2
 import fnmatch
-import gzip
 import hashlib
 import io
 import json
@@ -572,17 +571,6 @@ def scan_tree(root, checks):
         found += scan_name(rel, checks)
         found += scan_blob(rel, data, checks)
     return found
-
-
-def scan_words(root, checks, allow=()):
-    """Old API kept for callers: list of finding texts for a folder. `checks` may be a Checks or a list of
-    (label, regex) pairs as the old tool used."""
-    if not isinstance(checks, Checks):
-        c = Checks()
-        c.regexes = list(checks)
-        c.allow = list(allow)
-        checks = c
-    return [msg for _k, msg in scan_tree(root, checks)]
 
 
 def scan_secrets(run, target, ignore_file=None, history=False):

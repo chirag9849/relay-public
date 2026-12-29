@@ -187,22 +187,16 @@ _FINANCE_HEAVY_RE = re.compile(r"\b(?:dcf|valuation model|build (?:a|the) model|
                                r"three[- ]statement|cap table)\b", re.I)
 
 
-def _allowed(config_on: bool) -> bool:
-    """The owner's copy: the config's switch, as before. A friend copy, the public edition, any pack: only the copy's
-    own opt-in with a free key (free_models.py, 13 Dec 2026). Any error is off."""
-    try:
-        import free_models
-        return free_models.allowed(config_on)
-    except Exception:
-        return False
-
-
 def settings(cfg: dict | None) -> dict:
     raw = (cfg or {}).get("free_brain") if isinstance(cfg, dict) else None
     out = dict(DEFAULTS)
     if isinstance(raw, dict):
         out.update({k: v for k, v in raw.items() if not str(k).startswith("_")})
-    out["enabled"] = _allowed(out.get("enabled") is True)
+    try:
+        import free_answer      # one rule for who may run the free models; any error is off
+        out["enabled"] = free_answer._allowed(out.get("enabled") is True)
+    except Exception:
+        out["enabled"] = False
     if not isinstance(out.get("kinds_off"), list):
         out["kinds_off"] = []
     return out

@@ -38,7 +38,6 @@ import privacy
 DATA = Path(os.environ.get("RELAY_DATA_DIR") or Path(__file__).resolve().parent / "data")
 ROOT = Path(__file__).resolve().parent
 HEADER = "About the user (from his saved Claude memory):"
-AUDIENCES = ("local", "cloud_no_training", "cloud")
 
 _MAX_CHUNK = 500
 _MAX_LINE = 400

@@ -306,7 +306,6 @@ for _s in map(u, FIELD_SEEDS):
     FIELD_CASES.append(("field_other", SAFE_TASK, "", {"notes": {"deep": [_s]}}))
 
 # Classes the lead called realistic: zero pass-through is the target for each.
-REALISTIC = None  # every class above is treated as realistic; see KNOWN_PASS
 KNOWN_PASS: dict[str, str] = {}  # class -> why it still passes (none today)
 
 # The ordinary tasks that this gate refuses on purpose (at most 3 allowed).

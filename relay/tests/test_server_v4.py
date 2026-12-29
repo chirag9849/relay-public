@@ -23,7 +23,7 @@ if str(ROOT) not in sys.path:
 
 import server  # noqa: E402
 import turn_cost  # noqa: E402
-from tests.test_server_v3 import EXT, EXT_ORIGIN, PLAN, V3Case  # noqa: E402
+from tests.test_server_v3 import EXT_ORIGIN, V3Case  # noqa: E402
 
 T0 = 1_800_000_000.0
 CONFIG = {"api_budget": {"inr_per_usd": 88}}

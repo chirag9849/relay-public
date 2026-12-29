@@ -80,8 +80,6 @@ SCRIPT = [
 
 
 class FakeRelay:
-    NEXT_TIER = {"local": "cloud", "cloud": "claude", "claude": None}
-
     def __init__(self, events=None, status=None, delay=0.0, forever=False, fail=False, status_fail=False):
         self.events = list(SCRIPT if events is None else events)
         self._status = STATUS if status is None else status

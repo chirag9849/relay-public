@@ -26,7 +26,6 @@ import router_v4_patches as P  # noqa: E402
 import smart_heldout  # noqa: E402
 
 PROMPT = ROOT / "context" / "smart_router_prompt.md"
-LAST_ANSWER = re.compile(r"^\{.*\}$")
 
 
 class TestPrompt(unittest.TestCase):

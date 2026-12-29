@@ -193,7 +193,6 @@ class LogicTests(unittest.TestCase):
         self.assertNotIn("Rs", self.run_node(f"L.pickText({n})"))
         self.assertNotIn("Rs", self.run_node(f"L.optionLabel({n},'sonnet')"))
         cell = "{model:'sonnet',effort:'medium',conf:0.9,idx:38,cost_text:'about Rs 0.40',cost_inr:0.4}"
-        self.assertEqual(self.run_node(f"L.cellShort({cell})"), "90%  38")
         self.assertEqual(self.run_node(f"L.cellLabel({cell})"), "Sonnet, medium, 90%, uses about 38% of an Opus reply")
 
     def test_heat_levels_fade_with_distance_from_the_pick(self):

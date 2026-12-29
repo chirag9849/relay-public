@@ -120,14 +120,6 @@
     return out;
   }
 
-  function lastAssistantText(convo) {
-    var ms = convoMessages(convo);
-    for (var i = ms.length - 1; i >= 0; i--) {
-      if (ms[i].sender === 'assistant') return msgText(ms[i]).trim();
-    }
-    return '';
-  }
-
   // Server plans and engine plans share one shape; make it safe to read.
   function normalizePlan(p, current) {
     var out = { rec: null, options: {}, category: null, why: null, router: 'rules', note: null, paused: false, ok: false };
@@ -583,14 +575,6 @@
     return parts.join(', ');
   }
 
-  // Short text inside a grid cell: "90%  38".
-  function cellShort(c) {
-    var pct = Math.round((c.conf || 0) * 100);
-    var s = pct ? pct + '%' : '';
-    if (c.idx != null) s += (s ? '  ' : '') + c.idx;
-    return s;
-  }
-
   // Owner, 28 Nov 2026: a distance heat map. The recommended cell has the deepest colour and cells get lighter
   // (fainter) the further they are from it: distance = columns away + rows away in the table as shown, capped at 4.
   // Returns { "model|effort": t } with t = 1 - distance / 4; with no recommended cell everything is 0.
@@ -943,10 +927,10 @@
     DOC_MARK: DOC_MARK, DOC_ASK: DOC_ASK, DOC_USE: DOC_USE,
     parseLabel: parseLabel, effortRegex: effortRegex, modelRegex: modelRegex, isFirstPath: isFirstPath,
     chatIdFromPath: chatIdFromPath, msgText: msgText, estimateTokens: estimateTokens, transcript: transcript,
-    fileNames: fileNames, lastAssistantText: lastAssistantText, normalizePlan: normalizePlan, confOf: confOf,
+    fileNames: fileNames, normalizePlan: normalizePlan, confOf: confOf,
     shouldShow: shouldShow, shouldAuto: shouldAuto, pickText: pickText,
     ALL_MODELS: ALL_MODELS, EFFORTS: EFFORTS, LEVEL_WORDS: LEVEL_WORDS, PASTED_MAX: PASTED_MAX, FILES_MAX: FILES_MAX,
-    recTarget: recTarget, cellLabel: cellLabel, cellShort: cellShort, cellOffered: cellOffered, fileKind: fileKind,
+    recTarget: recTarget, cellLabel: cellLabel, cellOffered: cellOffered, fileKind: fileKind,
     heatLevels: heatLevels, heatColor: heatColor, countedNote: countedNote, bestLine: bestLine, switchLine: switchLine,
     truncName: truncName, parseSize: parseSize, parseCounts: parseCounts, parseThumb: parseThumb,
     idxPhrase: idxPhrase, routerLine: routerLine, indexLine: indexLine, optionLabel: optionLabel,

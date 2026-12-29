@@ -8,6 +8,7 @@ Run:  python -m unittest tests.test_mcp -v   (from the relay folder)
 """
 from __future__ import annotations
 
+import io
 import json
 import logging
 import os
@@ -152,19 +153,26 @@ class TestProtocol(unittest.TestCase):
         self.assertEqual(resp["id"], 9)
         self.assertEqual(resp["error"]["code"], -32601)
 
+    def feed(self, line):
+        """What the real read loop writes for one line, or None when it writes nothing."""
+        out = io.StringIO()
+        with self.assertNoLogs("relay_mcp", "ERROR"):  # the loop logs, not raises, so silence is not enough
+            ms.StdioServer(FakeRelay, out).serve(io.BytesIO(line) if isinstance(line, bytes) else io.StringIO(line))
+        return json.loads(out.getvalue()) if out.getvalue() else None
+
     def test_malformed_json(self):
         for bad in ('{"jsonrpc": "2.0", "id": 1, "method": ', "not json", b"{\xff\xfe"):
-            resp = ms.handle_line(bad, FakeRelay)
+            resp = self.feed(bad)
             self.assertEqual(resp["error"]["code"], -32700)
             self.assertIsNone(resp["id"])
-        self.assertIsNone(ms.handle_line("   ", FakeRelay))
+        self.assertIsNone(self.feed("   "))
 
     def test_bom_prefixed_line_is_accepted(self):
         for line in ('﻿{"jsonrpc":"2.0","id":7,"method":"ping"}',
                      b'\xef\xbb\xbf{"jsonrpc":"2.0","id":7,"method":"ping"}'):
-            resp = ms.handle_line(line, FakeRelay)
+            resp = self.feed(line)
             self.assertEqual(resp, {"jsonrpc": "2.0", "id": 7, "result": {}})
-        self.assertIsNone(ms.handle_line("﻿  ", FakeRelay))
+        self.assertIsNone(self.feed("﻿  "))
 
     def test_invalid_requests(self):
         self.assertEqual(ms.handle_message("hello", FakeRelay)["error"]["code"], -32600)

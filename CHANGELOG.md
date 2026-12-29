@@ -6,6 +6,11 @@ run without a PIN.
 
 ## Unreleased
 
+## v0.4.11 - 2026-12-29 (Relay 5.9)
+- Relay's helper for the Claude app for Windows needs much less of the processor: in most moments under 1% of one core, before
+  about 2.8%. While nothing changes on the screen it takes one short look instead of reading everything again.
+- About 2,500 lines of code that nothing used any more are gone. Nothing you can see or do has changed.
+
 ## v0.4.10 - 2026-12-29 (Relay 5.8)
 - Humanize can do a whole document, presentation or page. Click Humanize in a chat that has one, choose "Whole document" and
   send the request Relay puts in the box: Claude writes out all the text. Humanize that answer in your own ChatGPT, press "Use

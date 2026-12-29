@@ -574,10 +574,6 @@ MESSAGES = [
 ]
 
 
-KINDS = ["coding_agentic", "simple_code", "analysis_reasoning", "deliverable", "writing_long", "planning_personal",
-         "finance_valuation", "research_current", "legal_medical", "brainstorm", "explain_concept", "math"]
-
-
 V5 = {"enabled": True, "opus_floor": "medium", "code_followups": "offline", "risk": "balanced"}
 
 

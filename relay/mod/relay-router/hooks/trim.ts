@@ -13,7 +13,6 @@ export const TRIM_AT = 200000          // at the start of a prompt, compact when
 export const MIN_STALE = 120000        // ... and old tool data is at least this big, so a trim always frees a lot
 export const KEEP_PROMPTS = 2          // the last this-many prompts keep everything they brought in
 export const SUMMARY_WORDS_AT = 150000 // only when the words themselves pass this does a summary run
-export const ENGINE_WINDOW = 300000    // settings.json autoCompactWindow (engine-triggered compactions: summary)
 export const BIG_INPUT = 2000          // a tool call's input field longer than this many characters is stubbed
 export const MIN_RESULT = 300          // a tool output shorter than this many characters is not worth a stub
 

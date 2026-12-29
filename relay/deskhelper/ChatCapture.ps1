@@ -30,7 +30,6 @@ output in group/status and group/output, and a ToolBar closes a finished one. On
 $script:cap = $null          # the turn being waited for: @{ prompt; at; url; model; effort; shown; tokens; unread; base; seen; checkAt; sig; sigAt }
 $script:capDraft = ''        # the last non-empty draft: what was in the box when it emptied
 $script:capSent = @{}        # turn ids already posted (memory only)
-$script:capWhy = ''          # why the last turn was not sent (never text)
 
 $capDefaults = @{ capture_row_rx = '^Message (\d+) of (\d+)$'; capture_user_rx = '^You said\b'; capture_reply_rx = '^Claude (responded|said)\b'
                   capture_skip_class_rx = '(^|\s)sr-only(\s|$)'; capture_status_class_rx = '(^|\s)group/(status(-line)?|output)(\s|$)'
@@ -43,7 +42,6 @@ foreach ($k in $capDefaults.Keys) { if (-not $cfg.ContainsKey($k)) { $cfg[$k] = 
 
 function Skip-Capture([string]$why) {
     $script:cap = $null
-    $script:capWhy = $why
     Write-Log ('chat capture: nothing sent (' + $why + ')')
 }
 
@@ -96,19 +94,18 @@ function Get-CaptureChatId([string]$url) {
     return $null
 }
 
-# @{ stop; private } from the buttons on screen, or $null when they could not be read.
+# @{ stop; private } from the buttons on screen, or $null when they could not be read. Send stands where Stop was while a draft waits: the
+# app's screen-reader text still says that Claude answers.
+$script:signText = 'Claude is responding'
+$script:stopCond = [System.Windows.Automation.OrCondition]::new((New-Named $CT::Button @('Stop', 'Stop response') @('incognito', 'temporary chat')),
+    [System.Windows.Automation.AndCondition]::new($PC::new($AE::ControlTypeProperty, $CT::Text), $PC::new($AE::NameProperty, $script:signText)))
 function Read-CaptureButtons {
     $res = @{ stop = $false; private = $false }
     try {
-        foreach ($e in (Find-Cached $TS::Descendants ($PC::new($AE::ControlTypeProperty, $CT::Button)) @($AE::NameProperty))) {
+        foreach ($e in (Find-Cached $TS::Descendants $script:stopCond @($AE::NameProperty))) {
             $n = [string]$e.Cached.Name
-            if ($n -match [string]$cfg.capture_stop_rx) { $res.stop = $true }
+            if ($n -match [string]$cfg.capture_stop_rx -or $n -ceq $script:signText) { $res.stop = $true }
             if ($n -match [string]$cfg.capture_private_rx) { $res.private = $true }
-        }
-        # Send stands where Stop was while a draft waits: the app's screen-reader text still says so
-        if (-not $res.stop) {
-            $sign = [System.Windows.Automation.AndCondition]::new($PC::new($AE::ControlTypeProperty, $CT::Text), $PC::new($AE::NameProperty, 'Claude is responding'))
-            $res.stop = [bool]$(if ($script:page) { $script:page } else { $script:root }).FindFirst($TS::Descendants, $sign)
         }
     } catch { return $null }
     return $res
@@ -118,7 +115,7 @@ function Read-CaptureButtons {
 function Get-CaptureRows {
     try {
         $out = @()
-        foreach ($e in (Find-Cached $TS::Descendants ($PC::new($AE::ControlTypeProperty, $CT::Group)) @($AE::NameProperty))) {
+        foreach ($e in (Find-Cached $TS::Descendants (New-Named $CT::Group @() @('Message ')) @($AE::NameProperty))) {
             $m = [regex]::Match([string]$e.Cached.Name, [string]$cfg.capture_row_rx)
             if ($m.Success) { $out += @{ n = [int]$m.Groups[1].Value; of = [int]$m.Groups[2].Value; el = $e } }
         }
@@ -309,7 +306,6 @@ function Update-Capture([string]$d) {
     if ($ps -and $ps.paused -eq $true) { Skip-Capture 'Relay is paused'; return }
     if ($script:capSent.Count -gt 500) { $script:capSent = @{} }
     $script:capSent[$turn] = $true
-    $script:capWhy = 'sent'
     Write-Log 'chat capture: sent'
     $body = @{ surface = 'desktop'; chat = (Get-Sha256Hex $chat); turn = $turn; shown = $cap.shown
                prompt = (Limit-Middle $prompt 40000); reply = (Limit-Middle $reply 80000); context = $ctx

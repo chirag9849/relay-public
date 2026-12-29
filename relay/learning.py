@@ -601,7 +601,6 @@ def stands_alone(text: str) -> bool:
 
 # --------------------------------------------------------------------------- policy
 
-MODES = ("free", "decider", "claude")
 # Free mode: free models first, then the cheaper Claude models (eval 27 Nov: Haiku matched Opus in 28 of 35,
 # Sonnet in 34 of 35, the free cloud in 12 of 35), then the selected Claude model.
 # Design decision: in his Claude chats the local model is too slow and weak, so free mode uses the
