@@ -916,6 +916,7 @@ class TestPageFile(unittest.TestCase):
 NODE = shutil.which("node")
 
 HARNESS = r"""
+globalThis.navigator ||= { platform: "" };   // node 20 has none, every browser does
 const path = process.argv[2];
 const md = require(path);
 const cases = JSON.parse(require("fs").readFileSync(process.argv[3], "utf8"));
