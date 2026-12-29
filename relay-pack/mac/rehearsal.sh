@@ -21,18 +21,28 @@ open() { limited 40 /usr/bin/open "$@"; }   # 'open' waits for as long as a macO
 # press APP BUTTON: press this button wherever it stands in the app's windows; "ok", or the buttons it did find
 press() {
   osa -e 'on run argv' -e 'set seen to ""' -e 'tell application "System Events" to tell process (item 1 of argv)' \
-    -e 'repeat with w in windows' -e 'repeat with e in (entire contents of w)' -e 'try' -e 'if role of e is "AXButton" then' \
+    -e 'repeat with w in windows' -e 'set all_ to entire contents of w' -e 'repeat with e in all_' -e 'try' -e 'if role of e is "AXButton" then' \
     -e 'set seen to seen & (name of e as text) & ", "' -e 'if (name of e as text) is (item 2 of argv) then' -e 'click e' -e 'return "ok"' \
     -e 'end if' -e 'end if' -e 'end try' -e 'end repeat' -e 'end repeat' -e 'end tell' -e 'return "only: " & seen' -e 'end run' "$1" "$2"
+}
+# words APP: the text in the app's windows
+words() {
+  osa -e 'on run argv' -e 'set seen to ""' -e 'tell application "System Events" to tell process (item 1 of argv)' \
+    -e 'repeat with w in windows' -e 'set all_ to entire contents of w' -e 'repeat with e in all_' -e 'try' \
+    -e 'if role of e is "AXStaticText" then set seen to seen & (value of e as text) & " / "' \
+    -e 'end try' -e 'end repeat' -e 'end repeat' -e 'end tell' -e 'return seen' -e 'end run' "$1"
 }
 quit_apps() { local a; for a in "$@"; do pgrep -x "$a" >/dev/null && osa -e "quit app \"$a\"" >/dev/null; done; sleep 2; for a in "$@"; do pkill -x "$a" >/dev/null 2>&1; done; return 0; }
 
 # ---- the friend's Terminal window
-term_new() { osa -e 'tell application "Terminal"' -e 'activate' -e 'do script ""' -e 'set number of columns of front window to 130' \
-  -e 'set number of rows of front window to 42' -e 'end tell' >/dev/null; sleep 4; }
-term_send() { osa -e 'on run argv' -e 'tell application "Terminal" to do script (item 1 of argv) in selected tab of front window' -e 'end run' "$1" >/dev/null; }
-term_text() { osa -e 'tell application "Terminal" to get history of selected tab of front window'; }
-term_front() { osa -e 'tell application "Terminal" to activate' >/dev/null; sleep 1; }
+WIN=0   # its window id: Terminal opens a second window of its own at start, which can come to the front later
+term_new() { WIN="$(osa -e 'tell application "Terminal"' -e 'activate' -e 'set t to do script ""' -e 'set y to tty of t' -e 'repeat with w in windows' -e 'try' \
+  -e 'if tty of selected tab of w is y then' -e 'set number of columns of w to 130' -e 'set number of rows of w to 42' -e 'return id of w' \
+  -e 'end if' -e 'end try' -e 'end repeat' -e 'end tell')"; sleep 4; }
+term_found() { WIN="$(osa -e 'tell application "Terminal" to get id of front window')"; }   # a window that something else opened
+term_send() { osa -e 'on run argv' -e "tell application \"Terminal\" to do script (item 1 of argv) in selected tab of window id $WIN" -e 'end run' "$1" >/dev/null; }
+term_text() { osa -e "tell application \"Terminal\" to get history of selected tab of window id $WIN"; }
+term_front() { osa -e 'tell application "Terminal"' -e "set index of window id $WIN to 1" -e 'activate' -e 'end tell' >/dev/null; sleep 1; }
 last_line() { printf '%s\n' "$1" | sed '/^[[:space:]]*$/d' | tail -n 1; }
 
 # answer PROMPT: what a beginner types at this line (REPLY). Fails when the line is not a question.
@@ -83,13 +93,15 @@ run() {
 }
 # macOS's own "would like to access" questions: a picture, then Allow
 allow_prompts() {
-  local p
+  local p b
   for p in UserNotificationCenter CoreServicesUIAgent; do
     if [ "$(events "exists window 1 of process \"$p\"")" = true ]; then
-      snap "$1-macos-asks"; events "click button \"Allow\" of window 1 of process \"$p\"" >/dev/null || events "click button \"OK\" of window 1 of process \"$p\"" >/dev/null
+      snap "$1-macos-asks"; fact "macOS asks: $(words "$p" | tr '\n' ' ')"
+      for b in Allow OK Done; do [ "$(press "$p" "$b")" = ok ] && break; done
     fi
   done
 }
+network_question() { words UserNotificationCenter | grep -qi "local network"; }   # Relay must never cause this one
 
 phase "0. this Mac, and the releases to walk"
 fact "macOS $(sw_vers -productVersion) ($(sw_vers -buildVersion)) $(uname -m); $(spctl --status 2>&1); bash $(/bin/bash -c 'echo $BASH_VERSION')"
@@ -110,6 +122,7 @@ mkdir -p "$W/hidden"
 for f in /Library/Frameworks/Python.framework /opt/homebrew/bin/python3* /usr/local/bin/python3*; do
   { [ -e "$f" ] || [ -L "$f" ]; } && sudo mv "$f" "$W/hidden/$(echo "$f" | tr / _)"
 done
+sudo xattr -dr com.apple.quarantine "/Applications/Google Chrome.app" 2>/dev/null   # a person has opened their Chrome before
 for f in .zshrc .zprofile .zshenv .bash_profile .bashrc .profile; do [ -f "$HOME/$f" ] && mv "$HOME/$f" "$W/hidden/$f"; done
 sudo dscl . -create "/Users/$USER" UserShell /bin/zsh
 quit_apps Terminal Safari "Google Chrome"
@@ -140,6 +153,7 @@ t "Install Relay.command is runnable after unzipping" test -x "$CMD"
 quit_apps Safari Terminal
 fact "spctl -a -vv -t execute: $(spctl -a -vv -t execute "$CMD" 2>&1 | tr '\n' ' ')"
 open "$CMD" & sleep 9; snap double-click-the-installer
+term_found
 if pgrep -f 'bash ./install.sh' >/dev/null || term_text | grep -q "Press Return to close this window"; then   # Terminal itself also starts behind the warning
   fact "double-click: macOS let it run"; quit_apps Terminal
 else
@@ -171,6 +185,7 @@ run install 200 "$INSTALL"
 grep -q "not a key" "$SHOTS/terminal-install.txt" && pass "text that is not a key is refused at once" || fail "text that is not a key is refused at once"
 grep -q "$REFUSAL" "$SHOTS/terminal-install.txt" && pass "a key that does not work is explained: $REFUSAL" || fail "a key that does not work is explained: $REFUSAL"
 fact "clipboard after 'Add Relay to Chrome': $(pbpaste)"
+network_question && fail "macOS does not ask about devices on the local network" || pass "macOS does not ask about devices on the local network"
 quit_apps Safari "Google Chrome"
 
 phase "6. run the installer again (Anthropic is now unreachable, so the key is saved without a test)"
@@ -212,7 +227,7 @@ item "Free models on/off" free-models 6; dialog Close
 item "Free model key" free-model-key 4; dialog Skip
 item "Browsers" browsers 6; events 'key code 53' >/dev/null; sleep 2
 item "Change API key" change-key 6
-term_front; printf '%s\n' "$(term_text)" > "$SHOTS/terminal-change-key.txt"; term_send ""; sleep 4; snap app-change-key-skipped; term_send ""; quit_apps Terminal
+term_found; term_front; printf '%s\n' "$(term_text)" > "$SHOTS/terminal-change-key.txt"; term_send ""; sleep 4; snap app-change-key-skipped; term_send ""; quit_apps Terminal
 phase "9. sign out and in again (the LaunchAgent is unloaded and loaded)"
 quit_apps Safari "Google Chrome" Terminal
 UIDN="$(id -u)"; launchctl bootout "gui/$UIDN/$LABEL" >/dev/null 2>&1; wait_silent 15
@@ -284,6 +299,7 @@ OLD="$W/old"; mkdir -p "$OLD"
 curl -sSL -o "$OLD/pack.zip" "$(pack_url "$OLD_TAG")"; ditto -x -k "$OLD/pack.zip" "$OLD"
 bash "$OLD/RelayPack-mac/install.sh" --yes --no-key > "$SHOTS/old-release-install.txt" 2>&1 && pass "$OLD_TAG installs" || fail "$OLD_TAG installs"
 sleep 4; snap old-release-installed
+network_question && fact "$OLD_TAG: macOS asks about devices on the local network" || fact "$OLD_TAG: no question about the local network"
 echo kept > "$T/data/rehearsal-marker"
 quit_apps Safari "Google Chrome" Terminal
 MODE=update; KEYS_TYPED=0

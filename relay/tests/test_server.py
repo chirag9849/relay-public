@@ -24,6 +24,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -429,6 +430,13 @@ class TestChat(ServerCase):
 
 
 class TestStartup(unittest.TestCase):
+    def test_start_looks_no_name_up(self):
+        """macOS answers a name lookup with "Allow Python to find devices on local networks?" (seen 29 Dec 2026)."""
+        with unittest.mock.patch("socket.getfqdn", side_effect=AssertionError("looked a name up")):
+            httpd = server.make_server(FakeRelay(), "127.0.0.1", 0)
+        self.addCleanup(httpd.server_close)
+        self.assertEqual((httpd.server_name, httpd.server_port), httpd.server_address[:2])
+
     def test_only_loopback(self):
         with self.assertRaises(ValueError):
             server.make_server(FakeRelay(), "0.0.0.0", 0)
