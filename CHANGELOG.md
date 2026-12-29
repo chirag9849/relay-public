@@ -6,6 +6,9 @@ run without a PIN.
 
 ## Unreleased
 
+## v0.4.15 - 2026-12-29 (Relay 6.3)
+- A very small "Built by Chirag" on every box and window of Relay, on the right just above Info.
+
 ## v0.4.14 - 2026-12-29 (Relay 6.2)
 - Fixed: after an update on Windows, an open Relay window went on showing the old version, with none of the changes. The
   update now closes the old window and opens the new one by itself, also when you update from an older version.

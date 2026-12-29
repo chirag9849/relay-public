@@ -1170,6 +1170,7 @@
       toggle.setAttribute('aria-expanded', state.infoOpen ? 'true' : 'false');
       foot.appendChild(toggle);
     }
+    root.appendChild(credit());
     root.appendChild(foot);
     if (!more || !state.infoOpen) return;
     var info = el('div', null, 'relay-row relay-info');
@@ -1445,6 +1446,8 @@
     row.appendChild(x);
     return row;
   }
+
+  function credit() { return el('span', 'Built by Chirag', 'relay-by'); }      // rule 273: a tiny watermark in every box
 
   // The top line: drag handle, the loading words while an answer is on its way, and the close button.
   function barRow(loading) {
@@ -1787,7 +1790,7 @@
     foot.appendChild(cp);
     foot.appendChild(btn('Continue in Claude', function () { freeContinue(); }));
     foot.appendChild(el('span', 'Free models only. Not sent to Claude.', 'relay-free-by'));
-    card.appendChild(head); card.appendChild(body); card.appendChild(status); card.appendChild(ask); card.appendChild(foot);
+    card.appendChild(head); card.appendChild(body); card.appendChild(status); card.appendChild(ask); card.appendChild(credit()); card.appendChild(foot);
     wrap.appendChild(card);
     free.panel = wrap; free.card = card; free.body = body; free.foot = foot; free.status = status;
     free.box = box; free.askBtn = askBtn; free.copyBtn = cp; free.side = side; free.busy = false;
@@ -2067,7 +2070,7 @@
     var body = el('div', text, 'relay-human-text');    // text only: nothing from a page or a model is read as markup
     body.setAttribute('aria-live', 'polite');
     if (keep) { body.tabIndex = 0; body.setAttribute('role', 'group'); body.setAttribute('aria-label', 'Text of the human version'); }   // a long one scrolls: keys must reach it
-    card.appendChild(head); card.appendChild(body);
+    card.appendChild(head); card.appendChild(body); card.appendChild(credit());
     if (buttons.length) {
       var foot = el('div', null, 'relay-human-foot');
       buttons.forEach(function (b) { foot.appendChild(b); });
@@ -2309,6 +2312,7 @@
     });
     b.className = 'relay-mem-open';
     foot.appendChild(b);
+    foot.appendChild(credit());
   }
 
   // This file's one key listener (on the window, before the page's own): it returns at once unless the key is exactly Alt+M

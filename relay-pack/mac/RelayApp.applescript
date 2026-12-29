@@ -17,9 +17,9 @@ on statusLine()
 	end try
 	if pausedText is "" then set pausedText to "Relay is on."
 	if answering then
-		return pausedText & return & "The chat server is answering at " & chatUrl
+		return pausedText & return & "The chat server is answering at " & chatUrl & return & "Built by Chirag"
 	else
-		return pausedText & return & "The chat server is not answering. It starts at sign-in; run Check Relay for the reason."
+		return pausedText & return & "The chat server is not answering. It starts at sign-in; run Check Relay for the reason." & return & "Built by Chirag"
 	end if
 end statusLine
 

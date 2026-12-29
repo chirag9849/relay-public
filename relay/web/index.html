@@ -87,6 +87,7 @@ a { color: var(--accent); }
   border-bottom: 1px solid var(--border);
 }
 .top h1 { margin: 0; font-size: 19px; letter-spacing: 0.2px; }
+.top .by { color: var(--muted); font-size: 9px; white-space: nowrap; }
 .chips { display: flex; gap: 6px; flex-wrap: wrap; flex: 1; min-width: 0; }
 .chip {
   display: inline-flex; align-items: center; gap: 6px;
@@ -261,6 +262,7 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
 </div>
 <header class="top">
   <h1>Relay</h1>
+  <span class="by">Built by Chirag</span>
   <div class="chips" role="group" aria-label="Model status">
     <button type="button" class="chip" id="chipLocal" aria-label="Local model status, open setup help">
       <span class="dot" aria-hidden="true"></span><span class="chip-label">Local</span><span class="chip-value" id="chipLocalValue">checking</span>

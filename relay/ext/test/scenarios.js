@@ -816,6 +816,7 @@
     check('the whole table shows by itself, 20 cells', await until(tableShown), gridButtons().length);
     check('no pick sentence: the header only says Relay', !q1('.relay-pick') && chipText().indexOf('Relay: ') < 0 && q1('.relay-bar').textContent === 'Relay×', q1('.relay-bar').textContent);
     check('the pick cell has the pick style and no other cell does', pickStyleProblems().length === 0, pickStyleProblems().join(' | '));
+    check('the watermark sits just above Info, on the right, very small', q1('.relay-by').nextElementSibling === q1('.relay-foot') && parseFloat(css(q1('.relay-by')).fontSize) <= 8 && q1('.relay-by').getBoundingClientRect().right > q1('.relay-foot').getBoundingClientRect().right - 20, q1('.relay-by').textContent);
     check('words above the table name the best pick, with no cost claim in a new chat', bestText() === 'Best pick: Sonnet, medium' && q1('.relay-best').nextElementSibling === q1('.relay-grid'), bestText());
     var nowCell = cellByTitle('Opus, high');
     check('the current cell says now, with a dim dashed edge, not a white one', saysNow(nowCell) && !goldEdge(nowCell) && css(nowCell).borderTopStyle === 'dashed' && css(nowCell).boxShadow === 'none', css(nowCell).borderTopStyle + ' ' + css(nowCell).borderTopColor + ' ' + css(nowCell).boxShadow);
@@ -1230,7 +1231,7 @@
     check('Sonnet medium is marked current and still highlighted as the rec', cur.length === 1 && cur[0].title.indexOf('Sonnet, medium') === 0 && cur[0].classList.contains('relay-rec'), cur.map(function (b) { return b.title; }).join('|'));
     check('pick and current in one cell: the pick style and "now"', saysNow(cur[0]) && pickStyleProblems().length === 0, pickStyleProblems().join(' | '));
     var order = Array.prototype.slice.call(chipEl().children).map(function (e) { return e.className.replace('relay-row ', ''); }).join(',');
-    check('order: header, message, best pick, table, footer', order === 'relay-bar,relay-msg,relay-best,relay-grid,relay-foot', order);
+    check('order: header, message, best pick, table, watermark, footer', order === 'relay-bar,relay-msg,relay-best,relay-grid,relay-by,relay-foot', order);
     check('never sent', stats().sends === 0);
   };
 

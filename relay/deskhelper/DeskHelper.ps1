@@ -1008,6 +1008,7 @@ $script:titleFont = New-ChipFont 9 'Bold'
 $script:headFont = New-ChipFont 8.25
 $script:smallFont = New-ChipFont 8
 $script:footFont = New-ChipFont 7.5
+$script:creditFont = New-ChipFont 5.5
 $script:nowW = [System.Windows.Forms.TextRenderer]::MeasureText('now', $script:footFont).Width     # room kept for "now" in a cell
 $script:tip = New-Object System.Windows.Forms.ToolTip
 $script:tip.ShowAlways = $true          # the chip is never the active window
@@ -1227,6 +1228,11 @@ function New-Label([string]$text, $font, $color, [string]$align, [int]$x, [int]$
     return $l
 }
 
+# Rule 273: the watermark, a tiny line of its own; the caller puts it at the right, just above Info or the buttons.
+function New-Credit([int]$y) {
+    return (New-Label 'Built by Chirag' $script:creditFont $script:sui.dim 'MiddleRight' 0 $y ((Measure-W 'Built by Chirag' $script:creditFont) + (Px 4)) (Get-TextH $script:creditFont))
+}
+
 # A chip button, sized for its label but not yet placed. $b = @{ label; tag; primary; disabled; name }
 function New-ChipButton($b, $font, [int]$h) {
     $btn = New-Object System.Windows.Forms.Button
@@ -1262,6 +1268,7 @@ function Build-Chip($view, $maxRowW) {
     $atRight = @()          # the header's close button and the footer's Info button: placed once the width is known
     foreach ($row in @($view.rows)) {
         if ($row.table) { $y = Add-HeatTable $f $row.table $geo $pad $y; continue }
+        if ($row.kind -eq 'credit') { $l = New-Credit $y; $f.Controls.Add($l); $atRight += $l; $y += $l.Height; continue }
         $x = $pad
         $btns = @($row.buttons)
         if ($row.kind -eq 'header' -or $row.kind -eq 'footer') {
@@ -1745,6 +1752,7 @@ function Get-View {
         # v6: what the router cost (the only rupees left) and, behind "Info", everything else.
         if ($table -or $mp.picker -or $mp.router_short -or $mp.router_text -or ($sp -and $script:surface -ne 'code')) {
             $arrow = [char]0x25BE; if ($script:infoOpen) { $arrow = [char]0x25B4 }
+            $rows += @{ kind = 'credit' }
             $rows += @{ kind = 'footer'; text = [string]$mp.router_short; buttons = @(@{ label = ('Info ' + $arrow); tag = 'info'; primary = $false }) }
             if ($script:infoOpen) {
                 $lines = @()
@@ -2091,7 +2099,9 @@ function Build-Panel($f, $v, [int]$w) {
     $lab.Name = 'answer'
     $box.Controls.Add($lab)
     $f.Controls.Add($box)
-    $y += $boxH + (Px 6)
+    $y += $boxH + (Px 2)
+    $by = New-Credit $y; $by.Left = $w - $pad - $by.Width; $f.Controls.Add($by)
+    $y += $by.Height + (Px 2)
     $bx = $pad
     foreach ($b in @($v.buttons)) {
         $btn = New-ChipButton $b $script:font $bh
@@ -3153,7 +3163,8 @@ $script:memFoot.VisitedLinkColor = $script:sui.text
 $script:memFoot.UseMnemonic = $false
 $script:memFoot.TextAlign = 'MiddleLeft'
 
-foreach ($c in @($script:memBox, $script:memState, $script:memStart, $script:memList, $script:memFoot)) { $script:memForm.Controls.Add($c) }
+$script:memBy = New-Credit 0
+foreach ($c in @($script:memBox, $script:memState, $script:memStart, $script:memList, $script:memBy, $script:memFoot)) { $script:memForm.Controls.Add($c) }
 
 function Get-MemoryQuery { return ([string]$script:memBox.Text).Trim() }
 
@@ -3199,7 +3210,9 @@ function Set-MemoryLayout([int]$w, [int]$hMax) {
     while ($rows -gt 1 -and ($y + $rows * $script:memRowH + (Px 6) + $footH + $pad) -gt $hMax) { $rows-- }
     $script:memList.SetBounds($pad, $y, ($w - 2 * $pad), ($rows * $script:memRowH))
     $y += $rows * $script:memRowH + (Px 6)
-    $script:memFoot.SetBounds($pad, $y, ($w - 2 * $pad), $footH)
+    $byW = $script:memBy.Width
+    $script:memBy.SetBounds(($w - $pad - $byW), $y, $byW, $footH)
+    $script:memFoot.SetBounds($pad, $y, ($w - 2 * $pad - $byW), $footH)
     return ($y + $footH + $pad)
 }
 

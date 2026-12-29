@@ -99,6 +99,7 @@ body { background: var(--bg); color: var(--text); font: 16px/1.5 var(--font); }
 #bubble { position: fixed; z-index: 2147483620; width: 344px; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 18px; padding: 22px 24px 18px; box-shadow: 0 16px 50px rgba(0, 0, 0, 0.35); transition: top 0.35s ease, left 0.35s ease; }
 #arrow { position: absolute; width: 18px; height: 18px; background: inherit; transform: rotate(45deg); }
 #count { margin: 0; color: var(--muted); font-size: 14px; }
+.by { margin: 4px 0 0; color: var(--muted); font-size: 9px; text-align: right; }
 #bubble h1 { margin: 4px 0 6px; font-size: 25px; line-height: 1.2; text-wrap: balance; }
 #say { margin: 0; font-size: 17px; line-height: 1.45; }
 #say b { font-weight: 600; }
@@ -221,6 +222,7 @@ body { background: var(--bg); color: var(--text); font: 16px/1.5 var(--font); }
     </g>
   </svg>
   <div aria-live="polite" aria-atomic="true"><p id="count"></p><h1 id="head"></h1><p id="say"></p></div>
+  <p class="by">Built by Chirag</p>
   <div id="ready"></div>
   <div id="last" hidden>
     <p id="wait" role="status">Waiting for Relay to see it</p>

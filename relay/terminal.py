@@ -124,6 +124,7 @@ def pick_line(plan: dict, current: str | None, current_effort: str | None = None
         parts.append("To use it: " + "; ".join(steps) + " (this chat only).")
     elif model or cur:
         parts.append("You are on it.")
+    parts.append("Built by Chirag.")
     return " ".join(parts)
 
 

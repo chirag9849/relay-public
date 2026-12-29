@@ -1401,7 +1401,7 @@ class V41Tests(Base):
         self.set_draft(LONG_DRAFT)
         self.wait(lambda: self.table_up(), 20)
         self.assertEqual(self.chip_text(), "Relay | Best pick: Sonnet, medium | " + COST_SHORT, "the header, the best pick, the table and the footer: nothing else")
-        self.assertEqual(self.layout(), ["header", "best", "table", "footer"])
+        self.assertEqual(self.layout(), ["header", "best", "table", "credit", "footer"])
         texts = self.texts()
         self.assertIn(CROSS, texts)
         self.assertIn(INFO_CLOSED, texts)
@@ -1597,7 +1597,7 @@ class V41Tests(Base):
         self.press(label(cell(r, "sonnet", "medium")))
         self.wait(lambda: self.model_button() == "Model: Sonnet 5.5 Medium", 10)
         self.wait(lambda: "Switched from Opus" in self.chip_text() and label(cell(r, "sonnet", "medium"), current=True) in self.texts(), SWITCH_WAIT)
-        self.assertEqual(self.layout(), ["header", "notice", "best", "table", "footer"], "the notice sits above the best pick and the table")
+        self.assertEqual(self.layout(), ["header", "notice", "best", "table", "credit", "footer"], "the notice sits above the best pick and the table")
         texts = self.texts()
         self.assertEqual(len([t for t in texts if t.endswith("(now)")]), 1, "only the cell he is on is marked")
         for c in r["grid"]:
@@ -1793,7 +1793,7 @@ class V41Tests(Base):
         self.wait(lambda: self.helper_state()["tab"] == "code", 10)
         self.set_draft(LONG_DRAFT)
         self.wait(lambda: SPLIT_LINE in self.chip_text(), 20, "split line not shown")
-        self.assertEqual(self.layout(), ["header", "best", "table", "split", "add", "footer"])
+        self.assertEqual(self.layout(), ["header", "best", "table", "split", "add", "credit", "footer"])
         self.assertIn(SPLIT["adds"], self.chip_text(), "the button says what it will add")
         self.assertNotIn(SPLIT["text"], self.chip_text(), "the long split text is inside Info")
         tip = self.helper_state()["split_tip"]
@@ -1852,7 +1852,7 @@ class V41Tests(Base):
         self.start_helper()
         self.set_draft(LONG_DRAFT)
         self.wait(lambda: self.table_up(), 20)
-        self.assertEqual(self.layout(), ["header", "best", "table", "footer"], "helpers cannot run here: no split on the chip")
+        self.assertEqual(self.layout(), ["header", "best", "table", "credit", "footer"], "helpers cannot run here: no split on the chip")
         for gone in (SPLIT_LINE, SPLIT["text"], SPLIT["adds"], "Helpers run only"):
             self.assertNotIn(gone, self.chip_text())
         for button in ("Add to my message", "Copy"):
@@ -1941,7 +1941,7 @@ class CleanChipTests(Base):
         del r["router_cost"]["short"]
         self.show(r)
         self.assertEqual(self.chip_text(), "Relay | Best pick: Sonnet, medium", "no short from the server: the footer is only the Info button")
-        self.assertEqual(self.layout(), ["header", "best", "table", "footer"])
+        self.assertEqual(self.layout(), ["header", "best", "table", "credit", "footer"])
         self.open_info()
         self.assertIn("Each box: how sure Relay is · cost. 100 = Opus at your usual effort. Lower costs less.", self.chip_text())
         self.assertNotIn("from your ratings", self.chip_text())

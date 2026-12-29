@@ -36,6 +36,10 @@ class Case(T._Env):
     def setUp(self):
         super().setUp()
         self.calls, self.slept = [], []
+        # made-up answers take no time: with the real clock a busy PC made one "twice as slow" (Mac runner, 29 Dec 2026)
+        clock = mock.patch.object(fmu.time, "time", return_value=1_000_000.0)
+        clock.start()
+        self.addCleanup(clock.stop)
         self.wrong, self.broken, self.heads = {}, {}, {}
 
     def caller(self, prov, model, key, messages, *a, **k):

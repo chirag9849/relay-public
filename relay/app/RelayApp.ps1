@@ -122,6 +122,7 @@ if (-not $Shot) {
     <StackPanel x:Name="Body" Margin="20">
       <DockPanel Margin="2,0,0,14">
         <Image x:Name="Logo" Width="36" Height="36" Margin="0,0,12,0"/>
+        <TextBlock DockPanel.Dock="Right" Text="Built by Chirag" FontSize="9" Foreground="#96a0b6" VerticalAlignment="Bottom"/>
         <TextBlock Text="Relay" FontSize="26" FontWeight="Bold" VerticalAlignment="Center"/>
       </DockPanel>
       <Border Style="{StaticResource Card}">

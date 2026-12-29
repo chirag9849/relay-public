@@ -265,7 +265,7 @@ partial class Wizard
     void ShowWelcome()
     {
         Ui.Root = Root;
-        var title = Ui.Stack(Ui.T("Let's set up Relay", 30, "Text", true), Ui.T("Relay looks at each message you write to Claude and tells you which model to use. Your Claude plan then lasts longer.", 16).At(0, 4)).At(20, 0);
+        var title = Ui.Stack(Ui.T("Let's set up Relay", 30, "Text", true), Ui.T("Relay looks at each message you write to Claude and tells you which model to use. Your Claude plan then lasts longer.", 16).At(0, 4), Ui.T("Built by Chirag", 15, "Dim").At(0, 4)).At(20, 0);
         title.VerticalAlignment = VerticalAlignment.Center;
         var logo = Ui.Drawing("RelayLogo", 76, 76); logo.VerticalAlignment = VerticalAlignment.Top; logo.Margin = new Thickness(0, 4, 0, 0);
         var need = Ui.Stack(Ui.T("What you need", 17, "Text", true));

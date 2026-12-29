@@ -60,6 +60,8 @@
 }
 #relay-chip .relay-logo { flex: 0 0 auto; width: 14px; height: 14px; margin-right: -4px; display: block; pointer-events: none; }
 #relay-chip .relay-name { font: 11px/1 var(--sui-mono); text-transform: uppercase; letter-spacing: 0.06em; color: var(--sui-dim); }
+/* Rule 273: the watermark, on the right just above Info (or the box's buttons). */
+.relay-by { align-self: flex-end; padding: 0 12px 2px; font: 8px/1.2 var(--sui-mono); color: var(--sui-dim); opacity: 0.75; white-space: nowrap; pointer-events: none; }
 #relay-chip .relay-bar button.relay-x { margin-left: auto; flex: 0 0 auto; min-width: 24px; font-size: 16px; line-height: 1; text-align: center; cursor: pointer; }
 
 /* One panel, rows divided by hairlines (no stack of separate boxes). */
@@ -256,6 +258,7 @@
 #relay-memory .relay-mem-meta { margin-top: 1px; font: 400 11px/1.3 var(--sui-mono); color: var(--sui-dim); overflow-wrap: anywhere; }
 #relay-memory .relay-mem-snip { margin-top: 3px; font-size: 12.5px; color: #c9d0e0; overflow-wrap: anywhere; }
 #relay-memory .relay-mem-snip b { font-weight: 700; color: var(--sui-white); }
+#relay-memory .relay-mem-foot .relay-by { float: right; padding: 6px 0 0; }
 #relay-memory .relay-mem-foot { flex: 0 0 auto; padding: 6px 14px; border-top: 1px solid var(--sui-line); background: var(--sui-black); }
 #relay-memory button {
   max-width: 100%;
