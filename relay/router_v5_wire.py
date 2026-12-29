@@ -357,6 +357,8 @@ def refine(text: str, req: dict, rules_rec, options: dict, config: dict | None, 
         import orchestrate
         import router_v5 as r5
         raw, text = text, orchestrate.strip_added(text)
+        if not text.strip():
+            return same
         first = bool(req.get("first"))
         current = req.get("current") if req.get("current") in MODELS else None
         files = int(req.get("attachments") or 0)
@@ -403,19 +405,26 @@ def refine(text: str, req: dict, rules_rec, options: dict, config: dict | None, 
             ctx["force_model"] = chat["model"]
         if not followup and rules_model:
             ctx["force_model"] = rules_model
-        v5 = r5.pick(text, ctx)
-        if v5.get("mode") == "none":
-            same["info"] = {**same["info"], "reason": "no weights"}
-            return same
+
+        def choose(ctx):
+            v = r5.pick(text, ctx)
+            if v["mode"] != "none":
+                return v
+            # the public copy has no weights: the model asked for or read, with the rules' effort and sureness for it
+            m = ctx.get("force_model") or (ans or {}).get("model") or rules_model or v["model"]
+            o = options.get(m, {})
+            return {**v, "model": m, "effort": (ans or {}).get("effort") or o.get("effort") or v["effort"],
+                    "conf": o.get("conf") or 0.0, "enough_conf": o.get("conf") or 0.0, "mode": "rag" if ans else "lr"}
+        v5 = choose(ctx)
         escalated = False
         if (followup and not chat and rules_model and v5["enough_conf"] < float(cfg["enough_min"])
                 and RANK[v5["model"]] < RANK[rules_model]):
-            v5 = r5.pick(text, {**ctx, "force_model": rules_model})
+            v5 = choose({**ctx, "force_model": rules_model})
             escalated = True
         # the router sees only the short message: "does it work now?" inside a long job is not small talk
         floor = int(cfg.get("followup_floor_tokens") or 0)
         if followup and floor and v5["model"] == "haiku" and int(req.get("chat_tokens") or 0) >= floor:
-            v5 = r5.pick(text, {**ctx, "force_model": "sonnet"})
+            v5 = choose({**ctx, "force_model": "sonnet"})
             escalated = True
         if chat:
             v5 = {**v5, "enough_conf": chat["conf"][chat["model"]], "conf": chat["conf"][chat["model"]]}

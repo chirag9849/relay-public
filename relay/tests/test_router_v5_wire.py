@@ -129,9 +129,22 @@ class Wire(NoNet, unittest.TestCase):
             raise RuntimeError("x")
         r = W.refine(TEXT, FOLLOW, "sonnet", OPTIONS, CFG, rag_fn=boom)   # never raises
         self.assertEqual((r["router"], r["rec"], r["options"]), ("rules", "sonnet", OPTIONS))
+
+    def test_without_weights_everything_but_their_effort_still_counts(self):
+        """The public copy has no weights. It lost the named model, the class rules and the Code tab's paid reading with them
+        (29 Dec 2026)."""
+        def chat(model):
+            return lambda *a: ({"model": model, "conf": {"haiku": 0.2, "sonnet": 0.5, "opus": 0.95}, "stage": 1}, None)
+        cfg = {"router_v5": {**CFG["router_v5"], "code_followups": "chat"}}
+        web = {**OPENER, "surface": "extension"}
         with mock.patch.object(R5, "load_weights", return_value=None):
             r = W.refine(TEXT, FOLLOW, "sonnet", OPTIONS, CFG, rag_fn=rag_fail)
-        self.assertEqual(r["router"], "rules")
+            self.assertEqual((r["rec"], r["options"]), ("sonnet", OPTIONS))
+            self.assertEqual(W.refine("use opus: name three books", web, "sonnet", OPTIONS, CFG)["rec"], "opus")
+            r = W.refine(TEXT, FOLLOW, "sonnet", OPTIONS, cfg, chat_fn=chat("opus"))
+            self.assertEqual((r["rec"], r["options"]["opus"]), ("opus", {"conf": 0.95, "effort": "high"}))
+            r = W.refine(TEXT, {**FOLLOW, "chat_tokens": 90000}, "haiku", OPTIONS, CFG, rag_fn=rag_fail)
+            self.assertEqual(r["rec"], "sonnet")        # a long chat never drops to Haiku
 
     def test_disabled_gives_old_output(self):
         fn = rag_ok()

@@ -533,7 +533,7 @@ def cmd_claude_md_remove(a) -> int:
 
 # sections added after the first packs; an update keeps config.json, so an older one lacks them
 # switch: real steps for the switch question (5.2, rule 219); picker: the one fixed picker of the final version (rule 236)
-UPGRADE_SECTIONS = ("judge", "shared", "helpers", "switch", "picker", "claude_keep")
+UPGRADE_SECTIONS = ("judge", "shared", "helpers", "switch", "picker", "claude_keep", "claude_mem_full")
 # keys added later inside router_v5: added when missing, never changed (the values friends get from a new pack)
 ROUTER_V5_KEYS = {"send_private": False, "code_followups": "chat", "first_haiku_min": 0.92, "first_think": True,
                   "first_effort": {"haiku": "high"}}

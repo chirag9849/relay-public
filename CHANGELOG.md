@@ -11,6 +11,9 @@ run without a PIN.
   Relay skipped that check for a minute and guessed by simple rules. It now waits a little longer, asks again, and never skips
   the next message.
 - The simple rules now know that building a game or an app needs a stronger model than small talk.
+- Public copy: a model you name in your message ("use opus: ...") is now picked, the rules for kinds of work count, and the check of
+  follow-ups in the Code tab is used. All three were lost, because this copy comes without the learned weights.
+- Public copy: Relay no longer changes the claude-mem plugin's settings unless you switch that on.
 - On a Mac, the Relay window closes after it opens your browser or Terminal. It used to wait behind them and could stop with
   an error.
 
