@@ -6,6 +6,11 @@ run without a PIN.
 
 ## Unreleased
 
+## v0.4.12 - 2026-12-29 (Relay 6.0)
+- New: a hands-on tour shows you how to use Relay. The installer offers it on its last page, on Windows and Mac.
+- The Tour button on the Relay page opens the tour whenever you like.
+- Old code that nothing used any more is gone.
+
 ## v0.4.11 - 2026-12-29 (Relay 5.9)
 - Relay's helper for the Claude app for Windows needs much less of the processor: in most moments under 1% of one core, before
   about 2.8%. While nothing changes on the screen it takes one short look instead of reading everything again.

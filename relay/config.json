@@ -96,16 +96,6 @@
     "window_start": "2026-11-28T22:41:46+05:30",
     "week_total_inr": [400, 250]
   },
-  "effort_test": {
-    "_note": "One-week measurement of router_v5.opus_floor medium (owner switched it on 4 Dec 2026): records Opus picks of the kinds opus_floor_for lets run at medium, at medium and at high, with his dislike, the auto-judge and redos; changes no pick. Off: enabled false (the measuring only; opus_floor high undoes the change). Report and verdict: python eval/effort_test_report.py. See effort_test.py.",
-    "enabled": false,
-    "days": 7
-  },
-  "haiku_helpers": {
-    "_note": "One-week test (owner, 4 Dec 2026): a helper the hook would give Sonnet, with a clear brief that carries its own check, starts on Haiku; a Sonnet helper checks it (RELAY CHECK) and Sonnet redoes it on FAIL (SONNET REDO). Rule 137: Haiku never checks. No API call: helpers run in his Claude Code chats. Ends after 7 days, stops early at 30% redone. Off: enabled false. Report: python eval/haiku_helpers_report.py. See haiku_helpers.py.",
-    "enabled": false,
-    "days": 7
-  },
   "router_v5": {
     "_note": "Trained router v5 (owner approved 28 Nov 2026). Code tab follow-ups: v5 picks the model, from the chat itself (followup.py, 29 Nov: Haiku reads the last turns, about Rs 0.04, counted in api_budget; 'rag' is the older way with 8 examples; offline v5 when no key, no budget or a failure), never below Sonnet except a plain light message. Everywhere else the rules keep the model and v5 sets the effort. enough_conf below 0.9 never goes below the rules' model. enabled false gives the old behaviour exactly.",
     "enabled": true,

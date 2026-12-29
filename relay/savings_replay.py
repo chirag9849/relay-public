@@ -31,7 +31,7 @@ MIN_FULL = 20_000        # a smaller main-thread request is not a real full requ
 SUMMARY = 6000           # compaction summary output tokens
 MIN_SAVE = 20_000        # a compaction must shrink the context by at least this much
 COLD_S = 3600            # 1-hour cache
-# The Haiku-first test's own helpers (haiku_helpers.TAG, kept the same here so this file needs no other module): a
+# The ended Haiku-first test's own helpers, still in old transcripts: a
 # "RELAY CHECK <id>:" or "SONNET REDO <id>:" brief. Only the kind and the id are kept, never the brief's words.
 RELAY_TAG = re.compile(r"\A\s*(RELAY CHECK|SONNET REDO)\s+(h\d{8})\s*:", re.I)
 

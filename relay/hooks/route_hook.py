@@ -515,24 +515,6 @@ def apply_v5(text: str, req: dict, rec, options: dict, config: dict, sensitive: 
         return None
 
 
-def effort_trial(text: str, session, task, rec, options: dict, info: dict | None, category: str, config: dict | None,
-                 now: float | None, surface: str | None) -> None:
-    """effort_test.py, the one-week measurement of router_v5.opus_floor "medium" (switched on 4 Dec 2026): note a
-    possible redo of the chat's last measured turn, then record this turn when the rule lets its kind run at medium.
-    Changes no pick. Never raises."""
-    try:
-        import effort_test
-        if not effort_test.settings(config).get("enabled"):
-            return
-        if session:
-            effort_test.note_message(DATA_DIR, session, text, now)
-        test = effort_test.apply(text, rec, options, info, config, now, DATA_DIR, opus_floor_for)
-        if test:
-            effort_test.record(DATA_DIR, test, task, session, surface, category, text, now)
-    except Exception:
-        pass
-
-
 def surface_plan(req: dict, config: dict | None = None, now: float | None = None, smart=None) -> dict:
     """The pick for a message typed in the Brave extension or the desktop app (through the local server):
     the same rules as the hook, then Haiku for a first or unsure message. Returns
@@ -608,10 +590,6 @@ def surface_plan(req: dict, config: dict | None = None, now: float | None = None
                                          v5["info"], DATA_DIR)
         except Exception:
             pass
-    if req.get("log") and req.get("surface") != "code":
-        # The opus_floor "medium" measurement (effort_test.py) records a sent chat turn here; Code turns in the hook.
-        effort_trial(text, req.get("session"), out["task"], out["rec"], out["options"], out.get("v5"), category, config,
-                     now, str(req.get("surface") or "extension")[:20])
     return out
 
 
@@ -1043,10 +1021,6 @@ def _handle(payload: dict, now: float | None = None) -> str | None:
                                                   {"chat_tokens": usage.get("context") or 0}, config)
     except Exception:
         pass
-    if not is_test and mode != "claude":
-        # The opus_floor "medium" measurement (effort_test.py): his message may be a redo of the last measured turn,
-        # and this turn may be one. Recorded here for every Code turn, so the chip's /route call never records it again.
-        effort_trial(text, session, task, turn_model or plan_rec, options, v5_info, category, config, now, "code")
     if task and not is_test:
         record_pick(learn, task, text, now, mode, turn_model, ask, plan_rec, options, config)
     if mode not in MODES and code_chip_active(config):
@@ -1149,6 +1123,12 @@ def log_failure(exc: BaseException, data_dir: Path | None = None) -> None:
 
 
 def main() -> int:
+    try:   # rule 269: no start gate hooks while Relay is stopped (the file is there only once the gate was used)
+        if (DATA_DIR / "pc_load.json").exists():
+            import pc_load
+            pc_load.drop_if_stopped()
+    except Exception:
+        pass
     try:
         raw = sys.stdin.buffer.read().decode("utf-8", "replace")
         payload = json.loads(raw.lstrip("﻿") or "{}")

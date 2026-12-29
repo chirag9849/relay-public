@@ -8,6 +8,8 @@ Python standard library only. Listens on 127.0.0.1 only (never on the network).
 
 Endpoints:
   GET  /            the chat page (web/index.html)
+  GET  /tour        the first-use tour (web/tour.html), with the extension's own scripts filled in
+  GET  /api/tour    {seen, paused, parts}: when /route last gave a pick (0 = not since the start), for the tour's last step
   GET  /api/status  JSON from Relay.status()
   POST /api/chat    JSON {messages, tier, private, think}; answer streamed as Server-Sent Events
   GET  /v1/models   OpenAI-compatible model list (relay-auto, relay-private) for Open WebUI
@@ -32,6 +34,8 @@ Endpoints:
   GET  /api/update -> {installed, newest, whats_new, can_update, page, updating} (update_notice.py): the Relay
        page or the extension, gated as GET /api/pause.
   POST /api/update  install it, as the Relay window's Update button does: the Relay page only.
+  POST /load/pre, /load/post   Claude Code's own http hooks around a shell command (pc_load.py, rule 269): always 200, never
+       a decision; a heavy command may wait here while the PC is full. GET /load/status -> settings, load, last 7 days.
   The three v3 endpoints answer only requests from 127.0.0.1 whose Origin is absent (a local helper) or is
   chrome-extension://<config extension.ext_id> (the Brave extension); any other Origin gets 403. CORS headers
   are sent for that one origin only.
@@ -79,6 +83,7 @@ picker.TOTAL_S = 4.8             # the chips wait 6 s for /route; the hooks' own
 picker.HAIKU_S = 3.2
 picker.LATE_S = 12.0             # an Opus answer too late for the chip is kept for its next ask
 INDEX_PATH = ROOT / "web" / "index.html"
+TOUR_PATH = ROOT / "web" / "tour.html"
 
 MAX_BODY = 2 * 1024 * 1024          # requests larger than this are refused
 DRAIN_LIMIT = 16 * 1024 * 1024      # read and discard up to this much of a refused body
@@ -98,12 +103,14 @@ V3_PATHS = {"/route": "_route", "/handover": "_handover", "/event": "_event",
             "/free_brain": "_free_brain",         # rule 238: the free brain's decision; refused while paused too
             "/humanize/job": "_humanize_job_post", "/humanize/state": "_humanize_state",     # rule 247
             "/humanize/result": "_humanize_result_post",
+            "/load/pre": "_load_pre", "/load/post": "_load_post",   # rule 269: the start gate (pc_load.py)
             "/api/update": "_update_post"}
 V3_GET_PATHS = {"/api/update": "_update_get",     # the gate of /api/pause: the Relay page or the extension
                 "/draft": "_draft_get", "/api/pause": "_pause_get", "/rating_due": "_rating_due",
                 "/api/picker": "_picker_get", "/api/profile_text": "_profile_text_get",   # v4: same origin rule as the POSTs
                 "/memory/status": "_memory_status", "/memory/search": "_memory_search",   # J22: Relay Memory from the chip
-                "/humanize/job": "_humanize_job_get", "/humanize/result": "_humanize_result_get"}
+                "/humanize/job": "_humanize_job_get", "/humanize/result": "_humanize_result_get",
+                "/load/status": "_load_status"}
 MEMORY_MISSING = {"ok": False, "why": "not_installed"}       # no chatsearch_bridge.py here (a friend pack)
 # The search words (and Humanize job ids) never reach a log line: everything after "?" up to the request line's " HTTP/" or its closing
 # quote is hidden, apostrophes and quotes inside the words included (the J22 review: it stopped at an apostrophe).
@@ -118,6 +125,7 @@ CROSS_SITE = {"cross-site", "same-site"}
 CHAT_TURN_MAX_BODY = 512 * 1024     # one finished Chat tab turn
 # While paused these POSTs still get their own quiet answer; every other one is refused (rule 202).
 PAUSED_OK = {"/route", "/api/pause", "/api/resume", "/draft", "/sent", "/turn_done", "/chat_turn", "/ext_hello",
+             "/load/pre", "/load/post",  # paused: the command runs at once
              "/api/update"}             # his own click, as the Relay window's Update button, which pause does not stop
 DRAFT_SECONDS = 120                  # a draft expires after this long (memory only, never written anywhere)
 DRAFT_MAX_CHARS = 20000
@@ -566,6 +574,8 @@ class RelayHandler(BaseHTTPRequestHandler):
         readable = 1 if pasted.strip() and len(pasted) >= req["pasted_chars"] and req["attachments"] else 0
         with picker.pinned(kind, req["attachments"] - readable):
             plan = self.server.route_plan(req)
+        if not plan.get("paused"):
+            self.server.last_route = self.server.clock()
         if picker.fixed():
             plan.pop("picker", None)     # one picker (rule 236): without the field neither chip shows the picker buttons
         else:
@@ -945,12 +955,45 @@ class RelayHandler(BaseHTTPRequestHandler):
         else:
             self._error(409, "there is nothing to update from here")
 
+    # ---- the start gate (pc_load.py, rule 269): Claude Code's http hooks ask before and after a shell command. Every
+    # answer is 200 with {} or a note, never a decision, so a command is never blocked and his permission rules stand.
+
+    def _load_call(self, what: str):
+        client = (self.headers.get(MEMORY_CLIENT_HEADER) or "").strip().lower()
+        if client != "claude-code" or self.headers.get("Origin") is not None:
+            self._error(403, "this request is not allowed (only Claude Code's own hooks)")
+            return
+        body = self._read_json_body(DRAIN_LIMIT)     # the "after" call carries the command's whole output
+        answer = {}
+        try:
+            if isinstance(body, dict) and not pause_mod.is_paused(self.server.clock(), self.server.data_dir):
+                answer = getattr(self.server.load_gate(), what)(body)
+        except Exception:
+            answer = {}                 # a fault here must never hold a command back
+        self._send_json(200, answer)
+
+    def _load_pre(self):
+        self._load_call("pre")
+
+    def _load_post(self):
+        self._load_call("post")
+
+    def _load_status(self):
+        try:
+            self._send_json(200, self.server.load_gate().status())
+        except ImportError:             # a copy without pc_load.py (a friend pack)
+            self._send_json(200, {"settings": {"mode": "off"}, "why": "not_installed"})
+
     # ---- routes
 
     def do_GET(self):
         path = urlsplit(self.path).path
         if path in ("/", "/index.html"):
-            self._safely(self._index)
+            self._safely(lambda: self._page(self.server.index_path))
+        elif path == "/tour":
+            self._safely(lambda: self._page(TOUR_PATH))
+        elif path == "/api/tour":
+            self._safely(self._tour_state)
         elif path == "/api/status":
             self._safely(self._status)
         elif path == "/v1/models":
@@ -988,9 +1031,11 @@ class RelayHandler(BaseHTTPRequestHandler):
         else:
             self._safely(lambda: self._error(405, "method not allowed"))
 
-    def _index(self):
+    def _page(self, file):
         try:
-            html = Path(self.server.index_path).read_text(encoding="utf-8")
+            # the tour runs the shipped chip: /*ext:content.js*/ is that file's text
+            html = re.sub(r"/\*ext:([a-z]+\.(?:css|js|json))\*/", lambda m: (ROOT / "ext" / m[1]).read_text(encoding="utf-8"),
+                          Path(file).read_text(encoding="utf-8"))
         except OSError as e:
             self._error(500, f"cannot read the page file: {e}")
             return
@@ -1004,6 +1049,14 @@ class RelayHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Security-Policy", csp_for(html))
         self.end_headers()
         self.wfile.write(data)
+
+    def _tour_state(self):
+        try:
+            parts = json.loads((Path(self.server.data_dir) / "parts.json").read_text(encoding="utf-8-sig"))["parts"]
+        except (OSError, ValueError, KeyError, TypeError):
+            parts = None                 # an install without the file has every part
+        self._send_json(200, {"seen": self.server.last_route, "parts": parts if isinstance(parts, dict) else None,
+                              "paused": pause_mod.is_paused(self.server.clock(), self.server.data_dir)})
 
     def _status(self):
         try:
@@ -1256,6 +1309,7 @@ class RelayHTTPServer(ThreadingHTTPServer):
         self.plan_fn = None              # callable(req) -> plan dict
         self.handover_fn = None          # callable(conversation) -> str | None
         self.ext_id = None               # the extension's id; None = read config.json
+        self.last_route = 0              # when /route last gave a pick, for the tour's last step: a time, never the text
         self.route_cache = {}
         self._route_lock = threading.Lock()
         self.sent_inline = False         # link a /sent pick in the request thread (tests)
@@ -1272,7 +1326,16 @@ class RelayHTTPServer(ThreadingHTTPServer):
         self._update_run = None          # the updater started from the page
         self.free_answer = None          # rule 237: a free_answer.Answerer; None = made on first use (tests inject)
         self._free_lock = threading.Lock()
+        self._gate = None                # rule 269: a pc_load.Gate, made on first use (tests inject)
+        self._gate_lock = threading.Lock()
         super().__init__(address, RelayHandler)
+
+    def load_gate(self):
+        with self._gate_lock:
+            if self._gate is None:
+                import pc_load
+                self._gate = pc_load.Gate(self.data_dir)
+            return self._gate
 
     def free_answerer(self):
         with self._free_lock:
@@ -2055,6 +2118,16 @@ def _port_in_use(err: OSError) -> bool:
     return err.errno in (errno.EADDRINUSE, errno.EACCES) or getattr(err, "winerror", None) in (10048, 10013)
 
 
+def _load_hooks(port) -> None:
+    """Rule 269: the start gate's hooks stand in Claude Code's settings only while this server runs (pc_load.py)."""
+    try:
+        import pc_load
+        pc_load.follow_server(port, DATA_DIR)
+    except Exception as e:              # a copy without pc_load.py, or a settings file that cannot be changed
+        if not isinstance(e, ImportError):
+            print(f"Start gate: hooks left as they are ({type(e).__name__}).", file=sys.stderr)
+
+
 def main(argv=None, relay_factory=None) -> int:
     for stream in (sys.stdout, sys.stderr):
         try:
@@ -2125,11 +2198,13 @@ def main(argv=None, relay_factory=None) -> int:
     print(f"Relay is running at {url}  (press Ctrl+C to stop)", flush=True)
     if not args.no_browser:
         threading.Timer(0.5, lambda: webbrowser.open(url)).start()
+    _load_hooks(real_port)
     try:
         httpd.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:
         print("Relay stopped.")
     finally:
+        _load_hooks(None)
         httpd.server_close()
     return 0
 

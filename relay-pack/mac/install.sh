@@ -769,5 +769,9 @@ else
 fi
 has_part browser && say "Humanize: click it under a Claude answer and your own ChatGPT makes it sound human."
 if [ -n "$LATER" ]; then printf '\nWhen you have time:\n%s' "$LATER"; fi
+if has_part browser && [ "$NO_START" = 0 ]; then
+  printf '\n%sTake the 2-minute tour:%s http://127.0.0.1:8765/tour\n' "$BOLD" "$PLAIN"
+  offer_page http://127.0.0.1:8765/tour
+fi
 bar "$GREEN"
 exit 0

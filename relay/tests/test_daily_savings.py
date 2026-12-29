@@ -445,10 +445,10 @@ class HaikuFirst(Base):
             plain = self.run_it(keep_haiku_helpers=True)["total"]
         self.assertLess(plain["base_usd"], kept["base_usd"])
 
-    def test_the_tag_pattern_is_the_hooks_own(self):
-        import haiku_helpers
-        self.assertEqual(SR.RELAY_TAG.pattern, haiku_helpers.TAG.pattern)
-        self.assertEqual(SR.RELAY_TAG.flags, haiku_helpers.TAG.flags)
+    def test_rows_of_the_ended_test_are_still_read(self):
+        Path(self.tmp, "haiku_helpers.jsonl").write_text('{"event": "haiku"}\nnot json\n[1]\n', encoding="utf-8")
+        with mock.patch.object(DS.budget, "data_dir", return_value=Path(self.tmp)):
+            self.assertEqual(DS.haiku_rows(), [{"event": "haiku"}])
 
     def test_no_brief_words_are_kept(self):
         self.setup_task()
@@ -461,7 +461,7 @@ class FreeBlocks(HaikuFirst):
     # HaikuFirst's own tests run once, in HaikuFirst; only its setup is shared here
     test_baseline_is_one_opus_helper_and_relay_pays_haiku_check_and_redo = test_the_saving_can_be_below_zero = None
     test_the_haiku_pass_is_lifted_even_when_haiku_helpers_are_left_alone = None
-    test_the_tag_pattern_is_the_hooks_own = test_no_brief_words_are_kept = None
+    test_rows_of_the_ended_test_are_still_read = test_no_brief_words_are_kept = None
 
     def est(self, **kw):
         d = {"generated_at": "2026-12-13T10:00:00+05:30", "samples": {"chat": 120, "code": 80},

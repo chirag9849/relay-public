@@ -45,7 +45,7 @@ else
 fi
 
 missing=""
-for f in relay.py server.py mcp_server.py router_v5.py config.json hooks/route_hook.py hooks/turn_done_hook.py pause.py bin/relay bin/relay-python web/index.html; do
+for f in relay.py server.py mcp_server.py router_v5.py config.json hooks/route_hook.py hooks/turn_done_hook.py pause.py bin/relay bin/relay-python web/index.html web/tour.html; do
   [ -e "$TARGET/$f" ] || missing="$missing $f"
 done
 [ -z "$missing" ] && row PASS "Files" "Relay's files are in $TARGET" || row FAIL "Files" "missing:$missing"

@@ -16,7 +16,7 @@ Method (the replay in savings_replay.py, which was copied from eval/levers_engin
     (main thread on BASE main), helpers (subagents on BASE helpers), window (compaction only at window_k), effort.
     Only cheaper models are moved up; anything dearer stays. A built-in helper that defaults to Haiku and ran on it
     stays on Haiku (its type comes from its .meta.json). The split depends on this order.
-  - the Haiku-first test (haiku_helpers.py, 4 Dec 2026): a "RELAY CHECK" or "SONNET REDO" helper is dropped from the
+  - the Haiku-first test (4 Dec 2026; its code went on 29 Dec, past rows still count): a "RELAY CHECK" or "SONNET REDO" helper is dropped from the
     base (default Claude would not have run it) and keeps its real cost on Relay's side; the Haiku first pass counts
     once, as one helper on BASE helpers (mark_relay_helpers). The saving on such a task can be below zero.
   - window: a recorded compaction that fired below KEEP_FRACTION of the base window is one the default would not
@@ -106,12 +106,21 @@ HAIKU_FIRST_MATCH_S = 600   # a Haiku-first helper's first request comes this so
 
 
 def haiku_rows():
-    """The Haiku-first test's records (haiku_helpers.jsonl: time, id, event, length; no brief text); [] when none."""
+    """The ended Haiku-first test's records (haiku_helpers.jsonl: time, id, event, length; no brief text); [] when
+    none."""
+    rows = []
     try:
-        import haiku_helpers
-        return haiku_helpers.read_rows(budget.data_dir())
-    except Exception:
-        return []
+        with open(budget.data_dir() / "haiku_helpers.jsonl", encoding="utf-8") as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(r, dict):
+                    rows.append(r)
+    except OSError:
+        pass
+    return rows
 
 
 def mark_relay_helpers(convs, rows=None):

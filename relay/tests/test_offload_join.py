@@ -258,6 +258,7 @@ KNOWN_NET = {
     "learning_switch.py": {"refresh"},
     "message_share.py": {"_post"},
     "offload.py": {"_http", "_http.cut"},
+    "pc_load.py": {"is_running"},           # rule 269: tries to take a port of this PC to see if it is in use; sends nothing
     "relay.py": {"_open", "_ask_once"},     # _ask_once: this PC only, a closed-port look before _open; it sends nothing
     "server.py": {"RelayHTTPServer.server_bind", "RelayHTTPServer6"},
     "shared_learning.py": {"SharedLearning.__init__", "SharedLearning.sync", "SharedLearning.sync_savings",

@@ -954,10 +954,14 @@ partial class Wizard
         var tick = Ui.Drawing("BigTick", 116, 116);
         var body = Ui.Stack(Ui.Columns("a 1", tick, head), ((FrameworkElement)cards)).At(56, 44, 56, 10);
         if (left.Count > 0) ((FrameworkElement)cards).Margin = new Thickness(0, 34, 0, 0); else ((FrameworkElement)cards).At(0, 34);
-        var open = Ui.Button(new Btn("open_relay", "Open Relay", () => OpenRelay(target)), "EndPrimary");
+        // the tour is for a first install with a part that shows Relay's box; Relay itself serves the page, so it must be running
+        bool tour = !update && !(partsOff.Contains("browser") && partsOff.Contains("desk")) && !m.Items("checks").Any(c => c.S("id") == "server" && c.S("status") != "OK");
+        var open = Ui.Button(new Btn("open_relay", "Open Relay", () => OpenRelay(target)), tour ? "EndSecondary" : "EndPrimary");
         var close = Ui.Button(new Btn("close", "Close", Close), "EndSecondary");
-        close.IsDefault = true;
-        ShowFull("done", "GreenBg", body, open, close);
+        if (!tour) { close.IsDefault = true; ShowFull("done", "GreenBg", body, open, close); return; }
+        var take = Ui.Button(new Btn("tour", "Take the 2-minute tour", () => Open("http://127.0.0.1:8765/tour")), "EndPrimary");
+        take.IsDefault = true;
+        ShowFull("done", "GreenBg", body, take, open, close);
     }
 
     /// What is not done yet, in plain words: name and next step. Nothing here changes the verdict.

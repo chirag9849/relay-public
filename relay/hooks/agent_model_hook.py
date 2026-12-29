@@ -6,10 +6,6 @@
 3. No model, or "inherit": the helper gets "sonnet".
 4. Explicit "opus": only changed to "sonnet" when level.read() says the brief is specified, level 1 or 2 and not
    risky. A brief that starts with "OPUS NEEDED:" always keeps Opus. level.py missing or any error: left alone.
-5. The one-week Haiku-first test (haiku_helpers.py, config haiku_helpers.enabled, 4 Dec 2026): a helper that step 3
-   or 4 would give Sonnet goes to Haiku when its brief is clear and carries its own check; "RELAY CHECK <id>:" and
-   "SONNET REDO <id>:" helpers always run on Sonnet. No API call.
-
 6. Free offload push (offload.push, owner's own copy only, 13 Dec 2026; config offload.helper_redirect, default
    true): a helper whose whole brief is one fitting pure-compute task (a summary, translation, conversion, rewrite,
    extraction, test data, docstring, regex or error explanation, with its data in the brief) that passes Relay's
@@ -27,7 +23,7 @@
 The output has updatedInput (the complete input) and no permissionDecision, so his permission prompts are not
 skipped; only step 6 denies, and only to send the work to `offload`. Fails open: any error prints nothing and exits 0. Standard library only, well under 3 s.
 Config switch: config.json helpers.model_hook (default true), read on every run. helpers.rewrite false (24 Dec 2026):
-the hook never changes a call (steps 3 to 5 and 7 are off), only step 6 may stop one. Claude Code's auto mode refuses
+the hook never changes a call (steps 3, 4 and 7 are off), only step 6 may stop one. Claude Code's auto mode refuses
 a call that a hook changed after it was reviewed.
 Log: data/helper_model.jsonl (RELAY_DATA_DIR honoured), counts only: time, type, from, to, reason. No prompt text.
 """
@@ -177,54 +173,7 @@ def _level(prompt: str, cfg: dict):
         return None
 
 
-def _haiku_mod():
-    if str(RELAY_DIR) not in sys.path:
-        sys.path.insert(0, str(RELAY_DIR))
-    import haiku_helpers
-    return haiku_helpers
-
-
-def _haiku_first(ti: dict, label: str, model_from: str, cfg: dict):
-    """The one-week Haiku-first test (haiku_helpers.py, config haiku_helpers.enabled): a helper that would go to
-    Sonnet and has a clear brief with its own check goes to Haiku, and the main chat is told to have Sonnet check it.
-    None when it is off, not eligible, or anything fails (then the helper goes to Sonnet as before)."""
-    if KEEP.search(str(ti.get("description") or "")) or KEEP.search(str(ti.get("prompt") or "")[:600]):
-        return None                         # judging, grading, review: never Haiku (rule 137)
-    try:
-        res = _haiku_mod().start_haiku(ti, label, model_from, cfg)
-    except Exception:
-        return None
-    if not res:
-        return None
-    new, text = res
-    out = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": new, "additionalContext": text},
-           "systemMessage": "Relay: this helper runs on Haiku (one-week test); a Sonnet helper checks it before use."}
-    return out, {"type": label, "from": model_from, "to": "haiku", "reason": "haiku_first_test"}
-
-
-def _haiku_tag(ti: dict, label: str, cfg: dict):
-    """A "RELAY CHECK <id>:" or "SONNET REDO <id>:" helper of that test always runs on Sonnet (rule 137: Haiku never
-    decides what is good or bad). None when the test is off or the brief has no tag."""
-    try:
-        hh = _haiku_mod()
-        if not hh.settings(cfg).get("enabled"):
-            return None
-        tag = hh.tag_of(str(ti.get("prompt") or ""))
-        if not tag:
-            return None
-        was = str(ti.get("model") or "inherit")
-        new = hh.force_sonnet(ti, label)
-        if tag[0] == "redo":
-            hh.maybe_stop(cfg)
-    except Exception:
-        return None
-    rec = {"type": label, "from": was, "to": "sonnet", "reason": "haiku_test_" + tag[0]}
-    if was.lower() == "sonnet":
-        return None, rec
-    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": new}}, rec
-
-
-RELAY_KEEP = re.compile(r"^\s*(?:RELAY KEEP:|RELAY CHECK\b|SONNET REDO\b)", re.I)   # kept, and the Haiku test's tags
+RELAY_KEEP = re.compile(r"^\s*(?:RELAY KEEP:|RELAY CHECK\b|SONNET REDO\b)", re.I)   # kept, and the ended Haiku test's tags
 REDIRECT_KINDS = ("summarize", "translate", "convert", "rewrite", "extract", "test_data", "docstring", "regex",
                   "explain_error")
 REDIRECT_MIN_DATA = 80          # characters of data after the instruction: a brief with no data is not compute
@@ -386,9 +335,6 @@ def decide(event: dict, cfg: dict) -> tuple[dict | None, dict | None]:
         return redirect
     if not rewrites(cfg):
         return None, None
-    tagged = _haiku_tag(ti, stype or "general-purpose", cfg)
-    if tagged is not None:
-        return tagged
     model = str(ti.get("model") or "").strip()
     low = model.lower()
     if low and low != "inherit" and "opus" not in low:
@@ -398,9 +344,6 @@ def decide(event: dict, cfg: dict) -> tuple[dict | None, dict | None]:
                       "reason": "owner_named_model"}
     label = stype or "general-purpose"
     if not low or low == "inherit":
-        haiku = _haiku_first(ti, label, model or "inherit", cfg)
-        if haiku:
-            return haiku
         new = dict(ti)
         new["model"] = "sonnet"
         out = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": new}}
@@ -414,9 +357,6 @@ def decide(event: dict, cfg: dict) -> tuple[dict | None, dict | None]:
     if not (isinstance(lv, dict) and lv.get("specified") is True and lv.get("risky") is False
             and isinstance(lv.get("level"), int) and lv["level"] <= 2):
         return None, {"type": label, "from": model, "to": model, "reason": "level_keeps_opus"}
-    haiku = _haiku_first(ti, label, model, cfg)
-    if haiku:
-        return haiku
     new = dict(ti)
     new["model"] = "sonnet"
     out = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": new, "additionalContext": NOTE},
@@ -436,6 +376,13 @@ def log(rec: dict) -> None:
 
 
 def main() -> None:
+    try:   # rule 269: no start gate hooks while Relay is stopped (the file is there only once the gate was used)
+        if (Path(os.environ.get("RELAY_DATA_DIR") or RELAY_DIR / "data") / "pc_load.json").exists():
+            sys.path.insert(0, str(RELAY_DIR))
+            import pc_load
+            pc_load.drop_if_stopped()
+    except Exception:
+        pass
     try:
         event = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace") or "{}")  # not the console's code page: the prompt goes back
         cfg = _config()
