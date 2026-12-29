@@ -4,7 +4,7 @@
  * uses the same values.
  */
 #relay-chip, .relay-human, .relay-gpt, .relay-gpt-line { --sui-dim: #96a0b6; }
-#relay-chip, .relay-human, .relay-gpt, .relay-gpt-line, #relay-dock, #relay-memory, #relay-free, .relay-hz-btn {
+#relay-chip, .relay-human, .relay-hz-btn, .relay-gpt, .relay-gpt-line, #relay-dock, #relay-memory, #relay-free {
   --sui-black: #040509;
   --sui-blue: #1e6cff;
   --sui-white: #eef2fa;
