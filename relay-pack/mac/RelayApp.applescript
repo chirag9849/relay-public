@@ -44,13 +44,15 @@ end canUpdate
 repeat
 	set pauseLabel to "Pause Relay"
 	if isPaused() then set pauseLabel to "Start Relay"
-	set items_ to {"Open chat", pauseLabel, "Check Relay", "Change API key", "Free models on/off", "Free model key", "Browsers"}
+	set items_ to {"Open chat", "Take the tour", pauseLabel, "Check Relay", "Change API key", "Free models on/off", "Free model key", "Browsers"}
 	if canUpdate() then set end of items_ to "Update Relay"
 	set picked to choose from list items_ with title "Relay" with prompt (statusLine()) OK button name "Go" cancel button name "Close"
 	if picked is false then exit repeat
 	set choice to item 1 of picked
 	if choice is "Open chat" then
 		open location chatUrl
+	else if choice is "Take the tour" then
+		open location chatUrl & "/tour"
 	else if choice is "Update Relay" then
 		-- in Terminal, so every step shows; the update rebuilds this app, so this window closes first.
 		-- 'open' hands the file to Terminal without Apple Events, so macOS asks for no "control Terminal" permission.

@@ -8,7 +8,8 @@ run without a PIN.
 
 ## v0.4.12 - 2026-12-29 (Relay 6.0)
 - New: a hands-on tour shows you how to use Relay. The installer offers it on its last page, on Windows and Mac.
-- The Tour button on the Relay page opens the tour whenever you like.
+- "Take the tour" in the Relay window (Windows and Mac) and on the Relay page opens it whenever you like.
+- Fixed: the Relay window's Browsers list works when you have more than one browser.
 - Old code that nothing used any more is gone.
 
 ## v0.4.11 - 2026-12-29 (Relay 5.9)

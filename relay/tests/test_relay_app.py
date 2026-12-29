@@ -137,6 +137,13 @@ class RelayAppTests(unittest.TestCase):
         self.assertIn("Relay is not running", got["texts"])
         self.assertEqual(got["action"], "start")
 
+    def test_the_tour_button_opens_the_tour_and_shows_only_while_relay_runs(self):
+        got = self.shot("Tour")
+        self.assertIn("[Take the tour]", got["texts"])
+        self.assertEqual(got["opened"], ["http://127.0.0.1:8765/tour"])
+        self.checks([(i, "NOT YET" if i == "server" else s, n) for i, s, n in CHECKS])
+        self.assertNotIn("[Take the tour]", self.shot()["texts"])
+
     def test_opened_before_the_server_is_up_it_starts_it_and_looks_again(self):
         # Windows runs the Startup shortcuts last; a window opened earlier must not stay on "not running".
         # no VBScript: the window runs pythonw.exe (pythonw.path) on server.py itself; this stand-in only leaves a file
@@ -375,11 +382,12 @@ class RelayAppTests(unittest.TestCase):
             "import json, sys\n"
             "if 'list' in sys.argv:\n"
             "    print(json.dumps([{'id': 'brave', 'name': 'Brave', 'other': 1, 'profiles': [\n"
-            "        {'folder': 'Default', 'name': 'Default', 'state': 'seen'}, {'folder': 'P1', 'name': 'Work', 'state': 'no'}]}]))\n"
+            "        {'folder': 'Default', 'name': 'Default', 'state': 'seen'}, {'folder': 'P1', 'name': 'Work', 'state': 'no'}]},\n"
+            "        {'id': 'edge', 'name': 'Edge', 'other': 0, 'profiles': [{'folder': 'Default', 'name': 'Default', 'state': 'no'}]}]))\n"
             "else:\n"
             "    print(json.dumps({'ok': True, 'copied': True, 'steps': ['open', '1. Turn on Developer mode.']}))\n", encoding="ascii")
         got = self.shot("Browser:brave|Default")
-        for what in ("Brave - Work", "Seen", "Not yet", "Add again", "<TextBox BrowserSteps>"):
+        for what in ("Brave - Work", "Edge", "Seen", "Not yet", "Add again", "<TextBox BrowserSteps>"):
             self.assertIn((what, "shown"), self.measured(got))
 
     def test_an_update_while_it_runs_can_be_read(self):

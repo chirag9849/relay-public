@@ -130,6 +130,15 @@ if (-not $Shot) {
           </StackPanel>
         </DockPanel>
       </Border>
+      <Border x:Name="TourCard" Style="{StaticResource Card}" Visibility="Collapsed">
+        <DockPanel>
+          <Button x:Name="Tour" DockPanel.Dock="Right" Content="Take the tour" Style="{StaticResource Blue}" Margin="12,0,0,0"/>
+          <StackPanel VerticalAlignment="Center">
+            <TextBlock Text="How to use Relay" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap"/>
+            <TextBlock Text="Try everything yourself in 2 minutes." Foreground="#96a0b6" FontSize="13" TextWrapping="Wrap"/>
+          </StackPanel>
+        </DockPanel>
+      </Border>
       <Border x:Name="VersionCard" Style="{StaticResource Card}">
         <StackPanel>
           <DockPanel>
@@ -201,7 +210,7 @@ if (-not $Shot) {
 '@
 $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
 $ui = @{}
-foreach ($n in 'Body', 'Dot', 'Status', 'StatusNote', 'Power', 'VersionCard', 'Version', 'VersionNote', 'Update', 'Lines', 'Again', 'Memory', 'MemoryNote', 'SetupNote', 'Rows', 'PartsBox', 'PartsNote', 'PartRows',
+foreach ($n in 'Body', 'Dot', 'Status', 'StatusNote', 'Power', 'TourCard', 'Tour', 'VersionCard', 'Version', 'VersionNote', 'Update', 'Lines', 'Again', 'Memory', 'MemoryNote', 'SetupNote', 'Rows', 'PartsBox', 'PartsNote', 'PartRows',
     'BrowsersCard', 'BrowsersNote', 'BrowserRows', 'BrowserSteps', 'FreeCard', 'FreeToggle', 'FreeState', 'FreeNote', 'FreeKeyOpen', 'FreeKeyBox', 'FreeMoved', 'FreeSignUp', 'FreeSkip', 'FreeKey', 'FreeKeySave', 'FreeKeyNote') { $ui[$n] = $win.FindName($n) }
 $ico = Join-Path $PSScriptRoot 'relay.ico'
 if (Test-Path -LiteralPath $ico) {
@@ -295,6 +304,7 @@ function Show-Status {
     elseif ($server.status -ne 'OK') { & $set 'Relay is not running' '' $Warn 'Start' 'start' }
     elseif ($todo.Count) { & $set 'Relay needs attention' 'See the list below.' $Warn 'Pause' 'toggle' }
     else { & $set 'Relay is working' $(if ($HasUpdates -and $script:state -eq 'ok') { 'Activated on this PC' } else { '' }) $Green 'Pause' 'toggle' }
+    $ui.TourCard.Visibility = $(if ($script:action -eq 'toggle' -and $server.status -eq 'OK') { 'Visible' } else { 'Collapsed' })   # the server serves the tour
     if ($ui.Power.Content -eq 'Pause') { $ui.Power.ToolTip = 'Relay does nothing until you press Start' } else { $ui.Power.ToolTip = $null }
 }
 
@@ -555,7 +565,7 @@ $script:browserUntil = $null; $script:browserPolled = [DateTime]::MinValue
 function Show-Browsers([string]$Text) {
     $ui.BrowserRows.Children.Clear()
     $rows = @()
-    try { if ($Text) { $rows = @($Text | ConvertFrom-Json) } } catch { $rows = @() }
+    try { if ($Text) { $rows = @(($Text | ConvertFrom-Json)) } } catch { $rows = @() }   # two brackets: PowerShell 5 gives a list as one thing
     if (-not $rows.Count) { $ui.BrowsersCard.Visibility = 'Collapsed'; return }
     $ui.BrowsersCard.Visibility = 'Visible'
     foreach ($b in $rows) {
@@ -757,7 +767,9 @@ function Invoke-FreeKeySave {
 $ui.FreeToggle.Add_Click({ Invoke-FreeToggle })
 $ui.FreeKeyOpen.Add_Click({ Set-Guide $true })
 $ui.FreeSkip.Add_Click({ Set-Guide $false })
-$ui.FreeSignUp.Add_Click({ $page = 'https://console.groq.com/keys'; if ($Shot) { $script:opened += $page } else { Start-Process $page } })
+function Open-Page([string]$Page) { if ($Shot) { $script:opened += $Page } else { Start-Process $Page } }
+$ui.FreeSignUp.Add_Click({ Open-Page 'https://console.groq.com/keys' })
+$ui.Tour.Add_Click({ Open-Page 'http://127.0.0.1:8765/tour' })
 $ui.FreeKeySave.Add_Click({ Invoke-FreeKeySave })
 $ui.Memory.Add_Click({ Open-Memory })
 $ui.Again.Add_Click({ Start-Checks $true; Start-Version; Start-Free; Start-Browsers })

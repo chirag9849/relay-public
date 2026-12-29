@@ -55,7 +55,7 @@ The surest way, on every macOS version (nothing to allow, no right-click tricks)
      again, write a message and look for Relay's pick. Anything left is under "When you have time".
    - `NOT FINISHED. RELAY IS NOT INSTALLED YET.` It says why and what to do. Running the installer again is safe:
      what is already done is kept.
-6. Open **Relay** from the Applications folder inside your home folder (status, Pause or Start, Open chat, Check Relay).
+6. Open **Relay** from the Applications folder inside your home folder (status, Pause or Start, Open chat, Take the tour, Check Relay).
 
 Double-clicking **Install Relay.command** also works, but macOS blocks it the first time, because it came from the
 internet and is not signed by Apple. See "If macOS blocks it" below.
