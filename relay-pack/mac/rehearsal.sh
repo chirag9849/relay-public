@@ -3,10 +3,12 @@
 # step they see. Only for GitHub's throwaway Macs (the public copy's .github/workflows/macos.yml): it moves Python aside,
 # edits /etc/hosts, installs, uninstalls. Pictures and Terminal transcripts go to $SHOTS. The Anthropic key is made up.
 # PASS / FAIL are checks, FACT is what the Mac did.
+# PART=first (download, install, install again, check, uninstall) and PART=rest (app, sign-in, extension, update, a home
+# with a space) run side by side on two Macs of each kind: one after another they took 13 minutes.
 set -u
 [ "$(uname -s)" = Darwin ] && [ "${GITHUB_ACTIONS:-}" = true ] || { echo "SKIP: only on GitHub's throwaway Macs"; exit 0; }
 . "$(dirname "$0")/testlib.sh"
-export SHOTS="${SHOTS:-$PWD/mac-shots}"; mkdir -p "$SHOTS"
+export PART="${PART:?first or rest}" SHOTS="${SHOTS:-$PWD/mac-shots}"; mkdir -p "$SHOTS"
 W="$(mktemp -d "${TMPDIR:-/tmp}/relay-rehearsal.XXXXXX")"
 DL="$HOME/Downloads"
 T="$HOME/Library/Application Support/Relay"
@@ -127,9 +129,12 @@ sudo xattr -dr com.apple.quarantine "/Applications/Google Chrome.app" 2>/dev/nul
 for f in .zshrc .zprofile .zshenv .bash_profile .bashrc .profile; do [ -f "$HOME/$f" ] && mv "$HOME/$f" "$W/hidden/$f"; done
 sudo dscl . -create "/Users/$USER" UserShell /bin/zsh
 quit_apps Terminal Safari "Google Chrome"
-
-phase "2. download the newest release in Safari, then double-click the installer"
 INSTALL='bash ~/Downloads/RelayPack-mac/install.sh'
+curl -sSL -o "$W/python.pkg" "$PYTHON_URL" & PY_PID=$!
+run terminal 30 true   # macOS asks here, once, whether this may control Terminal
+
+if [ "$PART" = first ]; then
+phase "2. download the newest release in Safari, then double-click the installer"
 open -a Safari "$(pack_url "$NEW_TAG")"; sleep 7; snap safari-download
 n=0; r=""   # Safari asks "allow downloads?" some seconds later on a slow Mac
 while [ $n -lt 40 ] && [ ! -f "$DL/RelayPack-mac/install.sh" ]; do
@@ -147,7 +152,6 @@ else
 fi
 CMD="$DL/RelayPack-mac/Install Relay.command"
 [ -f "$CMD" ] || { echo "FAIL  the released Mac zip could not be downloaded"; exit 1; }
-cp "$DL/RelayPack-mac/Relay/pack_version.json" "$W/new_version.json"
 if xattr -p com.apple.quarantine "$CMD" >/dev/null 2>&1; then pass "the unzipped installer carries the download mark"
 else fact "the unzipped installer carries no download mark"; fi
 t "Install Relay.command is runnable after unzipping" test -x "$CMD"
@@ -170,15 +174,29 @@ MODE=first; KEYS_TYPED=0
 run nopython 60 "$INSTALL"
 { [ "$EXIT" = 1 ] && grep -q "python.org/downloads/macos" "$SHOTS/terminal-nopython.txt" && [ ! -e "$T/relay.py" ]; } \
   && pass "no Python: it stops, says where to get it, installs nothing" || fail "no Python: it stops and says where to get it"
+fi
 
 phase "4. the person installs Python from python.org"
-curl -sSL -o "$W/python.pkg" "$PYTHON_URL" && sudo installer -pkg "$W/python.pkg" -target / >/dev/null
+wait "$PY_PID" && sudo installer -pkg "$W/python.pkg" -target / >/dev/null
 fact "python.org Python: $(/usr/local/bin/python3 --version 2>&1)"
 
-phase "5. installed as a beginner"
 snapshot() { { find "$HOME/.claude" "$HOME/.claude.json" "$HOME/Library/LaunchAgents" "$HOME/Applications" "$HOME/.local" /usr/local/bin/relay
   find "$HOME/Library/Application Support" -maxdepth 1; } 2>/dev/null | LC_ALL=C sort; }
+uninstall_check() {
+  phase "11. uninstall, as the README says, and what is left"
+  quit_apps "Google Chrome" Safari Terminal
+  MODE=again; run uninstall 90 'bash "$HOME/Library/Application Support/Relay/uninstall.sh"'
+  [ "$EXIT" = 0 ] && pass "uninstall exits 0" || fail "uninstall exits 0"
+  sleep 2; snapshot > "$W/after"
+  diff "$W/before" "$W/after" > "$SHOTS/uninstall-leftovers.txt" && pass "uninstall leaves no file behind" || fact "differences after uninstall: $(grep '^[<>]' "$SHOTS/uninstall-leftovers.txt" | head -n 20 | tr '\n' ' ')"
+  [ ! -e "$T" ] && [ ! -e "$HOME/Applications/Relay.app" ] && [ ! -e "$HOME/Library/LaunchAgents/$LABEL.plist" ] && pass "folder, app and LaunchAgent are gone" || fail "folder, app and LaunchAgent are gone"
+  security find-generic-password -s Relay >/dev/null 2>&1 && fail "no Keychain item is left" || pass "no Keychain item is left"
+  wait_silent 10 && pass "nothing runs on 8765" || fail "nothing runs on 8765"
+}
 snapshot > "$W/before"
+
+if [ "$PART" = first ]; then
+phase "5. installed as a beginner"
 quit_apps Safari "Google Chrome" Terminal
 MODE=first; KEYS_TYPED=0
 run install 200 "$INSTALL"
@@ -200,6 +218,17 @@ phase "7. check.sh and the server"
 MODE=again; run check 60 '"$HOME/Library/Application Support/Relay/check.sh"'
 [ "$EXIT" = 0 ] && pass "check.sh: every row passes" || fail "check.sh: every row passes ($(grep '^FAIL' "$SHOTS/terminal-check.txt" | tr '\n' ' '))"
 t "the server answers on 127.0.0.1:8765" wait_answers 20
+
+uninstall_check
+finish; exit
+fi
+
+block_anthropic
+curl -sSL -o "$W/new.zip" "$(pack_url "$NEW_TAG")"; ditto -x -k "$W/new.zip" "$DL"
+cp "$DL/RelayPack-mac/Relay/pack_version.json" "$W/new_version.json"
+bash "$DL/RelayPack-mac/install.sh" --yes --no-key > "$SHOTS/rest-install.txt" 2>&1 || fail "the newest release installs"
+security add-generic-password -U -s Relay -a RELAY_ANTHROPIC_API_KEY -w "$FAKE_KEY"
+wait_answers 25
 
 phase "8. the Relay app, every menu item"
 quit_apps Terminal Safari
@@ -286,15 +315,7 @@ const check = (name, ok, more = "") => { console.log((ok ? "PASS  " : "FAIL  ") 
 JS
 limited 150 node "$W/ext.js" "$W/chrome-profile" "$SHOTS" "$REPO/relay/ext/test/fixture.html" || fail "extension walk"
 
-phase "11. uninstall, as the README says, and what is left"
-quit_apps "Google Chrome" Safari Terminal
-MODE=again; run uninstall 90 'bash "$HOME/Library/Application Support/Relay/uninstall.sh"'
-[ "$EXIT" = 0 ] && pass "uninstall exits 0" || fail "uninstall exits 0"
-sleep 2; snapshot > "$W/after"
-diff "$W/before" "$W/after" > "$SHOTS/uninstall-leftovers.txt" && pass "uninstall leaves no file behind" || fact "differences after uninstall: $(grep '^[<>]' "$SHOTS/uninstall-leftovers.txt" | head -n 20 | tr '\n' ' ')"
-[ ! -e "$T" ] && [ ! -e "$HOME/Applications/Relay.app" ] && [ ! -e "$HOME/Library/LaunchAgents/$LABEL.plist" ] && pass "folder, app and LaunchAgent are gone" || fail "folder, app and LaunchAgent are gone"
-security find-generic-password -s Relay >/dev/null 2>&1 && fail "no Keychain item is left" || pass "no Keychain item is left"
-wait_silent 10 && pass "nothing runs on 8765" || fail "nothing runs on 8765"
+uninstall_check   # again, now that the app and the extension were used
 
 phase "12. update: the release before this one, then the newest one run over it (the public copy's way to update)"
 OLD="$W/old"; mkdir -p "$OLD"

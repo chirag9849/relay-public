@@ -62,11 +62,13 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-latest, macos-15-intel]
+        part: [first, rest]   # side by side: half the waiting
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - name: Browser for the extension check (test equipment)
+        if: matrix.part == 'rest'
         run: |
           npm install --silent --no-audit --no-fund --prefix "$RUNNER_TEMP/pw" playwright@1
           "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install chromium > /dev/null
@@ -75,12 +77,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: PW="$RUNNER_TEMP/pw" SHOTS="$GITHUB_WORKSPACE/mac-shots" /bin/bash relay-pack/mac/rehearsal.sh
+        run: PART=${{ matrix.part }} PW="$RUNNER_TEMP/pw" SHOTS="$GITHUB_WORKSPACE/mac-shots" /bin/bash relay-pack/mac/rehearsal.sh
       - name: Pictures and transcripts
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
         with:
-          name: rehearsal-${{ matrix.os }}
+          name: rehearsal-${{ matrix.os }}-${{ matrix.part }}
           path: mac-shots
           if-no-files-found: ignore
           retention-days: 7
