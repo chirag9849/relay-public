@@ -2731,6 +2731,27 @@ class StopHatchTests(Base):
                 time.sleep(0.6)
                 self.assertEqual(u.IsWindowVisible(glass), 1, "Stop is in view again, without the glass")
 
+    def test_the_glass_comes_back_when_the_app_leaves_a_covered_place(self):
+        """29 Dec 2026: "covered" was asked of the place last seen, before looking again. Claude's window went to his other screen, the old
+        place stayed covered, and no chat had the glass until the helper was started again (40 minutes without one look)."""
+        self.start()
+        u = ctypes.windll.user32
+        u.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
+        u.CreateWindowExW.restype = ctypes.c_void_p
+        glass = ctypes.c_void_p(u.FindWindowW(None, self.glass()))
+        app = ctypes.c_void_p(u.FindWindowW(None, "Claude (stand-in)"))
+        r = ctypes.wintypes.RECT()
+        u.GetWindowRect(app, ctypes.byref(r))
+        h = ctypes.c_void_p(u.CreateWindowExW(0x08000088, "Static", "over", 0x80000100, r.left, r.top, r.right - r.left, r.bottom - r.top, None, None, None, None))
+        self.addCleanup(u.DestroyWindow, h)
+        u.SetLayeredWindowAttributes(h, 0, 1, 2)
+        u.ShowWindow(h, 4)
+        time.sleep(1)
+        self.assertEqual(u.IsWindowVisible(glass), 0)
+        u.SetWindowPos(app, None, r.right + 20, r.top, 0, 0, 0x0001 | 0x0004 | 0x0010)      # place only: it is not brought to the front
+        time.sleep(1.5)
+        self.assertEqual(u.IsWindowVisible(glass), 1, "Stop is in view at the new place, without the glass")
+
     def test_another_program_in_front_or_a_silent_helper_changes_nothing(self):
         """29 Dec 2026: the glass went each time another program came to the front, though Stop was still in view. The real source, with the
         front window and the hot keys replaced: this desktop has no front window, and a real hot key would take his Esc."""

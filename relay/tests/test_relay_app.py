@@ -209,14 +209,16 @@ class RelayAppTests(unittest.TestCase):
         (self.dir / "chatsearch_bridge.py").write_text("def _command():\n    return %s\n" % cmd, encoding="utf-8")
 
     def test_the_memory_button_is_there_only_when_the_bridge_is(self):
-        self.assertNotIn("[Memory]", self.shot()["texts"])          # a friend pack: no chatsearch_bridge.py
+        self.assertNotIn("[Relay Memory]", self.shot()["texts"])          # a friend pack: no chatsearch_bridge.py
         self.bridge()
-        self.assertIn("[Memory]", self.shot()["texts"])
+        self.assertIn("[Relay Memory]", self.shot()["texts"])
         self.assertIn("[Check again]", self.shot()["texts"])
 
     def test_the_memory_button_shows_one_plain_line(self):
         self.bridge(0, "Relay Memory is at http://127.0.0.1:8765/")
         self.assertIn("Relay Memory is at http://127.0.0.1:8765/", self.shot("Memory")["texts"])
+        self.bridge(0, "")                                          # it is off and he said No to turning it on
+        self.assertIn("Relay Memory was not opened", self.shot("Memory")["texts"])
         self.bridge(1)
         self.assertIn("Relay Memory did not start", self.shot("Memory")["texts"])
         self.bridge(None)

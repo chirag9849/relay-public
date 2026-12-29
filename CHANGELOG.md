@@ -6,6 +6,10 @@ run without a PIN.
 
 ## Unreleased
 
+## v0.4.13 - 2026-12-29 (Relay 6.1)
+- Fixed: in the Claude app the glass over Stop could stay away in every chat after the Claude window was moved to another
+  screen, until Relay was started again.
+
 ## v0.4.12 - 2026-12-29 (Relay 6.0)
 - New: a hands-on tour shows you how to use Relay. The installer offers it on its last page, on Windows and Mac.
 - "Take the tour" in the Relay window (Windows and Mac) and on the Relay page opens it whenever you like.

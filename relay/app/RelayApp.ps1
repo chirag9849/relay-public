@@ -192,7 +192,7 @@ if (-not $Shot) {
       </Border>
       <DockPanel Margin="2,6,0,8">
         <Button x:Name="Again" DockPanel.Dock="Right" Content="Check again" IsEnabled="False"/>
-        <Button x:Name="Memory" DockPanel.Dock="Right" Content="Memory" Margin="0,0,8,0" Visibility="Collapsed"/>
+        <Button x:Name="Memory" DockPanel.Dock="Right" Content="Relay Memory" Margin="0,0,8,0" Visibility="Collapsed"/>
         <TextBlock Text="Setup" FontSize="17" FontWeight="SemiBold" VerticalAlignment="Center"/>
       </DockPanel>
       <TextBlock x:Name="MemoryNote" Foreground="#96a0b6" FontSize="13" TextWrapping="Wrap" Margin="2,0,0,8" Visibility="Collapsed"/>
@@ -549,7 +549,7 @@ function Open-Memory {
         param($Text, $Code)
         $ui.Memory.IsEnabled = $true
         $line = @($Text -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -Last 1)[0]
-        if ($Code -eq 0) { Show-Text $ui.MemoryNote $(if ($line) { ([string]$line).Trim() } else { 'Relay Memory is open' }) }
+        if ($Code -eq 0) { Show-Text $ui.MemoryNote $(if ($line) { ([string]$line).Trim() } else { 'Relay Memory was not opened' }) }
         elseif ($Code -eq 3) { Show-Text $ui.MemoryNote 'Relay Memory is not installed on this PC yet' }
         else { Show-Text $ui.MemoryNote 'Relay Memory did not start' }
     }

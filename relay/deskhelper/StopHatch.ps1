@@ -243,7 +243,7 @@ public class StopHatch
                 AutomationElement b, p;
                 IntPtr a;
                 lock (gate) { b = box; p = page; a = app; }
-                if (!r.IsEmpty && !Clear(at.IsEmpty ? r : at, a))      // Stop cannot be seen: the app is left alone
+                if (!There(a))      // nothing to see: the app is left alone
                 {
                     current = found = null; at = Rect.Empty; noGlass = false; goodAt = Environment.TickCount;
                     Report(at, false); Wait(); continue;
@@ -297,6 +297,8 @@ public class StopHatch
                     else rest = 60;
                 }
                 else if (unchecked(now - goodAt) > StaleMs) { at = Rect.Empty; noGlass = false; }
+                // Asked of the place just read, never of an old one: that one can stay covered long after Claude's window has moved.
+                if (!at.IsEmpty && !Clear(at, a)) { at = Rect.Empty; noGlass = false; }
                 if (read) goodAt = now;
                 current = found;
                 // While he records, Esc is the app's own: it ends the recording, not the answer. A recording starts and ends with a touch.
@@ -469,10 +471,12 @@ public class StopHatch
 
     bool Front(IntPtr a) { return tests || GetForegroundWindow() == a; }
 
+    static bool There(IntPtr a) { return IsWindowVisible(a) && !IsIconic(a) && !Cloaked(a); }
+
     // Stop can be seen: Claude's window is on the screen and no window above it, of another program, lies on Stop.
     static bool Clear(Rect r, IntPtr a)
     {
-        if (!IsWindowVisible(a) || IsIconic(a) || Cloaked(a)) return false;
+        if (!There(a)) return false;
         uint its = Owner(a);
         int x = (int)(r.X + r.Width / 2), y = (int)(r.Y + r.Height / 2), below = (int)r.Bottom + 12;      // below: clear of the glass itself
         IntPtr z = a;
