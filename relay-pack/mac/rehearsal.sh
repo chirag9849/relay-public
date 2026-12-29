@@ -85,6 +85,7 @@ drive() {
 EXIT=""
 run() {
   local name="$1" secs="$2"; quit_apps Terminal; term_new
+  [ -n "$WIN" ] || { allow_prompts "$name"; term_new; }     # the first time, macOS asks whether this may control Terminal
   term_send "$3; echo REHEARSAL-END \$?"
   sleep 3; allow_prompts "$name"
   drive "$name" "$secs" || fail "$name: the command did not finish in ${secs}s (see terminal-$name.txt)"
@@ -131,7 +132,7 @@ phase "2. download the newest release in Safari, then double-click the installer
 INSTALL='bash ~/Downloads/RelayPack-mac/install.sh'
 open -a Safari "$(pack_url "$NEW_TAG")"; sleep 7; snap safari-download
 n=0; r=""   # Safari asks "allow downloads?" some seconds later on a slow Mac
-while [ $n -lt 12 ] && [ ! -f "$DL/RelayPack-mac/install.sh" ]; do
+while [ $n -lt 40 ] && [ ! -f "$DL/RelayPack-mac/install.sh" ]; do
   [ "$r" = ok ] || { r="$(press Safari Allow)"; [ "$r" = ok ] && fact "Safari asked whether to allow the download: Allow"; }
   sleep 3; n=$((n+1))
 done
@@ -214,9 +215,10 @@ pick() { # pick "menu item": select it in the list and press Go
 }
 dialog() { events "click button \"$1\" of window 1 of process \"$APPP\"" >/dev/null || events 'keystroke return' >/dev/null; sleep 2; }
 item() { # item "menu item" picture-name seconds; when the script cannot read the list, it types the name, as a person can
-  local r; r="$(pick "$1")"
+  local r="" k; for k in 1 2 3 4 5; do r="$(pick "$1")"; [ "$r" = ok ] && break; sleep 3; done   # the list comes back a moment later
   if [ "$r" != ok ]; then app_front; events "keystroke \"$1\"" >/dev/null; sleep 1; events 'keystroke return' >/dev/null; r="typed"; fi
-  sleep "${3:-5}"; snap "app-$2"; fact "app item: $1 (picked: $r; the picture shows what came up)"
+  sleep "${3:-5}"; snap "app-$2"
+  [ -n "$(events 'get name of windows of (first process whose frontmost is true)')" ] && [ "$r" = ok ] && pass "app item: $1" || fail "app item: $1 (picked: $r; see the picture)"
 }
 item "Open chat" open-chat 7; quit_apps Safari
 item "Take the tour" tour 8; quit_apps Safari

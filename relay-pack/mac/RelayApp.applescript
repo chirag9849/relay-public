@@ -50,9 +50,10 @@ repeat
 	if picked is false then exit repeat
 	set choice to item 1 of picked
 	if choice is "Open chat" then
-		open location chatUrl
+		-- 'open' does not wait for the browser's answer; "open location" does, and froze this window (29 Dec 2026)
+		do shell script "/usr/bin/open " & quoted form of chatUrl
 	else if choice is "Take the tour" then
-		open location chatUrl & "/tour"
+		do shell script "/usr/bin/open " & quoted form of (chatUrl & "/tour")
 	else if choice is "Update Relay" then
 		-- in Terminal, so every step shows; the update rebuilds this app, so this window closes first.
 		-- 'open' hands the file to Terminal without Apple Events, so macOS asks for no "control Terminal" permission.
