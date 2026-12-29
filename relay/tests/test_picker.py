@@ -152,6 +152,15 @@ class Reading(Base):
             r = self.run_("17p")
         self.assertEqual((self.sent, r["info"]["read"]["opus"]), (["haiku"], "no_time"))
 
+    def test_a_slow_haiku_does_not_leave_the_next_message_to_the_rules(self):
+        """29 Dec 2026: one timeout paused the reader for a minute, and a friend's next message got the rules' guess."""
+        self.haiku = None
+        self.run_("10p")
+        self.assertEqual((self.answer, sr.LAST["reason"]), (None, "timeout"))
+        self.haiku, self.sent = said(12, 4, 2), []
+        self.run_("10p", text=TEXT + " again")
+        self.assertEqual((self.sent, self.answer["model"]), (["haiku"], "haiku"))
+
     def test_haiku_failing_leaves_the_rules(self):
         self.haiku = "not json"
         r = self.run_("10p", rules="sonnet")
@@ -355,7 +364,6 @@ class Fixes(Base):
         self.haiku = None
         (self.dir / picker.KEPT).unlink(missing_ok=True)
         self.assertIsNone(self.run_("17p")["info"]["picker"])
-        (self.dir / "smart_route_pause.json").unlink(missing_ok=True)      # the failure paused Haiku for a minute
         self.haiku = '{"model":"sonnet","effort":"medium","confidence":0.9}'
         self.assertEqual(self.run_("7p")["info"]["picker"], "7p")
         self.assertIsNone(W.refine(TEXT, {**REQ, "first": False}, "sonnet", {}, CFG)["info"]["picker"])      # a follow-up

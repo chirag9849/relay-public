@@ -6,6 +6,14 @@ run without a PIN.
 
 ## Unreleased
 
+## v0.4.17 - 2026-12-29 (Relay 6.5)
+- Fixed: a first message such as "help me build a game" could get Haiku. When Relay's quick check of a message was slow,
+  Relay skipped that check for a minute and guessed by simple rules. It now waits a little longer, asks again, and never skips
+  the next message.
+- The simple rules now know that building a game or an app needs a stronger model than small talk.
+- On a Mac, the Relay window closes after it opens your browser or Terminal. It used to wait behind them and could stop with
+  an error.
+
 ## v0.4.16 - 2026-12-29 (Relay 6.4)
 - The tour now runs in Claude itself, on your own message: four short cards in Relay's own box. The first two say what the
   percentage and the number beside it mean, and how to choose a model with them.

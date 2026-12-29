@@ -198,6 +198,7 @@
     if (C.categorize.med_word_re && C.medWordFrom.has(best) && !dev && test(C.categorize.med_word_re, text)) {
       return 'legal_medical';
     }
+    if (best === 'chat' && C.stakes.building_re && test(C.stakes.building_re, text)) return 'coding_agentic';
     if (best === 'chat' && tl >= lim.fallback_len) {
       if (test(C.categorize.fallback_pc_re, text)) return 'coding_agentic';
       if (text.indexOf('?') >= 0) return 'factual_qa';

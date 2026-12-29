@@ -1993,9 +1993,13 @@
     check('shows the pick in hand in the end', await until(function () { return tableShown() && !spinning(); }, 6000), chipText());
     await sleep(900);
     check('three asks for that draft, then quiet', TEST.routeCalls.length === 5 && tableShown() && !spinning(), TEST.routeCalls.length);
-    // typed on while waiting: the old wait is dropped
+    // the reader was too slow: the rules' guess is not shown as the pick either (29 Dec 2026)
+    TEST.routePlan = gridPlan('haiku', 'high', { reason: 'timeout' });
     type(LONG_DRAFT + ' and something else again');
     await until(function () { return TEST.routeCalls.length === 6; }, 3000);
+    await sleep(60);
+    check('a guess after a timeout is not shown', spinning() && !tableShown(), chipText());
+    // typed on while waiting: the old wait is dropped
     TEST.routePlan = gridPlan('haiku', 'low');
     type(LONG_DRAFT + ' and a last change');
     check('the newest draft gets its own answer', await until(function () { return !spinning() && tableShown() && window.__relay.state.pick.plan.rec === 'haiku'; }, 4000), chipText());

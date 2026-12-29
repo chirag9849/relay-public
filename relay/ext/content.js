@@ -736,7 +736,8 @@
       if (plan.ok && (plan.paused || Object.keys(plan.options).length)) {
         plan.source = 'server'; plan.asked = ctx.current; plan.chatTokens = ctx.chatTokens;   // for the best pick words
         if (!fast && plan.grid.length) noteTour(r.data.tour);     // the instant answer, a reply without the table and the built-in rules never take the card away
-        plan.late = !fast && !!(r.data.haiku && r.data.haiku.opus === 'late');   // the server goes on reading and keeps Opus's answer
+        // Opus is still reading (the server keeps its answer), or the reader was too slow and this is only the rules' guess
+        plan.late = !fast && (r.data.reason === 'timeout' || !!(r.data.haiku && r.data.haiku.opus === 'late'));
         if (onCode()) plan.freeAnswer = null;      // it needs his project, and its text never goes to a free model
         if (plan.freeAnswer) {           // rule 237: what the Free answer button sends, the same draft the pick read
           plan.freeReq = { text: text, pasted: (att && att.pasted) || '', pasted_chars: (att && att.pasted_chars) || 0,

@@ -3130,8 +3130,13 @@ class V6Tests(Base):
         self.assertIn(FAST_SHORT, self.chip_text())
 
     def test_late_opus_answer_loads_until_the_final_pick(self):
-        late = self.fast_plan()
-        late["haiku"] = {"opus": "late"}
+        self.loads_until_the_final_pick({"haiku": {"opus": "late"}})
+
+    def test_a_guess_after_a_timeout_is_not_shown(self):
+        self.loads_until_the_final_pick({"reason": "timeout"})
+
+    def loads_until_the_final_pick(self, more):
+        late = {**self.fast_plan(), **more}
         self.server.reply = late
         self.start_standin("-Messages", "2")
         self.start_helper(None, "-LateMs", "1500")

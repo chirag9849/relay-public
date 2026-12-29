@@ -497,6 +497,8 @@ def categorize(text: str) -> str:
         return "deliverable"  # one of his skills (/street-read-fast, /jd-role-decoder): a full workflow
     if best in _MED_WORD_FROM and not dev and _MED_WORD_RE.search(text):
         return "legal_medical"
+    if best == "chat" and _BUILDING_RE.search(text):
+        return "coding_agentic"     # "build a game": a thing to build that no rule above names is no small talk
     if best == "chat" and len(text) >= 60:
         if _FALLBACK_PC.search(text):
             return "coding_agentic"

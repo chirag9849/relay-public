@@ -83,7 +83,7 @@ if sys.platform == "darwin":   # python.org Python has no CA bundle: use the one
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data"
 picker.TOTAL_S = 4.8             # the chips wait 6 s for /route; the hooks' own process keeps the shorter limit
-picker.HAIKU_S = 3.2
+picker.HAIKU_S = 4.6             # a slow Haiku answer beats the rules' guess; 3.2 cut some off (its slowest took 3.16)
 picker.LATE_S = 12.0             # an Opus answer too late for the chip is kept for its next ask
 INDEX_PATH = ROOT / "web" / "index.html"
 TOUR_PATH = ROOT / "web" / "tour.html"

@@ -2673,9 +2673,10 @@ function Use-Route([string]$draft, $r, [bool]$fast, [bool]$first, [bool]$isChat,
         if ($r.PSObject.Properties['tour'] -and $r.tour -is [array]) { $script:tour = $r.tour } elseif ($r.PSObject.Properties['grid'] -and $r.grid) { $script:tour = $null; $script:tourStep = 0 }
         $draftEffort = ''; if ($script:cur) { $draftEffort = [string]$script:cur.effort }
         Send-Draft (Get-KeyText $draft) $curFam $draftEffort $tokens
-        # Opus is still reading this text on the server: keep loading and ask again. After two more asks the pick in hand is final.
+        # Opus is still reading this text on the server, or the reader was too slow and this is only the rules' guess: keep loading
+        # and ask again. After two more asks the pick in hand is final.
         $hq = $null; if ($r.PSObject.Properties['haiku'] -and $r.haiku) { $hq = $r.haiku }
-        if ($hq -and $hq.PSObject.Properties['opus'] -and [string]$hq.opus -eq 'late') {
+        if (($r.PSObject.Properties['reason'] -and [string]$r.reason -eq 'timeout') -or ($hq -and $hq.PSObject.Properties['opus'] -and [string]$hq.opus -eq 'late')) {
             if (Request-Again $draft) { $final = $false }
         }
     }

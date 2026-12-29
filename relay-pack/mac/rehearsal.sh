@@ -203,8 +203,8 @@ t "the server answers on 127.0.0.1:8765" wait_answers 20
 
 phase "8. the Relay app, every menu item"
 quit_apps Terminal Safari
-app_front() { osa -e "tell application \"$HOME/Applications/Relay.app\" to activate" >/dev/null; sleep 1; }
-open "$HOME/Applications/Relay.app"; sleep 6; snap app-opened
+app_front() { open "$HOME/Applications/Relay.app"; sleep 2; }   # as a person does: it is closed after an item that opens another program
+app_front; sleep 4; snap app-opened
 APPP="$(events 'name of first process whose frontmost is true')"; fact "the app's process is named: $APPP"
 pick() { # pick "menu item": select it in the list and press Go
   app_front

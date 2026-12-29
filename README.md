@@ -27,7 +27,7 @@ numbers will differ.
 > machines; not yet on a person's Mac, so treat it as new. Linux: there is no installer, but the steps under
 > "Run from source" work (checked on Linux); nothing starts at login.
 
-This is Relay 6.4, release v0.4.16. What changed in each release: `CHANGELOG.md`.
+This is Relay 6.5, release v0.4.17. What changed in each release: `CHANGELOG.md`.
 
 ## New here? Two things to know
 

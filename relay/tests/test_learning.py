@@ -99,6 +99,8 @@ LABELLED = [
     # coding_agentic
     ("build me an app that tracks my expenses with a login page and database", "coding_agentic"),
     ("refactor the whole auth module across the repo", "coding_agentic"),
+    ("help me build a fruit ninja clone game for me to play", "coding_agentic"),
+    ("make me a habit tracker", "coding_agentic"),
     ("add dark mode to my react project and update all the components", "coding_agentic"),
     ("set up a new next.js project with supabase and deploy it", "coding_agentic"),
     ("implement this feature in my codebase, run the tests and commit", "coding_agentic"),

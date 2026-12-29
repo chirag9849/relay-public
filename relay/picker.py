@@ -249,7 +249,7 @@ def pick(text: str, kind: str, config: dict, opener=None, files: int = 0) -> tup
             return {**copy.deepcopy(run["answer"]), "usd": 0.0}, None
     if old:
         return {**old[1], "usd": 0.0, "seconds": 0.0, "kept": True}, None
-    o = sr._opts(config)
+    o = {**sr._opts(config), "pause_seconds": 0}     # one slow answer must not leave the next minute's messages to the rules
     user = f"<message>\n{sr.fence(sr._clip(text))}\n</message>" + (f"\n({files} file(s) attached, not shown)" if files > 0 else "")
 
     def ask(reader, schema, opts, seconds, label) -> tuple:

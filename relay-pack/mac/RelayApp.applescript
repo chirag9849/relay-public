@@ -41,6 +41,8 @@ on canUpdate()
 	return false
 end canUpdate
 
+-- An item that hands over to the browser or Terminal ends the app: waiting behind them, the list came back unseen and macOS
+-- showed "AppleEvent timed out" two minutes later (Intel Mac, 29 Dec 2026).
 repeat
 	set pauseLabel to "Pause Relay"
 	if isPaused() then set pauseLabel to "Start Relay"
@@ -52,8 +54,10 @@ repeat
 	if choice is "Open chat" then
 		-- 'open' does not wait for the browser's answer; "open location" does, and froze this window (29 Dec 2026)
 		do shell script "/usr/bin/open " & quoted form of chatUrl
+		exit repeat
 	else if choice is "Take the tour" then
 		do shell script "/usr/bin/open " & quoted form of (chatUrl & "/tour")
+		exit repeat
 	else if choice is "Update Relay" then
 		-- in Terminal, so every step shows; the update rebuilds this app, so this window closes first.
 		-- 'open' hands the file to Terminal without Apple Events, so macOS asks for no "control Terminal" permission.
@@ -70,6 +74,7 @@ repeat
 		on error msg
 			display dialog "Relay could not open Terminal (" & msg & "). Open Terminal and type:" & return & return & (quoted form of (relayDir & "/bin/relay")) & " key" with title "Change API key" buttons {"OK"} default button "OK" with icon caution
 		end try
+		exit repeat
 	else if choice is "Free models on/off" then
 		-- free models (13 Dec 2026): 'relay free status|on|off' (data/free_models.json, the copy's own choice; never shows a key)
 		set relayCmd to quoted form of (relayDir & "/bin/relay")
@@ -98,6 +103,7 @@ repeat
 			on error msg
 				display dialog "Relay could not open Terminal (" & msg & "). Open Terminal and type:" & return & return & (quoted form of (relayDir & "/bin/relay")) & " key --provider groq" with title "Free model key" buttons {"OK"} default button "OK" with icon caution
 			end try
+			exit repeat
 		end if
 	else if choice is "Browsers" then
 		-- every Chromium browser and profile on this Mac (browsers.py): pick one, Relay copies the extension folder's path and
