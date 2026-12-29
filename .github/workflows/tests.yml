@@ -3,6 +3,7 @@ name: tests
 
 on:
   push:
+    branches: ["main"]   # a release tag is always a commit of main, tested at its push
   pull_request:
   workflow_dispatch:
 
@@ -32,6 +33,10 @@ jobs:
     if: endsWith(github.repository, '-public')
     runs-on: windows-latest
     timeout-minutes: 30
+    strategy:   # by the first letter of the test file; the last part is "every other file", so none can be missed
+      fail-fast: false
+      matrix:
+        part: ['[a-n]', 'o', 'r', '[!a-or]']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -39,4 +44,4 @@ jobs:
           python-version: "3.14"
       - name: Relay tests
         working-directory: relay
-        run: python -m unittest discover -s tests -t .
+        run: python -m unittest discover -s tests -t . -p "test_${{ matrix.part }}*.py"

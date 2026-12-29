@@ -8,9 +8,12 @@ on:
   release:
     types: [published]
   workflow_dispatch: {}
+concurrency:   # GitHub gives five Macs at once: an older push must not keep a newer one or a release waiting
+  group: macos-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   mac:
-    if: github.event_name != 'release'
+    if: github.event_name == 'push'
     # Apple silicon and Intel side by side, so one result still arrives when one kind of machine is busy.
     strategy:
       fail-fast: false

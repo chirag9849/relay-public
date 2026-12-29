@@ -52,6 +52,7 @@ import tarfile
 import tempfile
 import zipfile
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 
 TOOL_VERSION = "2.0"
 GITLEAKS_FALLBACK = os.path.join(
@@ -313,6 +314,7 @@ class Checks:
     `allowpath:prefix`, `allowpath:re:regex`."""
     def __init__(self, path=None):
         self.words, self.regexes, self.allow, self.allowpaths, self.lint = [], [], [], [], []
+        self.clean = set()   # texts these rules found nothing in (scan_text): release files repeat most of their bytes
         for n, raw in enumerate(read_lines_file(path) if path else [], 1):
             line = raw.strip()
             if not line or line.startswith("#"):
@@ -507,6 +509,9 @@ def line_of(text, offset):
 
 def scan_text(where, text, checks, per_line=True):
     """Findings for one text: (kind, message). `where` names the file."""
+    key = (per_line, hashlib.sha256(text.encode("utf-8", "surrogatepass")).digest())
+    if key in checks.clean:
+        return []
     found = []
     text = mask_allowed(text, checks.allow)
     for w in checks.words:
@@ -530,6 +535,8 @@ def scan_text(where, text, checks, per_line=True):
                 found.append(("regex", "%s matches %s" % (where, label)))
     for off, p in find_paths(text, checks.allowpaths):
         found.append(("path", "%s:%d personal path %s" % (where, line_of(text, off), p[:80])))
+    if not found:
+        checks.clean.add(key)
     return found
 
 
@@ -1382,15 +1389,19 @@ def scan_history(run, pub, checks, tmp, ignore_file=None):
     if rels is None:
         notes.append("releases NOT checked: the GitHub API could not be read (gh api)")
     else:
+        def download(a):
+            dest = os.path.join(tmp, "asset_%s" % a.get("id"))
+            return dest, *pub.fetch(["gh", "api", "-H", "Accept: application/octet-stream",
+                                     "repos/%s/releases/assets/%s" % (pub.full, a.get("id"))], dest)
+        with ThreadPoolExecutor(8) as pool:
+            got = pool.map(download, [a for r in rels for a in r.get("assets") or []])
         for r in rels:
             tag = r.get("tag_name", "?")
             for kind, m in scan_text("release %s (title / notes)" % tag,
                                      "%s\n%s\n%s" % (tag, r.get("name") or "", r.get("body") or ""), checks):
                 found.append(("release-" + kind, m))
             for a in r.get("assets") or []:
-                dest = os.path.join(tmp, "asset_%s" % a.get("id"))
-                rc, err = pub.fetch(["gh", "api", "-H", "Accept: application/octet-stream",
-                                     "repos/%s/releases/assets/%s" % (pub.full, a.get("id"))], dest)
+                dest, rc, err = next(got)
                 if rc != 0:
                     notes.append("release %s asset %s NOT checked: %s" % (tag, a.get("name"), err.strip()[:120]))
                     continue

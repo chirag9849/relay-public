@@ -848,6 +848,26 @@ class HistoryTests(Base):
         self.assertEqual(rc, 1, text)
         self.assertIn("file name SECRETPERSON.md", text)
 
+    def test_the_same_bytes_again_are_reported_again_only_when_they_hit(self):
+        bare = self.public_repo([({"a.md": "x\n"}, "Public release", BOTW)])
+        self.assets = {"1": b"fine\n", "2": b"by SECRETPERSON\n", "3": b"fine\n", "4": b"by SECRETPERSON\n"}
+        rel = [{"tag_name": "v1", "assets": [{"id": 1, "name": "a.txt"}, {"id": 2, "name": "b.txt"}]},
+               {"tag_name": "v2", "assets": [{"id": 3, "name": "c.txt"}, {"id": 4, "name": "d.txt"}]}]
+        rc, text, _ = self.check(bare, CleanLeaks(releases=rel))
+        self.assertEqual(rc, 1, text)
+        self.assertIn("2 finding(s)", text)
+        self.assertIn("v1/b.txt", text)
+        self.assertIn("v2/d.txt", text)
+
+    def test_publish_and_release_in_one_run_scan_the_public_repo_once(self):
+        bare = self.public_repo([({"README.md": "old\n"}, "Public release", BOTW)])
+        rc, text, r = self.go(["--publish", "--release", "v2.0.0", "--public-url", bare], runner=CleanLeaks())
+        self.assertEqual(rc, 0, text)
+        calls = [" ".join(c[:3]) for c in r.calls]
+        self.assertEqual([c for c in calls if c.startswith("git push") or c == "gh release create"],
+                         ["git push origin", "gh release create"])   # the tag lands on the new commit
+        self.assertEqual(sum(c.startswith("gh api") for c in calls), 1)
+
     def test_release_notes_and_assets_are_scanned(self):
         bare = self.public_repo([({"a.md": "x\n"}, "Public release", BOTW)], tags=[("v0.1.0", 0, None)])
         self.assets["77"] = b"MZ\0\0" + ("x" + PERSONAL).encode("utf-16-le")
