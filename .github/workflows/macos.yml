@@ -63,7 +63,7 @@ jobs:
       matrix:
         os: [macos-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - name: Browser for the extension check (test equipment)
@@ -71,7 +71,7 @@ jobs:
           npm install --silent --no-audit --no-fund --prefix "$RUNNER_TEMP/pw" playwright@1
           "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install chromium > /dev/null
       - name: The released download, walked as a person would
-        timeout-minutes: 25
+        timeout-minutes: 38
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}

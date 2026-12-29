@@ -17,6 +17,14 @@ snap() { N=$((N+1)); shot "$(printf '%02d' "$N")-$1"; }
 phase() { echo; echo "=== $1 (at ${SECONDS}s)"; }
 osa() { limited 20 osascript "$@" 2>>"$SHOTS/applescript-errors.txt"; }
 events() { osa -e "tell application \"System Events\" to $1"; }
+open() { limited 40 /usr/bin/open "$@"; }   # 'open' waits for as long as a macOS warning is on the screen
+# press APP BUTTON: press this button wherever it stands in the app's windows; "ok", or the buttons it did find
+press() {
+  osa -e 'on run argv' -e 'set seen to ""' -e 'tell application "System Events" to tell process (item 1 of argv)' \
+    -e 'repeat with w in windows' -e 'repeat with e in (entire contents of w)' -e 'try' -e 'if role of e is "AXButton" then' \
+    -e 'set seen to seen & (name of e as text) & ", "' -e 'if (name of e as text) is (item 2 of argv) then' -e 'click e' -e 'return "ok"' \
+    -e 'end if' -e 'end if' -e 'end try' -e 'end repeat' -e 'end repeat' -e 'end tell' -e 'return "only: " & seen' -e 'end run' "$1" "$2"
+}
 quit_apps() { local a; for a in "$@"; do pgrep -x "$a" >/dev/null && osa -e "quit app \"$a\"" >/dev/null; done; sleep 2; for a in "$@"; do pkill -x "$a" >/dev/null 2>&1; done; return 0; }
 
 # ---- the friend's Terminal window
@@ -109,10 +117,12 @@ quit_apps Terminal Safari "Google Chrome"
 phase "2. download the newest release in Safari, then double-click the installer"
 INSTALL='bash ~/Downloads/RelayPack-mac/install.sh'
 open -a Safari "$(pack_url "$NEW_TAG")"; sleep 7; snap safari-download
-if [ "$(events 'exists sheet 1 of window 1 of process "Safari"')" = true ]; then   # "allow downloads from this site?"
-  snap safari-asks; events 'click button "Allow" of sheet 1 of window 1 of process "Safari"' >/dev/null
-fi
-n=0; while [ $n -lt 25 ] && [ ! -f "$DL/RelayPack-mac/install.sh" ]; do sleep 1; n=$((n+1)); done
+n=0; r=""   # Safari asks "allow downloads?" some seconds later on a slow Mac
+while [ $n -lt 12 ] && [ ! -f "$DL/RelayPack-mac/install.sh" ]; do
+  [ "$r" = ok ] || { r="$(press Safari Allow)"; [ "$r" = ok ] && fact "Safari asked whether to allow the download: Allow"; }
+  sleep 3; n=$((n+1))
+done
+[ "$r" = ok ] || fact "no Allow button was pressed in Safari (${r:-no answer})"
 snap after-download
 if [ -f "$DL/RelayPack-mac/install.sh" ]; then pass "Safari downloaded and unzipped it to Downloads/RelayPack-mac"
 else
@@ -129,11 +139,12 @@ else fact "the unzipped installer carries no download mark"; fi
 t "Install Relay.command is runnable after unzipping" test -x "$CMD"
 quit_apps Safari Terminal
 fact "spctl -a -vv -t execute: $(spctl -a -vv -t execute "$CMD" 2>&1 | tr '\n' ' ')"
-open "$CMD"; sleep 9; snap double-click-the-installer
-if pgrep -x Terminal >/dev/null; then fact "double-click: macOS let it run"; quit_apps Terminal
+open "$CMD" & sleep 9; snap double-click-the-installer
+if pgrep -f 'bash ./install.sh' >/dev/null || term_text | grep -q "Press Return to close this window"; then   # Terminal itself also starts behind the warning
+  fact "double-click: macOS let it run"; quit_apps Terminal
 else
   fact "double-click: macOS blocked it (the installer did not start)"
-  events 'click button "Done" of window 1 of process "CoreServicesUIAgent"' >/dev/null || events 'key code 53' >/dev/null
+  r="$(press CoreServicesUIAgent Done)"; fact "the warning's Done button: ${r:-no answer}"; [ "$r" = ok ] || events 'key code 53' >/dev/null
   open "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Security"; sleep 10; snap system-settings-privacy-and-security
   quit_apps "System Settings"
 fi
