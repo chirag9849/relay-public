@@ -6,6 +6,11 @@ run without a PIN.
 
 ## Unreleased
 
+## v0.4.18 - 2026-12-30 (Relay 6.6)
+- Better picks: old ratings no longer change which Claude model Relay picks. Measured on 243 messages with a known right answer,
+  picks were right 163 times without them and 153 times with them.
+- The browser add-on no longer carries a copy of those ratings.
+
 ## v0.4.17 - 2026-12-29 (Relay 6.5)
 - Fixed: a first message such as "help me build a game" could get Haiku. When Relay's quick check of a message was slow,
   Relay skipped that check for a minute and guessed by simple rules. It now waits a little longer, asks again, and never skips

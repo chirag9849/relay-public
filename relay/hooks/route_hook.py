@@ -347,23 +347,13 @@ def plan_options(category: str, text: str, usage: dict, needs_ctx: bool, learn, 
     would use, the turn's cost (lean when allowed) and whether it would answer lean. The recommendation
     is the cheapest model at least CONF_OK sure, else the surest."""
     words = len(text.split())
-    is_lean = lean_ok(category, text, needs_ctx, "haiku")
-    try:  # lean evidence counts only for a message that would be answered lean
-        stakes = bool(getattr(learning_mod, "looks_high_stakes", lambda t: False)(text))
-        short_med = category == "legal_medical" and bool(
-            getattr(learning_mod, "looks_short_medical", lambda t: False)(text))
-        try:
-            conf = learn.confidence(category, words, lean=is_lean, stakes=stakes, short_medical=short_med)
-        except TypeError:  # learning.py without short_medical
-            conf = learn.confidence(category, words, lean=is_lean, stakes=stakes)
-    except TypeError:  # older learning.py
-        conf = learn.confidence(category, words)
+    conf = learn.confidence(category, words, stakes=learning_mod.looks_high_stakes(text),
+                            short_medical=category == "legal_medical" and learning_mod.looks_short_medical(text))
     costs = _costs(usage, text, config)
     options = {}
     for m in ("haiku", "sonnet", "opus"):
         lean = m != "opus" and lean_ok(category, text, needs_ctx, m)
-        options[m] = {"conf": conf[m]["conf"], "checks": conf[m]["checks"],
-                      "effort": learning_mod.effort_for(m, category, text, lean=lean),
+        options[m] = {"conf": conf[m]["conf"], "effort": learning_mod.effort_for(m, category, text, lean=lean),
                       "cost": costs.get(f"lean_{m}" if lean else m), "lean": lean}
     sure = [m for m in options if options[m]["conf"] >= CONF_OK]
     if sure:

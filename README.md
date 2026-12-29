@@ -1,7 +1,7 @@
 # Relay
 
 Relay helps you spend less on Claude. It watches the messages you send in Claude Code and suggests the cheapest Claude
-model (Haiku, Sonnet or Opus) and effort level that can still do each job well. It learns from your ratings over time.
+model (Haiku, Sonnet or Opus) and effort level that can still do each job well.
 Simple work can optionally go to a free local model (Ollama) or to free cloud models instead.
 
 It is for people who use Claude Code a lot and want to stop running the most expensive model for everything.
@@ -27,7 +27,7 @@ numbers will differ.
 > machines; not yet on a person's Mac, so treat it as new. Linux: there is no installer, but the steps under
 > "Run from source" work (checked on Linux); nothing starts at login.
 
-This is Relay 6.5, release v0.4.17. What changed in each release: `CHANGELOG.md`.
+This is Relay 6.6, release v0.4.18. What changed in each release: `CHANGELOG.md`.
 
 ## New here? Two things to know
 
@@ -166,7 +166,8 @@ In Chrome, Edge or Brave: open `chrome://extensions`, switch on Developer mode, 
   `python3 relay/relay.py status` and so on.
 - A free Groq key is optional. `relay status` says where to save it on your system: a Windows user variable, the macOS
   Keychain, or an `export` line on Linux.
-- Rate an answer with one word (best, good, ok, bad, worst) and Relay learns from it.
+- Rate an answer with one word (best, good, ok, bad, worst) and Relay keeps it in its own list on your computer. Ratings do
+  not change which model it picks.
 
 ## claude-mem
 

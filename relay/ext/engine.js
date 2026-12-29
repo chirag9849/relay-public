@@ -11,7 +11,7 @@
  * ctx = { first: bool, current: "haiku"|"sonnet"|"opus", chatTokens: number, attachments: number,
  *         lastModel: string|null }
  * result = { rec: "haiku"|"sonnet"|"opus"|null, ask: bool, category, why,
- *            options: { haiku|sonnet|opus: { conf, effort, cost, lean, checks } },
+ *            options: { haiku|sonnet|opus: { conf, effort, cost, lean } },
  *            planRec, needsContext, stuck, big, stakes, policyVersion }
  * rec is the model Relay picks for this message (null: leave it on the current model). plan() never throws.
  * No network, no storage, no DOM.
@@ -277,20 +277,17 @@
 
   // ---------------------------------------------------------------- learning.confidence
 
-  function confidence(category, words, lean, stakes, shortMedical) {
+  function confidence(category, words, stakes, shortMedical) {
     var cf = P.confidence;
     var decider = cf.decider_defaults[category] || 'sonnet';
     var prior = cf.prior[decider] || cf.prior.sonnet;
     if (category === 'legal_medical' && shortMedical && !stakes) prior = cf.prior.sonnet;
-    var ev = (lean ? P.evidence.lean : P.evidence.normal)[category] || {};
     var out = {};
     cf.models.forEach(function (m) {
-      var n = 0, p = 0;
-      if (m !== 'opus' && ev[m]) { n = ev[m][0]; p = ev[m][1]; }
-      var c = (cf.prior_weight * prior[m] + p) / (cf.prior_weight + n);
+      var c = prior[m];
       if (words > cf.long_words && m !== 'opus') c -= (m === 'haiku' ? cf.long_penalty.haiku : cf.long_penalty.other);
       if (stakes && m !== 'opus') c -= (m === 'haiku' ? cf.stakes_penalty.haiku : cf.stakes_penalty.other);
-      out[m] = { conf: pyRound(Math.max(cf.floor, Math.min(cf.ceil, c)), 2), checks: pyRound(n, 1) };
+      out[m] = { conf: pyRound(Math.max(cf.floor, Math.min(cf.ceil, c)), 2) };
     });
     return out;
   }
@@ -338,15 +335,14 @@
 
   function planOptions(category, text, usage, needsCtx, attachments) {
     var rt = P.route, words = wordCount(text);
-    var isLean = leanOk(category, text, needsCtx, 'haiku');
-    var conf = confidence(category, words, isLean, looksHighStakes(text, attachments),
+    var conf = confidence(category, words, looksHighStakes(text, attachments),
       category === 'legal_medical' && looksShortMedical(text));
     var costs = allCosts(usage, Math.floor(cpLen(text) / rt.new_tokens_div));
     var options = {};
     ['haiku', 'sonnet', 'opus'].forEach(function (m) {
       var lean = m !== 'opus' && leanOk(category, text, needsCtx, m);
       var cost = costs[lean ? 'lean_' + m : m];
-      options[m] = { conf: conf[m].conf, checks: conf[m].checks, effort: effortFor(m, category, text, lean),
+      options[m] = { conf: conf[m].conf, effort: effortFor(m, category, text, lean),
         cost: cost === undefined ? null : cost, lean: lean };
     });
     var names = Object.keys(options);

@@ -128,7 +128,6 @@ class RoutingUnchangedTest(unittest.TestCase):
             t = a.log_task("claude-code", "debugging", "sonnet", "ask", "a made-up message about a slow laptop")
             a.record_outcome(t, "user", "good", candidate="haiku")
             for cat in ("debugging", "factual_qa", "coding_agentic"):
-                self.assertEqual(a.confidence(cat), b.confidence(cat))
                 self.assertEqual(a.recommend(cat, "free"), b.recommend(cat, "free"))
             self.assertEqual((a.min_evidence, a.pass_rate, a.fail_rate), (b.min_evidence, b.pass_rate, b.fail_rate))
 

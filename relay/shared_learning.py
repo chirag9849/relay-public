@@ -18,7 +18,7 @@ Sent: {install_id, version, day, rows, proof}, rows {category, size, has_attachm
 The rows are the whole count for the last WINDOW_DAYS, not only what is new: the service keeps one snapshot a PC, so a
 repeat, a retry or a verdict that changed can never count twice.
 Back: {"table": {"category|model": {"good": n, "n": n, "installs": k}}}, made without this PC's own rows, saved as
-data/shared_ratings.json. learning.confidence adds it through pool_evidence().
+data/shared_ratings.json. No pick uses it since 6.6 (learning.CONF_PRIOR says why).
 
 Saving totals (29 Nov 2026, friends' PCs only, sync_savings): when the numbers of data/daily_savings.json changed, Relay
 posts them for the last SAVINGS_DAYS days to /v1/savings: per day the request count and US$ at list prices with and
@@ -80,8 +80,6 @@ SAVINGS_RUN_TIMEOUT_S = 300
 SAVINGS_FIELDS = ("date", "requests", "base_usd", "actual_usd", "relay_usd",
                   "chat_usd", "helpers_usd", "window_usd", "effort_usd")
 
-SHARED_WEIGHT = 0.5             # one rating from another PC counts as half of one here
-SHARED_CAP = 12                 # the other PCs together weigh at most this much for one category and model
 PER_PC_CAP = 8                  # one PC's ratings in one category and model (the service caps it too)
 # not "claude" (it grades itself), "eval" (test runs) or "estimate"; the last three are judge.py's checks
 API_JUDGES = ("auto", "evidence", "outcome")
@@ -166,7 +164,7 @@ def build_batch(db_path, since=None, excluded_sessions=(), effort_fn=_fallback_e
     Only a verdict about a model that really ran is counted: the outcome must name that model (candidate) and weigh
     more than 0, and one from the auto-judge must be of a kind in RUN_NOTES. One answer (task and model) counts
     once: his own rating beats a blind compare, which beats an evidence replay or an outcome review, and among equals
-    the latest verdict wins. A pooled rating weighs SHARED_WEIGHT (0.5) elsewhere, never more than at home.
+    the latest verdict wins.
     since: epoch seconds (verdicts given at or after it) or None for all.
     Skips: private category, sensitive tasks, excluded sessions, Relay test and eval tasks, other judges,
     verdicts that are not a rating (not_delegable, declined), unknown models and efforts.
@@ -265,22 +263,6 @@ def clean_table(data) -> dict:
         used = min(n, PER_PC_CAP * installs)
         good = max(0.0, min(float(n), good)) * used / n
         out[key] = {"good": round(good, 2), "n": used, "installs": installs}
-    return out
-
-
-def pool_evidence(path, category: str) -> dict:
-    """{model: [weighted checks, weighted passes]} that the other PCs add for one category, in the shape of
-    learning._tally. {} without a readable table."""
-    try:
-        table = clean_table(json.loads(Path(path).read_text(encoding="utf-8")))
-    except (OSError, ValueError):
-        return {}
-    out = {}
-    for key, c in table.items():
-        cat, model = key.split("|")
-        if cat == category:
-            checks = min(SHARED_WEIGHT * c["n"], SHARED_CAP)
-            out[model] = [checks, checks * c["good"] / c["n"]]
     return out
 
 
@@ -695,8 +677,7 @@ class SharedLearning:
         except Exception:
             pass
         try:
-            # until 28 Nov the table was mixed into this file for the chips' grid; it now counts in
-            # learning.confidence, so a leftover would count it twice
+            # until 28 Nov the table was mixed into this file for the chips' grid
             (self.data_dir / "effort_ratings_blended.json").unlink(missing_ok=True)
         except OSError:
             pass

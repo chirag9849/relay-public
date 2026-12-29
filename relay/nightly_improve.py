@@ -37,7 +37,7 @@ The last learning round (eval/text_learning.py) leaves data/text_learning_labels
 labels join the training rows for messages with no judged label (text_labels), through the same two gates.
 Needs numpy, like the trainer. Owner only, not in the friend pack: it trains and gates on his own labelled real
 prompts in eval/, which never leave his PC, so a friend's copy would have nothing to train on or to check a new
-model against. Friends still learn from each judged message through learning.confidence.
+model against.
 """
 from __future__ import annotations
 

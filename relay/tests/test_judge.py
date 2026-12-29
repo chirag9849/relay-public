@@ -428,14 +428,6 @@ class JudgeRunTests(Base):
         self.run_once(api)
         self.assertEqual(self.outcomes(), [])
 
-    def test_judged_results_move_confidence(self):
-        before = self.learn.confidence("debugging")["sonnet"]["conf"]
-        for _ in range(3):
-            self.queue(model="sonnet", category="debugging")
-        self.run_once(FakeAPI("reference"))
-        after = self.learn.confidence("debugging")["sonnet"]["conf"]
-        self.assertLess(after, before)
-
 
 class BoundedCostTests(Base):
     def worst_usd(self, calls):
@@ -754,15 +746,11 @@ class OutcomeReviewTests(GroundedBase):
 
     def test_failed_counts_against_the_model_that_ran_at_half_weight(self):
         tid = self.queue_turn(calls=self.CALLS)
-        before = self.learn.confidence("debugging")
         api = FakeAPI(review="failed")
         self.run_once(api)
         self.assertEqual(self.outcomes(), [(tid, "outcome", "bad", "sonnet")])
         self.assertEqual(self.weights()[0][:2], ("outcome", 0.5))
         self.assertTrue(self.weights()[0][2].startswith("judge outcome:"))
-        after = self.learn.confidence("debugging")
-        self.assertLess(after["sonnet"]["conf"], before["sonnet"]["conf"])
-        self.assertEqual(after["haiku"], before["haiku"])                  # nothing about a model that did not run
         sent = api.calls[0]["messages"][0]["content"]
         self.assertIn("2. Bash FAILED", sent)
         self.assertIn("1 failed", sent)

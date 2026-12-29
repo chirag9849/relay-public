@@ -706,32 +706,8 @@ class TestSavings(Base):
         run.assert_not_called()
 
 
-class TestPoolEvidence(unittest.TestCase):
-    def setUp(self):
-        self.dir = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
-        self.path = self.dir / "shared_ratings.json"
-
-    def write(self, table):
-        self.path.write_text(json.dumps(table), encoding="utf-8")
-
-    def test_half_weight_and_at_most_12_checks(self):
-        self.write({"debugging|sonnet": {"good": 6, "n": 8, "installs": 1},
-                    "debugging|haiku": {"good": 60, "n": 80, "installs": 10},
-                    "chat|haiku": {"good": 1, "n": 2, "installs": 1}})
-        self.assertEqual(sl.pool_evidence(self.path, "debugging"),
-                         {"sonnet": [4.0, 3.0], "haiku": [12, 9.0]})
-
-    def test_missing_or_broken_table_adds_nothing(self):
-        self.assertEqual(sl.pool_evidence(self.path, "debugging"), {})
-        self.path.write_bytes(b"\xff not json")
-        self.assertEqual(sl.pool_evidence(self.path, "debugging"), {})
-        self.write([1, 2])
-        self.assertEqual(sl.pool_evidence(self.path, "debugging"), {})
-
-
-class TestThePoolChangesThePick(Base):
-    """The proof: what another PC learned, fetched by a sync, moves the confidence and the pick this PC shows."""
+class TestThePoolLeavesThePickAlone(Base):
+    """Until 6.6 what other PCs learned moved the pick; it made the picks worse (learning.CONF_PRIOR)."""
 
     def setUp(self):
         super().setUp()
@@ -748,45 +724,15 @@ class TestThePoolChangesThePick(Base):
         return route_hook.plan_options("debugging", "why does it crash on start", usage, False, self.learn,
                                        learning, {})
 
-    def grid_rec(self, options, rec):
-        grid = choices.build_grid(options, rec, "debugging", {"text": "why does it crash on start"}, {}, 88.0,
-                                  ratings={})
-        return next(c["model"] for c in grid if c["rec"])
-
-    def test_a_synced_table_moves_the_confidence_the_pick_and_the_grid(self):
-        rec, options = self.plan()
-        self.assertEqual((rec, options["sonnet"]["conf"]), ("sonnet", 0.93))
-        self.assertEqual(self.grid_rec(options, rec), "sonnet")
-        self.svc.table = {"debugging|sonnet": {"good": 2, "n": 16, "installs": 3}}   # others: Sonnet falls short
-        self.assertEqual(self.shared.tick(), {"sync": "synced"})
-        rec, options = self.plan()
-        # prior 16 checks at 0.93, plus 16 ratings at half weight (8 checks, 1 pass): (14.88 + 1) / 24
-        self.assertEqual((options["sonnet"]["conf"], options["sonnet"]["checks"]), (0.66, 8.0))
-        self.assertEqual(rec, "opus")
-        self.assertEqual(self.grid_rec(options, rec), "opus")
-        self.assertEqual(options["opus"]["conf"], 0.97)              # Opus is the reference: the pool leaves it
-        self.assertEqual(self.learn.confidence("chat")["sonnet"]["checks"], 0.0)     # other kinds unmoved
-        # the next sync takes it back (the others changed their mind): so does the pick
-        self.clock.t += 30 * MIN
-        self.svc.table = {}
-        self.shared.tick()
-        self.assertEqual(self.plan()[0], "sonnet")
-
-    def test_own_evidence_still_counts_fully_beside_the_pool(self):
+    def test_neither_a_synced_table_nor_own_ratings_move_the_pick(self):
+        before = self.plan()
+        self.assertEqual((before[0], before[1]["sonnet"]["conf"]), ("sonnet", 0.93))
         t = self.learn.log_task("claude-code", "debugging", "sonnet", "ask", "x")
-        self.learn.record_outcome(t, "user", "good", candidate="sonnet")             # weight 2
-        (self.data / "shared_ratings.json").write_text(
-            json.dumps({"debugging|sonnet": {"good": 0, "n": 4, "installs": 1}}), encoding="utf-8")
-        got = self.learn.confidence("debugging")["sonnet"]
-        self.assertEqual(got, {"conf": 0.84, "checks": 4.0})                          # (14.88 + 2) / 20
-
-    def test_this_pcs_own_upload_is_not_read_back_into_its_numbers(self):
-        """The service leaves the caller out of the table, so what this PC sent counts once: from its own store."""
-        t = self.learn.log_task("claude-code", "debugging", "sonnet", "ask", "why does it crash")
         self.learn.record_outcome(t, "user", "bad", candidate="sonnet")
-        before = self.learn.confidence("debugging")
-        self.assertEqual(self.shared.sync()["rows"], 1)                              # sent; the others have none
-        self.assertEqual(self.learn.confidence("debugging"), before)
+        self.svc.table = {"debugging|sonnet": {"good": 2, "n": 16, "installs": 3}}
+        self.assertEqual(self.shared.tick(), {"sync": "synced"})
+        self.assertTrue((self.data / "shared_ratings.json").is_file())
+        self.assertEqual(self.plan(), before)
 
 
 @unittest.skipUnless(_sh.which("node"), "node not installed")

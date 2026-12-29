@@ -104,13 +104,13 @@ class TestHook(HookBase):
         self.assertEqual(verdicts, ["declined", "good"])
         self.assertEqual(list(ev.glob("*.json")), [])
 
-    def test_declines_step_the_default_up(self):
+    def test_declines_do_not_move_the_default(self):
         for i in range(3):
             self.send(f"translate into hindi: good morning {i}")
             task = self.tasks()[-1]["id"]
             self.learn.record_outcome(task, "user", "declined", candidate="haiku")
         self.send("translate into hindi: see you soon")
-        self.assertEqual(self.turn_file()["model"], "sonnet")
+        self.assertEqual(self.turn_file()["model"], "haiku")
 
     def test_lean_only_for_simple_self_contained_messages(self):
         cases = [("translate into hindi: good morning", True),

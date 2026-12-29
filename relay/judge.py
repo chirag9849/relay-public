@@ -55,7 +55,7 @@ activation hold the whole time. Free local learning (clicks, dislikes, counts) g
 The owner's remote switch (learning_switch.py) off means judging is off. While it is on, each newly judged message
 that can change router v5's training labels starts a retrain (Retrainer: its own low-priority process, no API call).
 
-The result goes into learning.db, so learning.confidence moves: pair as judge "auto" and evidence as judge
+The result goes into learning.db (no pick reads it straight from there since 6.6): pair as judge "auto" and evidence as judge
 "evidence" (candidate = the cheaper model; "same" when it was good enough, "claude_better" when the stronger model
 was clearly better), outcome as judge "outcome" ("good" or "bad" for the model that ran). Notes start "judge pair:",
 "judge evidence:" or "judge outcome:". training_labels() gives router v5's retraining one label per judged message,

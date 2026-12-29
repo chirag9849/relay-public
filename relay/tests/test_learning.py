@@ -513,7 +513,7 @@ class VerdictMathTests(TempCase):
         for cand in ("local", "cloud"):
             e = self.ev(lr, cand=cand)
             self.assertEqual((e["n"], e["pass"]), (1, 0), cand)
-        d = lr.recommend("rewrite_edit", "decider")["evidence"]
+        d = lr.recommend("rewrite_edit", "free")["evidence"]
         self.assertEqual((d["haiku"]["n"], d["sonnet"]["n"]), (1, 1))
 
     def test_other_categories_are_separate(self):
@@ -591,7 +591,7 @@ class RecommendTests(TempCase):
         self.assertEqual(lr.recommend("writing_long", "decider")["target"], "haiku")
         lr2 = make(Path(self.tmp) / "b")
         self.add_outcomes(lr2, "chat", "haiku", "claude_better", 5, mode="decider")
-        self.assertEqual(lr2.recommend("chat", "decider")["target"], "sonnet")
+        self.assertEqual(lr2.recommend("chat", "decider")["target"], "haiku")   # ratings count only for free models
 
     def test_free_evidence_does_not_leak_into_decider(self):
         lr = self.mk()
@@ -799,46 +799,17 @@ class ConfidenceAndEffortTests(unittest.TestCase):
         self.assertGreaterEqual(quick["haiku"]["conf"], 0.85)
         self.assertLess(hard["haiku"]["conf"], 0.6)
         self.assertGreater(hard["opus"]["conf"], hard["sonnet"]["conf"])
-        self.assertEqual(quick["opus"]["checks"], 0)
 
-    def test_evidence_moves_confidence(self):
-        for i in range(6):
-            t = self.lr.log_task("claude-code", "explain_concept", "sonnet", "ask", f"explain thing {i}")
-            self.lr.record_outcome(t, "eval", "same", candidate="haiku")
-        c = self.lr.confidence("explain_concept")
-        self.assertEqual(c["haiku"]["conf"], 0.75)          # from 0.65: (16 * 0.65 + 6) / 22
-        self.assertEqual(c["haiku"]["checks"], 6.0)
-
-    def test_declines_lower_confidence(self):
-        for i in range(3):
-            t = self.lr.log_task("claude-code", "translate", "haiku", "ask", f"translate {i}")
-            self.lr.record_outcome(t, "user", "declined", candidate="haiku")
-        self.assertEqual(self.lr.confidence("translate")["haiku"]["conf"], 0.65)     # from 0.90: 14.4 / 22
-
-    def _fail(self, category, model, judge="auto", verdict="claude_better"):
-        t = self.lr.log_task("claude-code", category, model, "ask", f"{category} {model}")
-        self.lr.record_outcome(t, judge, verdict, candidate=model)
-
-    def test_one_failed_check_never_flips_a_pick(self):
-        """28 Nov: one failed check took Sonnet from 93% to 74% (83% for a half-weight review), under the 85% line."""
-        from learning import CATEGORIES
-        before = {c: self.lr.confidence(c) for c in CATEGORIES}
-        tried = 0
-        for model in ("haiku", "sonnet"):
-            for cat in CATEGORIES:
-                if before[cat][model]["conf"] < 0.85:
-                    continue
-                self._fail(cat, model)                      # one machine judge check, full weight
-                self.assertGreaterEqual(self.lr.confidence(cat)[model]["conf"], 0.85, (cat, model))
-                tried += 1
-        self.assertGreater(tried, 20)
-
-    def test_two_failed_checks_flip_a_pick(self):
-        # Sonnet on a light kind starts at 96%, so there it takes three
-        for cat, model, fails in (("debugging", "sonnet", 2), ("translate", "haiku", 2), ("translate", "sonnet", 3)):
-            for _ in range(fails):
-                self._fail(cat, model)
-            self.assertLess(self.lr.confidence(cat)[model]["conf"], 0.85, (cat, model))
+    def test_ratings_and_checks_do_not_move_confidence(self):
+        """They made the picks worse (29 Dec 2026, 243 labelled messages), so no verdict of any judge counts here."""
+        before = {c: self.lr.confidence(c) for c in ("debugging", "translate", "explain_concept")}
+        for cat in before:
+            for judge, verdict in (("user", "declined"), ("user", "bad"), ("auto", "claude_better"), ("eval", "same")):
+                for model in ("haiku", "sonnet"):
+                    t = self.lr.log_task("claude-code", cat, model, "ask", f"{cat} {model}")
+                    self.lr.record_outcome(t, judge, verdict, candidate=model)
+        self.assertEqual({c: self.lr.confidence(c) for c in before}, before)
+        self.assertEqual(before["debugging"]["sonnet"]["conf"], 0.93)
 
     def test_long_requests_are_harder_for_small_models(self):
         short = self.lr.confidence("writing_long", 50)["haiku"]["conf"]

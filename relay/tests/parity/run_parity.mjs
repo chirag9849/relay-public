@@ -52,7 +52,7 @@ export function compare(engine, dump) {
     const req = got.category === exp.category && got.rec === exp.rec && gotEffort === exp.effort;
     const gotOptions = {};
     for (const [m, o] of Object.entries(got.options)) {
-      gotOptions[m] = { conf: o.conf, checks: o.checks, effort: o.effort, cost: o.cost, lean: o.lean };
+      gotOptions[m] = { conf: o.conf, effort: o.effort, cost: o.cost, lean: o.lean };
     }
     const full = req && got.ask === exp.ask && got.why === exp.why && got.needsContext === exp.needs_context &&
       got.planRec === exp.plan_rec && same(gotOptions, exp.options);

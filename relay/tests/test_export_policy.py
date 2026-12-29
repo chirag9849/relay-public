@@ -2,8 +2,7 @@
 
     python -m unittest tests.test_export_policy -v
 
-Deterministic: the learning stores are built in temporary directories, the clock is fixed, nothing touches
-relay/data or the network. The node-based checks are skipped when node is not installed.
+Deterministic: the clock is fixed, nothing touches relay/data or the network. The node-based checks are skipped when node is not installed.
 """
 from __future__ import annotations
 
@@ -27,20 +26,6 @@ import learning  # noqa: E402
 
 NOW = _dt.datetime(2026, 11, 27, 12, 0, 0, tzinfo=_dt.timezone.utc)
 NODE = shutil.which("node")
-
-
-def make_store(path: Path) -> Path:
-    """A small learning store: haiku and sonnet judged on a few kinds of task."""
-    lr = learning.Learning(path)
-    plan = [("rewrite_edit", "haiku", "good"), ("rewrite_edit", "haiku", "same"), ("rewrite_edit", "haiku", "bad"),
-            ("debugging", "sonnet", "good"), ("debugging", "haiku", "claude_better"),
-            ("translate", "haiku", "ok"), ("factual_qa", "sonnet", "not_delegable")]
-    for cat, cand, verdict in plan:
-        t = lr.log_task("claude-code", cat, cand, "ask", f"a {cat} prompt")
-        lr.record_outcome(t, "user", verdict, candidate=cand)
-    t = lr.log_task("eval-lean", "chat", "haiku", "ask", "hi")
-    lr.record_outcome(t, "eval", "good", candidate="haiku")
-    return path
 
 
 class ConvertRegexTests(unittest.TestCase):
@@ -86,7 +71,7 @@ class ConvertRegexTests(unittest.TestCase):
     @unittest.skipUnless(NODE, "node not installed")
     def test_converted_patterns_match_like_python(self):
         """Every pattern in the real policy, on tricky strings: same matches in Python and in node."""
-        policy, names = ep.build_policy(make_store(Path(tempfile.mkdtemp(prefix="relay-ep-")) / "l.db"), {}, NOW)
+        policy, names = ep.build_policy({}, NOW)
         compiled = {}
         for cat, rs in learning._RULES.items():
             for i, (p, w) in enumerate(rs):
@@ -124,11 +109,10 @@ class ExportTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="relay-ep-"))
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        self.store = make_store(self.tmp / "learning.db")
         self.out = self.tmp / "ext" / "policy.json"
 
     def export(self, **kw):
-        return ep.export(self.store, self.out, self.tmp / "no-config.json", check_node=kw.pop("check_node", False),
+        return ep.export(self.out, self.tmp / "no-config.json", check_node=kw.pop("check_node", False),
                          now=NOW, **kw)
 
     def test_round_trip(self):
@@ -156,60 +140,6 @@ class ExportTests(unittest.TestCase):
         for k in ("src", "flags"):
             self.assertIn(k, p["effort"]["stuck_re"])
 
-    def test_snapshot_matches_the_stores_own_tally(self):
-        self.export()
-        p = json.loads(self.out.read_text(encoding="utf-8"))
-        lr = learning.Learning(self.store)
-        for key, lean in (("normal", False), ("lean", True)):
-            tally = lr._tally(None, lean=lean)
-            self.assertEqual(set(p["evidence"][key]), set(tally))
-            for cat, slot in tally.items():
-                for m in ("haiku", "sonnet"):
-                    self.assertEqual(p["evidence"][key][cat][m], list(slot.get(m, [0.0, 0.0])), (key, cat, m))
-        self.assertEqual(p["evidence"]["normal"]["rewrite_edit"]["haiku"], [6.0, 4.0])  # his judgements weigh 2
-        self.assertNotIn("chat", p["evidence"]["normal"])       # eval-lean evidence counts only for lean answers
-        self.assertEqual(p["evidence"]["lean"]["chat"]["haiku"], [1.0, 1.0])
-        self.assertEqual((p["evidence"]["tasks"], p["evidence"]["outcomes"]), (8, 8))
-
-    def test_confidence_from_snapshot_equals_the_stores(self):
-        """The numbers the engine will start from are the numbers learning.confidence gives from the same store."""
-        self.export()
-        p = json.loads(self.out.read_text(encoding="utf-8"))
-        lr = learning.Learning(self.store)
-        for cat in learning.CATEGORIES:
-            want = lr.confidence(cat, 10, lean=False, stakes=False)
-            pri = p["confidence"]["prior"][p["confidence"]["decider_defaults"].get(cat, "sonnet")]
-            for m in ("haiku", "sonnet"):
-                n, ps = (p["evidence"]["normal"].get(cat) or {}).get(m, [0.0, 0.0])
-                c = (p["confidence"]["prior_weight"] * pri[m] + ps) / (p["confidence"]["prior_weight"] + n)
-                self.assertEqual(round(max(0.05, min(0.99, c)), 2), want[m]["conf"], (cat, m))
-
-    def test_store_is_opened_read_only(self):
-        before = (self.store.read_bytes(), self.store.stat().st_mtime_ns)
-        siblings = sorted(p.name for p in self.tmp.iterdir())
-        self.export()
-        self.assertEqual((self.store.read_bytes(), self.store.stat().st_mtime_ns), before)
-        extra = set(p.name for p in self.tmp.iterdir()) - set(siblings) - {"ext"}
-        self.assertLessEqual(extra, {"learning.db-wal", "learning.db-shm"})   # sqlite's own WAL bookkeeping only
-        # a store that refuses writes still exports (the snapshot never writes)
-        self.store.chmod(0o444)
-        try:
-            self.export()
-        finally:
-            self.store.chmod(0o644)
-
-    def test_missing_or_broken_store_fails_and_writes_nothing(self):
-        for store in (self.tmp / "nope.db", self.tmp):
-            with self.subTest(store=str(store)):
-                with self.assertRaises(ep.ExportError):
-                    ep.export(store, self.out, self.tmp / "c.json", check_node=False, now=NOW)
-                self.assertFalse(self.out.exists())
-        junk = self.tmp / "junk.db"
-        junk.write_bytes(b"this is not a database" * 50)
-        with self.assertRaises(ep.ExportError):
-            ep.export(junk, self.out, self.tmp / "c.json", check_node=False, now=NOW)
-        self.assertFalse(self.out.exists())
-
     def test_deterministic(self):
         self.export()
         first = self.out.read_bytes()
@@ -219,7 +149,7 @@ class ExportTests(unittest.TestCase):
     def test_price_overrides_come_from_config(self):
         cfg = self.tmp / "config.json"
         cfg.write_text(json.dumps({"prices": {"haiku": {"in": 0.2}}}), encoding="utf-8")
-        ep.export(self.store, self.out, cfg, check_node=False, now=NOW)
+        ep.export(self.out, cfg, check_node=False, now=NOW)
         p = json.loads(self.out.read_text(encoding="utf-8"))
         self.assertEqual(p["prices"]["overrides"], {"haiku": {"in": 0.2}})
 
@@ -259,14 +189,15 @@ class ExportTests(unittest.TestCase):
 
     def test_cli(self):
         script = RELAY / "export_policy.py"
-        r = subprocess.run([sys.executable, str(script), str(self.store), "--out", str(self.out), "--config",
+        r = subprocess.run([sys.executable, str(script), "--out", str(self.out), "--config",
                             str(self.tmp / "c.json"), "--no-node-check"], capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(self.out.is_file())
-        self.assertIn("snapshot of 8 tasks", r.stdout)
-        bad = subprocess.run([sys.executable, str(script), str(self.tmp / "missing.db"), "--out",
-                              str(self.tmp / "other.json"), "--no-node-check"], capture_output=True, text=True,
-                             timeout=60)
+        self.assertIn("patterns", r.stdout)
+        broken = self.tmp / "broken.json"
+        broken.write_text("{", encoding="utf-8")
+        bad = subprocess.run([sys.executable, str(script), "--out", str(self.tmp / "other.json"), "--config",
+                              str(broken), "--no-node-check"], capture_output=True, text=True, timeout=60)
         self.assertEqual(bad.returncode, 2)
         self.assertIn("FAILED", bad.stderr)
         self.assertFalse((self.tmp / "other.json").exists())
@@ -286,8 +217,9 @@ class CommittedPolicyTests(unittest.TestCase):
         p = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(p["version"], ep.POLICY_VERSION)
         for key in ("exported_at", "categorize", "needs_context", "effort", "stakes", "confidence", "route",
-                    "prices", "evidence", "space"):
+                    "prices", "space"):
             self.assertIn(key, p)
+        self.assertNotIn("evidence", p)                 # his ratings are in no copy (6.6)
 
 
 if __name__ == "__main__":

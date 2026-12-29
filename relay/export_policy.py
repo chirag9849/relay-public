@@ -3,16 +3,15 @@
 Python 3.14 standard library only. Nothing here calls a model or the network.
 
 One source of routing truth: the category rules, follow-up / stuck / big / high-stakes patterns, effort rules,
-confidence priors, the Claude prices and a snapshot of what the learning store has learned are all read from the
-Python modules that the hook uses (learning.py, hooks/route_hook.py, turn_cost.py) and written to one JSON file.
+confidence priors and the Claude prices are all read from the Python
+modules that the hook uses (learning.py, hooks/route_hook.py, turn_cost.py) and written to one JSON file.
 The Python modules are never edited by this script.
 
 Python regex syntax is converted to JavaScript (always the "u" flag, never "m" or "s": line anchors and dots are
 rewritten so they behave exactly like Python's). Anything that cannot be converted raises ExportError and nothing
 is written. If node is on PATH, every converted pattern is also compiled by node as a last check.
 
-Usage:  python export_policy.py [STORE] [--out PATH] [--config PATH] [--no-node-check]
-STORE is the learning store to snapshot (default relay/data/learning.db), opened read-only.
+Usage:  python export_policy.py [--out PATH] [--config PATH] [--no-node-check]
 """
 from __future__ import annotations
 
@@ -24,10 +23,8 @@ import json
 import os
 import re
 import shutil
-import sqlite3
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -39,7 +36,6 @@ import orchestrate  # noqa: E402
 import turn_cost  # noqa: E402
 
 POLICY_VERSION = 1
-DEFAULT_STORE = ROOT / "data" / "learning.db"
 DEFAULT_OUT = ROOT / "ext" / "policy.json"
 DEFAULT_CONFIG = ROOT / "config.json"
 
@@ -286,36 +282,6 @@ _BIG_WORDS = 150
 _BIG_CATEGORIES = ("coding_agentic", "planning_personal", "analysis_reasoning", "deliverable")
 
 
-def _snapshot_evidence(store: Path) -> dict:
-    """What the learning store has learned, as {"normal": {category: {model: [n, passes]}}, "lean": ...}."""
-    store = Path(store)
-    if not store.is_file():
-        raise ExportError(f"learning store not found: {store}")
-
-    class _ReadOnly(learning.Learning):
-        def __init__(self, path: Path):  # no table creation, no WAL switch: the file is never written
-            self.path = path
-            self.clock = time.time
-            self.config = {}
-            self._cfg = {}
-
-        def _connect(self):
-            uri = store.resolve().as_uri() + "?mode=ro"
-            return sqlite3.connect(uri, uri=True, timeout=5)
-
-    ro = _ReadOnly(store)
-    try:
-        counts = ro._exec("SELECT (SELECT COUNT(*) FROM tasks), (SELECT COUNT(*) FROM outcomes)", fetch=True)[0]
-        snap = {}
-        for key, lean in (("normal", False), ("lean", True)):
-            tally = ro._tally(None, lean=lean)
-            snap[key] = {cat: {m: [slot.get(m, [0.0, 0.0])[0], slot.get(m, [0.0, 0.0])[1]]
-                               for m in ("haiku", "sonnet")} for cat, slot in tally.items()}
-    except sqlite3.Error as e:
-        raise ExportError(f"cannot read the learning store {store}: {e}") from e
-    return {"store": store.name, "tasks": counts[0], "outcomes": counts[1], **snap}
-
-
 def _source_hash() -> str:
     h = hashlib.sha256()
     for p in (ROOT / "learning.py", ROOT / "hooks" / "route_hook.py", ROOT / "turn_cost.py"):
@@ -323,7 +289,7 @@ def _source_hash() -> str:
     return h.hexdigest()[:16]
 
 
-def build_policy(store: Path = DEFAULT_STORE, config: dict | None = None, now: _dt.datetime | None = None) -> dict:
+def build_policy(config: dict | None = None, now: _dt.datetime | None = None) -> dict:
     rh = _load_route_hook()
     L, T = learning, turn_cost
     config = config or {}
@@ -388,7 +354,7 @@ def build_policy(store: Path = DEFAULT_STORE, config: dict | None = None, now: _
               "crisis_re": rx(L._CRISIS_RE, "_CRISIS_RE"), "serious_re": rx(L._SERIOUS_RE, "_SERIOUS_RE"),
               "building_re": rx(L._BUILDING_RE, "_BUILDING_RE")}
     confidence = {
-        "prior": L.CONF_PRIOR, "prior_weight": L.CONF_PRIOR_WEIGHT, "decider_defaults": L.DEFAULT_DECIDER,
+        "prior": L.CONF_PRIOR, "decider_defaults": L.DEFAULT_DECIDER,
         "models": list(L.CLAUDE_MODELS), "long_words": 250, "long_penalty": {"haiku": 0.10, "other": 0.03},
         "stakes_penalty": {"haiku": 0.30, "other": 0.15}, "floor": 0.05, "ceil": 0.99,
     }
@@ -404,7 +370,6 @@ def build_policy(store: Path = DEFAULT_STORE, config: dict | None = None, now: _
         "output": T.OUTPUT, "lean_system_tokens": T.LEAN_SYSTEM_TOKENS,
         "overrides": config.get("prices") or {},
     }
-    evidence = _snapshot_evidence(Path(store))
     now = now or _dt.datetime.now(_dt.timezone.utc)
     return {
         "version": POLICY_VERSION,
@@ -413,7 +378,7 @@ def build_policy(store: Path = DEFAULT_STORE, config: dict | None = None, now: _
         "space": SPACE_CODEPOINTS,
         "added": {"first": orchestrate.FIRST, "how": orchestrate.HOW},   # what "Add to my message" appends
         "categorize": categorize, "needs_context": needs_context, "effort": effort, "stakes": stakes,
-        "confidence": confidence, "route": route, "prices": prices, "evidence": evidence,
+        "confidence": confidence, "route": route, "prices": prices,
         "_patterns": len(names),
     }, names
 
@@ -436,14 +401,14 @@ def node_check(names: list[tuple[str, str, str]]) -> bool:
     return True
 
 
-def export(store: Path = DEFAULT_STORE, out: Path = DEFAULT_OUT, config_path: Path = DEFAULT_CONFIG,
-           check_node: bool = True, now: _dt.datetime | None = None) -> dict:
+def export(out: Path = DEFAULT_OUT, config_path: Path = DEFAULT_CONFIG, check_node: bool = True,
+           now: _dt.datetime | None = None) -> dict:
     try:
         config = json.loads(Path(config_path).read_text(encoding="utf-8")) if config_path and \
             Path(config_path).is_file() else {}
     except ValueError as e:
         raise ExportError(f"config is not valid JSON: {config_path}: {e}") from e
-    policy, names = build_policy(Path(store), config, now)
+    policy, names = build_policy(config, now)
     if check_node:
         policy["_node_checked"] = node_check(names)
     else:
@@ -459,19 +424,16 @@ def export(store: Path = DEFAULT_STORE, out: Path = DEFAULT_OUT, config_path: Pa
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Export Relay's routing policy for the JavaScript engine.")
-    ap.add_argument("store", nargs="?", default=str(DEFAULT_STORE), help="learning store to snapshot (read-only)")
     ap.add_argument("--out", default=str(DEFAULT_OUT))
     ap.add_argument("--config", default=str(DEFAULT_CONFIG))
     ap.add_argument("--no-node-check", action="store_true")
     a = ap.parse_args(argv)
     try:
-        p = export(Path(a.store), Path(a.out), Path(a.config), check_node=not a.no_node_check)
+        p = export(Path(a.out), Path(a.config), check_node=not a.no_node_check)
     except ExportError as e:
         print(f"export_policy: FAILED: {e}", file=sys.stderr)
         return 2
-    ev = p["evidence"]
-    print(f"wrote {a.out}: {p['_patterns']} patterns, snapshot of {ev['tasks']} tasks / {ev['outcomes']} outcomes "
-          f"from {ev['store']}, node check {'ok' if p['_node_checked'] else 'skipped'}")
+    print(f"wrote {a.out}: {p['_patterns']} patterns, node check {'ok' if p['_node_checked'] else 'skipped'}")
     return 0
 
 

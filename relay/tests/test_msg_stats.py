@@ -270,12 +270,10 @@ class VerdictTests(MsgStatsBase):
         notes = self.learn._exec("SELECT note FROM outcomes", fetch=True)
         self.assertTrue(all(n.startswith("msg_stats outcome:") for (n,) in notes))
 
-    def test_old_estimates_are_still_read_and_never_move_confidence(self):
+    def test_old_estimates_are_still_read(self):
         self.chat("s1", [("Fix the parser and run the tests", "claude-opus-5-5", "Done.", ("Read", "Edit", "Bash"))])
         t = self.log("s1", "Fix the parser and run the tests", "sonnet", category="coding_agentic")
-        before = self.learn.confidence("coding_agentic")
         self.learn.record_outcome(t, "estimate", "claude_better", candidate="sonnet")
-        self.assertEqual(self.learn.confidence("coding_agentic"), before)
         api = FakeAPI("same")
         self.assertEqual(self.build(api)["rows"][0]["verdict"], "wrong")
         self.assertEqual(api.calls, [])

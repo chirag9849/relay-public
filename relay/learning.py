@@ -651,20 +651,14 @@ DEFAULT_DECIDER = {
 }
 DEFAULTS = {"free": DEFAULT_FREE, "decider": DEFAULT_DECIDER}
 
-# Rule 47: how sure Relay is that each Claude model does a kind of task as well as Opus. A prior
-# from the kind of task (its decider default) is blended with the evidence in this store (the 27 Nov quality
-# test judged by Opus, his ratings, and his "No" answers in the app) as
-# (CONF_PRIOR_WEIGHT * prior + passes) / (CONF_PRIOR_WEIGHT + checks).
-# The weight is 16 (was 4, 28 Nov): the smallest round value at which one failed machine check (weight 1 or less)
-# cannot take a model with no other evidence below the 85% line (0.90 * 16 / 17 shows as 85%; at 4, Sonnet fell
-# from 93% to 74%). Two such checks, or one bad rating of his (weight 2), still can. A judgement, not a measured
-# gain: a backtest on the 102 checks of 28 Nov could not tell 4, 8, 12 and 16 apart.
+# Rule 47: how sure Relay is that each Claude model does a kind of task as well as Opus, from the kind of task (its
+# decider default). Until 6.6 his ratings, the judge's checks and other PCs' counts were blended in. They made the picks
+# worse (29 Dec 2026, 243 labelled messages: 13 right only without them, 3 only with them), so they no longer count here.
 CONF_PRIOR = {
     "haiku": {"haiku": 0.90, "sonnet": 0.96, "opus": 0.98},
     "sonnet": {"haiku": 0.65, "sonnet": 0.93, "opus": 0.97},
     "claude": {"haiku": 0.40, "sonnet": 0.75, "opus": 0.95},
 }
-CONF_PRIOR_WEIGHT = 16.0
 CLAUDE_MODELS = ("haiku", "sonnet", "opus")
 
 # Rule 47: Relay also picks the effort (how much the model thinks) for each model.
@@ -949,15 +943,13 @@ class Learning:
             return False
         return _dt.datetime.fromtimestamp(self.clock()).date() <= end
 
-    def _tally(self, category: str | None = None, lean: bool = False) -> dict:
+    def _tally(self, category: str | None = None) -> dict:
         """{category: {candidate: [weighted_n, weighted_pass]}} for local, cloud, haiku and sonnet.
-        Evidence from lean answers (source eval-lean: text only, no tools) counts only toward lean answers;
-        it says nothing about a full turn that fixes things on his PC (27 Nov: it had pushed PC debugging to
-        Haiku in the automatic modes)."""
+        Lean answers (source eval-lean: text only, no tools) do not count: they say
+        nothing about a full turn that fixes things on his PC."""
         sql = ("SELECT t.category, COALESCE(o.candidate, t.routed_to, t.suggested), o.verdict, o.weight "
-               "FROM outcomes o JOIN tasks t ON t.id=o.task_id WHERE t.source NOT LIKE '%-test'")
-        if not lean:
-            sql += " AND t.source != 'eval-lean'"
+               "FROM outcomes o JOIN tasks t ON t.id=o.task_id "
+               "WHERE t.source NOT LIKE '%-test' AND t.source != 'eval-lean'")
         args: tuple = ()
         if category is not None:
             sql += " AND t.category=?"
@@ -976,31 +968,20 @@ class Learning:
             row[1] += weight * VERDICT_PASS.get(verdict, 0.0)
         return out
 
-    def confidence(self, category: str, words: int = 0, lean: bool = False, stakes: bool = False,
-                   short_medical: bool = False) -> dict:
-        """{model: {"conf": 0..1, "checks": weighted evidence}} for Haiku, Sonnet and Opus (rule 47).
-        lean=True also counts the evidence from lean answers (for a message that would be answered lean).
-        stakes=True (looks_high_stakes) lowers the smaller models, so Opus is offered first.
-        The other PCs' pooled counts (shared_ratings.json beside the store) count too, at a small weight."""
+    def confidence(self, category: str, words: int = 0, stakes: bool = False, short_medical: bool = False) -> dict:
+        """{model: {"conf": 0..1}} for Haiku, Sonnet and Opus (rule 47).
+        stakes=True (looks_high_stakes) lowers the smaller models, so Opus is offered first."""
         prior = CONF_PRIOR.get(DEFAULT_DECIDER.get(category, "sonnet"), CONF_PRIOR["sonnet"])
         if category == "legal_medical" and short_medical and not stakes:
             prior = CONF_PRIOR["sonnet"]
-        tally = self._tally(category, lean=lean).get(category, {})
-        pool, path = {}, getattr(self, "path", None)       # a policy snapshot (eval/parity_dump.py) has no store
-        if path is not None:
-            import shared_learning
-            pool = shared_learning.pool_evidence(path.with_name("shared_ratings.json"), category)
         out = {}
         for m in CLAUDE_MODELS:
-            n, p = tally.get(m, [0.0, 0.0]) if m != "opus" else (0.0, 0.0)  # Opus is the reference
-            if m != "opus" and m in pool:
-                n, p = n + pool[m][0], p + pool[m][1]
-            c =(CONF_PRIOR_WEIGHT * prior[m] + p) / (CONF_PRIOR_WEIGHT + n)
+            c = prior[m]
             if words > 250 and m != "opus":  # long, detailed requests are harder for the smaller models
                 c -= 0.10 if m == "haiku" else 0.03
             if stakes and m != "opus":
                 c -= 0.30 if m == "haiku" else 0.15
-            out[m] = {"conf": round(max(0.05, min(0.99, c)), 2), "checks": round(n, 1)}
+            out[m] = {"conf": round(max(0.05, min(0.99, c)), 2)}
         return out
 
     def recommend(self, category: str, mode: str = "free", sensitive: bool = False,
@@ -1023,7 +1004,8 @@ class Learning:
                 default = "claude" if category in _NEEDS_WEB else "local"
             else:
                 default = next((c for c in order if c in ("haiku", "sonnet", "claude")), "claude")
-        tally = self._tally(category).get(category, {})
+        # ratings count only for the free models: between Claude models they made picks worse (CONF_PRIOR)
+        tally = self._tally(category).get(category, {}) if mode == "free" else {}
         evidence = {}
         for c in order:
             if c == "claude":
