@@ -31,6 +31,7 @@ import relay as relay_core  # noqa: E402
 import server  # noqa: E402
 
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+HOW = "activation.py" if sys.platform == "darwin" else "Activate-Relay.cmd"      # a Mac has no .cmd files: the message says to run this in Terminal
 
 
 class TempCase(unittest.TestCase):
@@ -190,7 +191,7 @@ class TestWhenRequired(TempCase):
         self.policy()
         msg = self.blocked()
         self.assertIn("not activated", msg)
-        self.assertIn(str(self.folder / "Activate-Relay.cmd"), msg)
+        self.assertIn(str(self.folder / HOW), msg)
         self.assertIn("type your PIN", msg)
 
     def test_valid_receipt_unblocks_with_no_network(self):
@@ -475,7 +476,7 @@ class TestActivateCommand(TempCase):
 
     def test_says_what_the_hourly_check_sends_and_that_access_can_be_switched_off(self):
         text = " ".join(self.run_cli(fakes.GOOD_PIN + "\n").stdout.split()).lower()
-        for words in ("about once an hour", "invite id", "scrambled id of this pc", "random number",
+        for words in ("about once an hour", "invite id", "scrambled id of this mac" if sys.platform == "darwin" else "scrambled id of this pc", "random number",
                       "switch your access off", "3 days"):
             self.assertIn(words, text)
 
@@ -733,7 +734,7 @@ class TestCancel(LeaseCase):
         messages.append(self.blocked())
         for msg, words in zip(messages, ("not activated", "has been cancelled", "could not confirm")):
             self.assertIn(words, msg)
-            self.assertIn("Activate-Relay.cmd", msg)
+            self.assertIn(HOW, msg)
             self.assertTrue(msg.isascii())
         self.assertIn("3 days", messages[2])
         self.assertIn("internet", messages[2])
@@ -886,7 +887,7 @@ class TestServerGate(TempCase):
                            ("/draft", {"text": "abc"}), ("/api/resume", {}), ("/turn_done", {})):
             status, text = self.call(path, body)
             self.assertEqual(status, 403, path)
-            self.assertIn("Activate-Relay.cmd", json.loads(text)["error"], path)
+            self.assertIn(HOW, json.loads(text)["error"], path)
         self.assertEqual((self.relay.calls, self.planned, self.handed), ([], [], []))
         self.assertFalse(self.httpd.data_dir.exists(), "a locked server writes nothing")
 
@@ -898,7 +899,7 @@ class TestServerGate(TempCase):
             status, text = self.call(path, body)
             got = json.loads(text)
             self.assertEqual((status, got["paused"], got["activated"]), (200, True, False), path)
-            self.assertIn("Activate-Relay.cmd", got["error"])
+            self.assertIn(HOW, got["error"])
         self.assertEqual(self.planned, [])
 
     def test_activating_unlocks_the_running_server(self):
@@ -1059,7 +1060,7 @@ class TestCopiedFolder(TempCase):
         p = subprocess.run([sys.executable, str(self.folder / "relay.py"), "ask", "hello"], capture_output=True,
                            text=True, encoding="utf-8", env=self.env, timeout=60, creationflags=NO_WINDOW)
         self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
-        self.assertIn("Activate-Relay.cmd", p.stderr)
+        self.assertIn(HOW, p.stderr)
         self.assertEqual(p.stdout.strip(), "")
 
 

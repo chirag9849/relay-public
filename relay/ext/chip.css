@@ -4,7 +4,7 @@
  * uses the same values.
  */
 #relay-chip, .relay-human, .relay-gpt, .relay-gpt-line { --sui-dim: #96a0b6; }
-#relay-chip, .relay-human, .relay-gpt, .relay-gpt-line, #relay-dock, #relay-memory, #relay-free {
+#relay-chip, .relay-human, .relay-gpt, .relay-gpt-line, #relay-dock, #relay-memory, #relay-free, .relay-hz-btn {
   --sui-black: #040509;
   --sui-blue: #1e6cff;
   --sui-white: #eef2fa;
@@ -397,7 +397,7 @@
   white-space: nowrap;
   cursor: pointer;
 }
-[data-testid="assistant-message"] > .relay-hz-btn { align-self: flex-start; margin: 4px 0 0; border: 1px solid rgba(128, 128, 128, 0.45); }      /* a Code project: alone under the answer, not in a row */
+[data-testid="assistant-message"] > .relay-hz-btn { align-self: flex-end; position: sticky; bottom: 12px; margin: 4px 0 0; border: 1px solid rgba(128, 128, 128, 0.45); color: var(--sui-text); background: var(--sui-panel); }      /* a Code project: alone under the answer, and in view all the way down a long one */
 .relay-hz-btn:hover { background: rgba(128, 128, 128, 0.18); }
 .relay-hz-btn:focus-visible { outline: 2px solid #1e6cff; outline-offset: 1px; }
 .relay-human, .relay-gpt, .relay-gpt-line {

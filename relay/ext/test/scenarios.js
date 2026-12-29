@@ -1298,6 +1298,12 @@
     check('one at the end of every answer', await until(function () { return hzReplies().every(function (r) { return r.lastElementChild.className === 'relay-hz-btn'; }); }), hzButtons().length);
     await sleep(300);
     check('never twice', hzButtons().length === 2, hzButtons().length);
+    var tall = hzReplies()[1].appendChild(document.createElement('div')), b1 = hzButtons()[1];      // a long answer read from its top (his LoadShare chat)
+    tall.style.height = '4000px';
+    hzReplies()[1].appendChild(b1);
+    hzReplies()[1].scrollIntoView();
+    check('in view at the top of a long answer', b1.getBoundingClientRect().bottom <= innerHeight && b1.getBoundingClientRect().top > 0, b1.getBoundingClientRect().top + ' of ' + innerHeight);
+    tall.remove();
     TEST.storage.relayHumanize = { seen: true };
     TEST.storageListeners.forEach(function (fn) { fn({ relayHumanize: { newValue: { seen: true } } }, 'local'); });
     await sleep(50);

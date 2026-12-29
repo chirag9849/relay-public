@@ -2246,7 +2246,7 @@ function Save-Humanize([bool]$seen, [bool]$hidden) {
 
 # The row of buttons (a ToolBar with Copy in it) under Claude's last answer, or $null: the last message is his own, or the end of the
 # chat is not on the page. A code block's Copy is in no ToolBar. $hz.barW: how far the row's last item reaches. In a project an answer has its
-# row at its top, often far off the screen: its text is given instead, and $hz.barW is -1 (the button goes under it).
+# row at its top, often far off the screen: its text is given instead, and $hz.barW is -1 (the button goes under it, or just above the message box while its end is further down).
 $script:rowCond = New-Named $CT::Group @() @('Message')      # 'Chat messages', 'Message 3', 'Message 3 of 4'
 function Find-AnswerBar {
     $groups = Find-Cached $TS::Descendants $script:rowCond @($AE::NameProperty, $AE::BoundingRectangleProperty)
@@ -2308,9 +2308,13 @@ function Update-HumanButton([string]$d) {
     }
     if (-not $r -or $r.IsEmpty) { Hide-HumanButton; return }
     $f = $script:humanBtnForm
-    if ($hz.barW -lt 0) { $x = $r.Left; $y = $r.Bottom + (Px 4); $end = $y + $f.Height } else { $x = $r.Left + $hz.barW + (Px 4); $y = $r.Top + ($r.Height - $f.Height) / 2; $end = $r.Bottom }
+    $box = $script:composerEl.Current.BoundingRectangle.Top
+    if ($hz.barW -lt 0) {      # a project opens a long answer at its top: the button stays in view all the way down (his LoadShare chat, 29 Dec 2026)
+        $x = $r.Right - $f.Width; $y = [Math]::Min($r.Bottom + (Px 4), $box - (Px 20) - $f.Height); $end = $y + $f.Height
+        if ($y -lt $r.Top) { $r = $null }
+    } else { $x = $r.Left + $hz.barW + (Px 4); $y = $r.Top + ($r.Height - $f.Height) / 2; $end = $r.Bottom }
     $at = New-Object System.Drawing.Rectangle([int]$x, [int]$y, $f.Width, $f.Height)
-    if ($end -gt $script:composerEl.Current.BoundingRectangle.Top) { Hide-HumanButton; return }
+    if (-not $r -or $end -gt $box) { Hide-HumanButton; return }
     if ($hz.barAt -ne [string]$at -or ($script:chipShown -and $script:chip.Bounds.IntersectsWith($at))) { Hide-HumanButton }      # it moves (he scrolls), or the chip lies there
     else {
         if (-not $f.Visible) { $f.Bounds = $at; $f.Show() }

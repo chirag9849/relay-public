@@ -9,8 +9,8 @@ run without a PIN.
 ## v0.4.16 - 2026-12-29 (Relay 6.4)
 - The tour now runs in Claude itself, on your own message: four short cards in Relay's own box. The first two say what the
   percentage and the number beside it mean, and how to choose a model with them.
-- Humanize shows in Claude's new projects in the Claude app too, under the end of the answer. In the browser its button
-  there is easier to see.
+- Humanize shows in Claude's new projects in the Claude app too. There, and in the browser, its button
+  stays in view all the way down a long answer.
 - "Humanize the document" also knows Markdown documents.
 
 ## v0.4.15 - 2026-12-29 (Relay 6.3)

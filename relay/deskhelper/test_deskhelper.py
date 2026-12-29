@@ -4076,7 +4076,7 @@ class HumanizeTests(Base):
         self.assertEqual(self.server.humanize_posts[1], {"text": "Copied in the Code tab."})
         self.assertNoKeys()
 
-    def test_a_project_answer_has_the_button_under_its_end_and_is_read_whole(self):
+    def test_a_project_answer_keeps_the_button_in_view_and_is_read_whole(self):
         """In a project the answer's own buttons stand at its top, far off the screen (his LoadShare chat, 29 Dec 2026)."""
         (self.tmp / "deskhelper_humanize.json").write_text('{"seen": true}', encoding="utf-8")
         self.server.reply = grid_reply()
@@ -4087,13 +4087,14 @@ class HumanizeTests(Base):
         self.wait(self.button, 20, "no Humanize button")
         x, y, w, h = self.button()
         bx, by, bw, bh = self.standin_state()["bar"]
-        self.assertLessEqual(abs(x - bx), 2)
+        self.assertLessEqual(abs(x + w - (bx + bw)), 2)
         self.assertTrue(0 <= y - (by + bh) <= 12, "not just under the answer: %s" % [self.button(), [bx, by, bw, bh]])
         self.go()
         self.wait(lambda: self.server.humanize_posts == [{"text": "First words.\nLast words."}], 10, "not the whole answer, or the time and date with it")
         self.press("Close", window=self.title())
         self.chat("scroll", "top")
-        self.wait(lambda: not self.button(), 10, "the button stayed although the answer's end is off the screen")
+        box = self.standin_state()["composer"][1]
+        self.wait(lambda: self.button() and 0 < box - self.button()[1] - h <= 40, 10, "at the top of a long answer the button is not just above the message box")
         self.assertNoKeys()
 
     def test_a_long_result_fits_at_150_percent_and_the_panel_never_takes_the_focus(self):
