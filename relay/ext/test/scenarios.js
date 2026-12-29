@@ -45,7 +45,7 @@
 
   // Settle wait per scenario: 50 ms by default; the v4 scenarios set their own. settle_from_storage and
   // settle_default_2000 set neither, so the content script reads relaySettings or uses its built-in 2000 ms.
-  var SETTLE = { learn_shown_pick: 300, spinner_and_settle: 400, attachments_restart_settle: 600, quick_first_paint: 1500, close_chip: 400, late_full_answer_keeps_table: 800 };
+  var SETTLE = { learn_shown_pick: 300, spinner_and_settle: 400, attachments_restart_settle: 600, quick_first_paint: 1500, close_chip: 400, late_full_answer_keeps_table: 800, tour_stays: 600 };
   var ATT_POLL = { attachments_restart_settle: 40, close_chip: 40, chip_on_screen: 40 };
   var NO_SETTLE = { settle_from_storage: 1, settle_default_2000: 1, timing_probe: 1 };
   PATHS.fable_not_auto = '/new'; PATHS.grid_after_auto_switch = '/new'; PATHS.click_only_new_chat = '/new';
@@ -57,7 +57,7 @@
   }
   var LEARN = name.indexOf('learn_') === 0;
   if (name === 'learn_new_chat') PATHS[name] = '/new';
-  var QUICK = { quick_first_paint: 300, timing_probe: 600, late_full_answer_keeps_table: 300 };
+  var QUICK = { quick_first_paint: 300, timing_probe: 600, late_full_answer_keeps_table: 300, tour_stays: 100 };
   window.RELAY_TEST = { armMs: 250, longStableMs: 900, anchorMs: 300, search: '', auto: !LEARN && name.indexOf('code_web_') !== 0 && name !== 'click_only_new_chat' && name !== 'incognito_no_picker', path: PATHS[name] || CHAT, openTab: function (u) { TEST.tabs = (TEST.tabs || []).concat([u]); }, quick: QUICK[name] != null ? QUICK[name] : 1e9, debounce: NO_SETTLE[name] ? undefined : 50, settle: SETTLE[name], stepWait: 400, attPoll: ATT_POLL[name], lateMs: 300, selfWait: 300, navigate: function (u) { TEST.nav = u; },
                         stableMs: 150, replyPoll: 40,
                         routeLimit: ['server_down_spinner_ends', 'server_hang_local', 'late_full_answer_keeps_table'].indexOf(name) >= 0 ? 1500 : undefined };
@@ -80,6 +80,8 @@
             if (TEST.pickerFail) cb({ ok: false, status: 500 });
             else { TEST.routePlan.picker = msg.body.picker; cb({ ok: true, data: { picker: msg.body.picker, choices: ['7p', '10p', '17p'] } }); }
           }, 5);
+        } else if (msg.type === 'tour') {
+          TEST.tourCalls = (TEST.tourCalls || 0) + 1; setTimeout(function () { cb({ ok: false }); }, 5);   // a failure shows nothing
         } else if (msg.type === 'pause') {
           TEST.pauseCalls = (TEST.pauseCalls || 0) + 1;
           setTimeout(function () {
@@ -666,6 +668,26 @@
                 how: 'Split this into 3 independent parts. Run them at the same time with Agent calls.', where: 'code_tab', basis: 'estimate',
                 title: '3 separate jobs in this message', gain: 'Splitting them: about 40% cheaper and 2.1 times faster',
                 adds: 'Adds a request to run the 3 jobs at once with Haiku helpers, then check each one.' };
+  // ---- the tour inside the box (rule 274): the cards server.py sends with a pick
+  var TOUR = [
+    { head: 'What the two numbers mean', rows: [['93%', 'Relay\'s estimate of a good answer.'], ['25', 'Claude usage it takes. Opus High is 100.']] },
+    { head: 'Choose a box', rows: [['Gold', 'Relay\'s pick for this message.'], ['Higher %', 'Safer, for work that matters.'], ['Lower number', 'Your usage lasts longer.']] },
+    { head: 'Stop has a cover', rows: [['\u2191', 'It is there while Claude answers. Slide it up, then press Stop.']] },
+    { head: 'Two more buttons', rows: [['Humanize', 'Under an answer: rewrites it in your ChatGPT to sound human.'], ['Info', 'Cost, pause and settings.']] }];
+  function tourPlan(tour) { return gridPlan('sonnet', 'medium', { tour: tour === undefined ? TOUR : tour }); }
+  function tourEl() { return q1('.relay-tour'); }
+  function tourCount() { var c = q1('.relay-tour-count'); return c ? c.textContent : ''; }
+  function tourRows() {
+    return Array.prototype.map.call(document.querySelectorAll('#relay-chip .relay-tour-word'), function (w) { return [w.textContent, w.nextSibling.textContent]; });
+  }
+  function tourButtons() { return Array.prototype.map.call(document.querySelectorAll('#relay-chip .relay-tour button'), function (b) { return b.textContent; }).join(); }
+  // A new message and its full pick, drawn.
+  async function ask(text) {
+    var n = TEST.routeCalls.length;
+    type(text);
+    return until(function () { return TEST.routeCalls.length > n && tableShown() && !spinning(); });
+  }
+
   // The Info part and the footer (chip clean-up, 28 Nov 2026).
   function q1(sel) { return document.querySelector('#relay-chip ' + sel); }
   function infoButton() { return q1('button.relay-info-btn'); }
@@ -2233,12 +2255,13 @@
     long_chat: function () { return { long: { tokens: 12345000, files: [LONG_FILE, LONG_FILE] } }; },
     awaiting: function () { return { awaiting: { files: [] } }; },
     busy: function () { return { busy: true, notice: 'Asking for a summary...' }; },
+    tour_card: function () { return { pick: tableState('sonnet', 'medium', 'opus', 'high'), tour: TOUR, tourStep: 1 }; },
     update_line: function () { return { pick: tableState('sonnet', 'medium', 'opus', 'high'), update: { version: '5.4', href: 'http://127.0.0.1:8765/' } }; },
 
   };
   function showState(key) {
     var blank = { pick: null, msg: null, prev: null, notice: null, long: null, awaiting: null, busy: false, offer: null,
-                  infoOpen: false, split: null, copied: false, settling: false, update: null };
+                  infoOpen: false, split: null, copied: false, settling: false, update: null, tour: null, tourStep: 0 };
     Object.assign(window.__relay.state, blank, FIT_STATES[key]());
     if (chipEl()) chipEl().style.fontSize = '';        // the chip itself is kept between renders: never scale it twice
     window.__relay.render();
@@ -3133,6 +3156,124 @@
   function updateEl() { return q1('.relay-update'); }
   SETUP.incognito_no_picker = function () { window.RELAY_TEST.search = '?incognito'; window.RELAY_TEST.path = '/new'; };
   SETUP.update_line = function () { TEST.update = updateAnswer(); };
+  S.tour_card = async function () {
+    TEST.routePlan = tourPlan();
+    check('table shown', await ask(LONG_DRAFT), chipText());
+    var card = tourEl();
+    check('one card, between the table and the credit line', document.querySelectorAll('#relay-chip .relay-tour').length === 1 &&
+      card.previousElementSibling.classList.contains('relay-grid') && card.nextElementSibling.classList.contains('relay-by'), chipText());
+    check('card 1 has the count, the head and the reply\'s own numbers', tourCount() === '1 of 4' && q1('.relay-tour-head').textContent === TOUR[0].head &&
+      JSON.stringify(tourRows()) === JSON.stringify(TOUR[0].rows), card.textContent);
+    check('Skip and Next, a polite live region', tourButtons() === 'Skip,Next' && card.getAttribute('aria-live') === 'polite', tourButtons());
+    var w = q1('.relay-tour-word');
+    check('the left word is large, bold and in the pick\'s gold', css(w).color === 'rgb(255, 210, 63)' && parseFloat(css(w).fontSize) >= 16 && +css(w).fontWeight >= 700, fontOf(w) + ' ' + css(w).color);
+    var table = q1('.relay-grid table').getBoundingClientRect(), box = card.getBoundingClientRect();
+    check('the card does not widen the box', box.width <= table.width + 30, box.width + ' against ' + table.width);
+    for (var i = 1; i < 4; i++) {
+      var next = exactButton('Next');
+      next.focus(); next.click();
+      check('card ' + (i + 1), tourCount() === (i + 1) + ' of 4' && JSON.stringify(tourRows()) === JSON.stringify(TOUR[i].rows), tourEl().textContent);
+      check('the keyboard stays on the card\'s button', document.activeElement === q1('.relay-tour-main'), document.activeElement.outerHTML.slice(0, 80));
+      if (i !== 1) continue;
+      var lefts = function (list) { return list.map(function (e) { return Math.round(e.getBoundingClientRect().left); }); };
+      var words = Array.prototype.slice.call(document.querySelectorAll('#relay-chip .relay-tour-word'));
+      var a = lefts(words), b = lefts(words.map(function (e) { return e.nextSibling; }));
+      check('two columns line up', new Set(a).size === 1 && new Set(b).size === 1 && b[0] > a[0], a.join() + ' / ' + b.join());
+    }
+    check('the last card has only Done', tourButtons() === 'Done', tourButtons());
+    TEST.routePlan = tourPlan([{ head: TOUR[0].head, rows: [['71%', 'x'], ['4', 'y']] }].concat(TOUR.slice(1)));
+    await ask(LONG_DRAFT + ' and why');
+    check('a new pick keeps the step', tourCount() === '4 of 4', tourCount());
+    exactButton('Done').click();
+    check('Done: the card goes at once, the table stays', !tourEl() && tableShown(), chipText());
+    check('the tour is switched off once', TEST.tourCalls === 1, TEST.tourCalls);
+    await ask(LONG_DRAFT + ' once more');
+    check('switched on again, before a pick without it came: from card 1', tourCount() === '1 of 4', tourEl() && tourEl().textContent);
+    check('never sent', stats().sends === 0);
+  };
+
+  S.tour_skip = async function () {
+    TEST.routePlan = tourPlan();
+    await ask(LONG_DRAFT);
+    composer().focus();
+    var skip = exactButton('Skip');
+    skip.focus(); skip.click();
+    check('Skip: the card goes at once', !tourEl() && tableShown(), chipText());
+    check('one message to the worker, a failure shows nothing', TEST.tourCalls === 1 && chipText().indexOf('Could not') < 0, TEST.tourCalls);
+    check('the cursor is back in the message box', await until(function () { return document.activeElement === composer(); }));
+    TEST.routePlan = gridPlan('sonnet', 'medium');
+    await ask(LONG_DRAFT + ' once more');
+    check('it stays gone', !tourEl());
+  };
+
+  // A new chat's message box sits mid-page, so the chip scrolls inside: each new card and its buttons are in view.
+  S.tour_low_window = async function () {
+    var box = document.getElementById('box');
+    box.style.top = '330px'; box.style.bottom = 'auto';
+    TEST.routePlan = tourPlan();
+    await ask(LONG_DRAFT);
+    function seen() {
+      var c = chipEl().getBoundingClientRect(), card = tourEl().getBoundingClientRect(), bar = q1('.relay-bar').getBoundingClientRect();
+      return card.top >= bar.bottom - 1 && card.bottom <= c.bottom + 1 && c.top >= 0 && c.bottom <= box.getBoundingClientRect().top;
+    }
+    check('the chip has to scroll inside here', chipEl().scrollHeight > chipEl().clientHeight + 50, chipEl().scrollHeight + ' ' + chipEl().clientHeight);
+    check('card 1 is in view, the box is not covered', seen(), JSON.stringify(tourEl().getBoundingClientRect()));
+    check('no empty sideways scrollbar', chipEl().offsetHeight - chipEl().clientHeight < 4, chipEl().offsetHeight - chipEl().clientHeight);
+    exactButton('Next').click();
+    check('card 2 is in view', seen(), JSON.stringify(tourEl().getBoundingClientRect()));
+    chipEl().scrollTop = 0;
+    window.__relay.render();
+    check('he scrolled up to the table: a redraw of the same card leaves it', chipEl().scrollTop === 0, chipEl().scrollTop);
+  };
+
+  // Pressing a box on card 1 or 2 works as always and moves on to card 3; a later card stays.
+  S.tour_box = async function () {
+    TEST.routePlan = tourPlan();
+    await ask(LONG_DRAFT);
+    cellByTitle('Haiku, low,').click();
+    check('the box switches the model', await until(function () { return label() === 'Model: Haiku 5.5 Low'; }, 4000), label());
+    check('and the tour is on card 3', await until(function () { return tourCount() === '3 of 4'; }), tourCount());
+    exactButton('Next').click();
+    cellByTitle('Sonnet, medium,').click();
+    check('a box on card 4 leaves it there', await until(function () { return label() === 'Model: Sonnet 5.5 Medium' && tourCount() === '4 of 4'; }, 4000), label() + ' ' + tourCount());
+  };
+
+  // The full call fails and the instant answer (no cards) stands in: the card does not go.
+  S.tour_stays = async function () {
+    TEST.routePlan = tourPlan();
+    TEST.fastPlan = gridPlan('haiku', 'low');
+    await ask(LONG_DRAFT);
+    exactButton('Next').click();
+    var n = TEST.routeCalls.length;
+    type(LONG_DRAFT + ' again');
+    await until(function () { return TEST.routeCalls.length > n; });      // the instant call is out
+    await sleep(50);
+    TEST.routeMode = 'down';
+    check('the stand-in table is up', await until(function () { return TEST.routeCalls.length > n + 1 && tableShown() && !spinning(); }) &&
+      cellByTitle('Haiku, low,').classList.contains('relay-rec'), chipText());
+    check('with the same card', tourCount() === '2 of 4', tourCount());
+    TEST.routeMode = ''; TEST.fastPlan = null;
+    TEST.routePlan = Object.assign(gridPlan('sonnet', 'medium'), { grid: [] });     // a full reply without a table
+    n = TEST.routeCalls.length; type(LONG_DRAFT + ' a third time');
+    await until(function () { return TEST.routeCalls.length > n && !tableShown() && !spinning(); });
+    TEST.routePlan = tourPlan();
+    await ask(LONG_DRAFT + ' a fourth time');
+    check('an empty table leaves the step alone', tourCount() === '2 of 4', tourCount());
+  };
+
+  // Only a list is a tour, and its words are text.
+  S.tour_text = async function () {
+    TEST.routePlan = tourPlan('<b>no</b>');
+    await ask(LONG_DRAFT);
+    check('not a list: nothing drawn', !tourEl() && tableShown(), chipText());
+    var bad = '<img src=x onerror="window.__relayXss=1">';
+    TEST.routePlan = tourPlan([{ head: bad, rows: [[bad, bad]] }]);
+    await ask(LONG_DRAFT + ' again');
+    check('html stays text', !!tourEl() && !tourEl().querySelector('img') && !window.__relayXss &&
+      q1('.relay-tour-head').textContent === bad && JSON.stringify(tourRows()) === JSON.stringify([[bad, bad]]), tourEl() && tourEl().innerHTML);
+    check('one card: only Done', tourButtons() === 'Done', tourButtons());
+  };
+
   S.update_line = async function () {
     TEST.routePlan = gridPlan('sonnet', 'medium');
     await sleep(100);
@@ -3373,6 +3514,11 @@
       composer().textContent.indexOf(L.DOC_MARK) > 0, composer().textContent);
     check('and the card says to send it', hzEl().textContent.indexOf('Send it, and when Claude has written the text out') > 0, hzEl().textContent);
     check('nothing sent, nothing to ChatGPT', stats().sends === 0 && stats().enterSeen === 0 && TEST.humanCalls.length === 2);
+    clearThread();
+    oldTurn('q', 'I saved it as case-study.md for you.');
+    await until(function () { return hzButtons().length === 1; });
+    hzButtons()[0].click();
+    check('a Markdown file is a document too', !!hzBtn('Whole document'), hzEl() && hzEl().textContent);
   };
 
   S.hz_doc_round = async function () {

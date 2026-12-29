@@ -959,7 +959,7 @@ partial class Wizard
         var open = Ui.Button(new Btn("open_relay", "Open Relay", () => OpenRelay(target)), tour ? "EndSecondary" : "EndPrimary");
         var close = Ui.Button(new Btn("close", "Close", Close), "EndSecondary");
         if (!tour) { close.IsDefault = true; ShowFull("done", "GreenBg", body, open, close); return; }
-        var take = Ui.Button(new Btn("tour", "Take the 2-minute tour", () => Open("http://127.0.0.1:8765/tour")), "EndPrimary");
+        var take = Ui.Button(new Btn("tour", "Take the tour", () => Open("http://127.0.0.1:8765/tour")), "EndPrimary");
         take.IsDefault = true;
         ShowFull("done", "GreenBg", body, take, open, close);
     }

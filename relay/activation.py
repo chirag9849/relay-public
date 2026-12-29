@@ -432,16 +432,30 @@ def activated_at(folder=None, data=None) -> float | None:
         return None
 
 
+def _words(text: str) -> str:
+    """The same sentences on a Mac, without the Windows words."""
+    if sys.platform != "darwin":
+        return text
+    text = re.sub(r"\bPC\b", "Mac", text).replace("press Enter", "press Return")
+    return text.replace("Windows did not", "macOS did not")
+
+
 def message_for(state: str, folder: Path) -> str:
-    command = f'"{folder / ACTIVATE_CMD}"'
+    # a Mac has no .cmd files: the friend runs the activation in Terminal
+    how = (f'run this in Terminal: "{folder / "bin" / "relay-python"}" "{folder / "activation.py"}"'
+           if sys.platform == "darwin" else f'double-click "{folder / ACTIVATE_CMD}"')
+    return _words(_message(state, how))
+
+
+def _message(state: str, how: str) -> str:
     if state == "cancelled":
         return ("Relay access for this PC has been cancelled, so Relay is switched off. Nothing of yours was "
-                f"deleted. If you are given a new PIN, double-click {command} and type it.")
+                f"deleted. If you are given a new PIN, {how} and type it.")
     if state == "lapsed":
         return (f"Relay could not confirm your access for {LEASE_DAYS} days, so it is switched off for now. Connect "
                 "to the internet: Relay checks again by itself. If this stays, check this PC's date and time, or "
-                f"double-click {command}.")
-    return f"Relay is not activated on this PC. To activate it, double-click {command} and type your PIN."
+                f"{how}.")
+    return f"Relay is not activated on this PC. To activate it, {how} and type your PIN."
 
 
 def block_message(folder=None, data=None, *, detached: bool = False) -> str | None:
@@ -700,6 +714,7 @@ NOTICE = (
 def _say(text: str) -> None:
     # a console that cannot show a character must not crash the installer
     encoding = sys.stdout.encoding or "ascii"
+    text = _words(text)
     print("  " + text.encode(encoding, "replace").decode(encoding), flush=True)
 
 

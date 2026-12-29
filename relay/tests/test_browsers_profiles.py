@@ -240,6 +240,9 @@ class AddIt(unittest.TestCase):
         res, calls, *_ = self.go("Default", platform="mac")
         self.assertTrue(res["ok"])
         self.assertEqual(calls[0][1][0], ["/usr/bin/open", "-na", "Brave Browser", "--args", "--profile-directory=Default", "brave://extensions"])
+        how = " ".join(res["steps"])   # a Mac folder window has no address bar, and Library is hidden in it
+        self.assertIn("Cmd+Shift+G", how)
+        self.assertNotIn("address bar", how)
 
     def test_unknown_browser_profile_or_folder_name_is_refused_and_nothing_starts(self):
         for browser, folder in (("opera", "Default"), ("brave", "Profile 9"), ("brave", "../x"), ("brave", 'a" b'), ("brave", "")):

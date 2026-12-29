@@ -50,6 +50,7 @@ class FakeServer:
         self.picker_fail = False
         self.pause_posts = []                 # POST /api/pause
         self.pause_file = None                # where a pause is written; None = it fails
+        self.tour_posts = []                  # POST /tour (rule 274)
         self.requests = []
         self.events = []
         self.drafts = []
@@ -149,6 +150,9 @@ class FakeServer:
                         self.send_response(500); self.end_headers(); return
                     outer.pause_file.write_text('{"paused": true, "until": null}', encoding="utf-8")
                     data = b'{"paused": true, "until": null}'
+                elif self.path == "/tour":
+                    outer.tour_posts.append(body)
+                    data = b'{"on": false}'
                 elif self.path == "/event":
                     outer.events.append(body)
                     data = b'{"ok": true}'
@@ -398,8 +402,8 @@ class Base(unittest.TestCase):
             return ""
 
     # --- actions on the stand-in
-    def set_draft(self, text):
-        (self.tmp / "draft.txt").write_text(text, encoding="utf-8")
+    def set_draft(self, text):   # the stand-in reads this file every 80 ms, which can refuse a write for a moment
+        self.wait(lambda: (self.tmp / "draft.txt").write_text(text, encoding="utf-8") >= 0, 5, "draft.txt stays locked")
 
     def set_tab(self, tab):
         (self.tmp / "tab.txt").write_text(tab, encoding="utf-8")
@@ -1881,6 +1885,85 @@ class V41Tests(Base):
         self.open_info()
         self.assertNotIn("Helpers run only", self.chip_text())
         self.assertNotIn("Copy", self.texts())
+
+
+TOUR = [{"head": "What the two numbers mean", "rows": [["91%", "Relay's estimate of a good answer."], ["47", "Claude usage it takes. Opus High is 100."]]},
+        {"head": "Choose a box", "rows": [["Gold", "Relay's pick for this message."], ["Higher %", "Safer, for work that matters."],
+                                          ["Lower number", "Your usage lasts longer."]]},
+        {"head": "Stop has a cover", "rows": [["\u2191", "It is there while Claude answers. Slide it up, then press Stop."]]},
+        {"head": "Two more buttons", "rows": [["Humanize", "Under an answer: rewrites it in your ChatGPT to sound human."], ["Info", "Cost, pause and settings."]]}]
+
+
+class TourTests(Base):
+    """Rule 274: while the reply carries `tour`, one card at a time sits between the table and "Built by Chirag"."""
+
+    WITH = ["header", "best", "table", "tour", "credit", "footer"]
+    WITHOUT = ["header", "best", "table", "credit", "footer"]
+
+    def show(self, tour=TOUR):
+        self.server.reply = grid_reply()
+        if tour is not None:
+            self.server.reply["tour"] = tour
+        self.start_standin("-Messages", "2")
+        self.start_helper()
+        self.ask(LONG_DRAFT)
+
+    def ask(self, draft):
+        n = len(self.server.requests)
+        self.set_draft(draft)
+        self.wait(lambda: len(self.server.requests) > n and self.table_up(), 20, "no table")
+
+    def card(self, at, timeout=10):
+        """Card at (1 to 4) is up: its count, head and every row are in the chip's words, its own buttons on it."""
+        c = TOUR[at - 1]
+        words = " | ".join(["%d of 4" % at, c["head"]] + [" ".join(r) for r in c["rows"]])
+        self.wait(lambda: words in self.chip_text() and [k for k in self.layout() if k != "notice"] == self.WITH,    # "Switched"
+                  timeout, "card %d is not up" % at)
+        buttons = [t for t in self.driver("texts") if t in ("Skip", "Next", "Done")]
+        self.assertEqual(sorted(buttons), ["Done"] if at == 4 else ["Next", "Skip"])
+        self.assertEqual(self.helper_state()["clipped"], [], "card %d: nothing cut off or lying on another" % at)
+
+    def gone(self):
+        self.wait(lambda: self.layout() == self.WITHOUT, 10, "the card stayed")
+        self.assertNotIn(" of 4", self.chip_text())
+
+    def test_four_cards_then_done_turns_the_tour_off(self):
+        self.show()
+        self.card(1)                                  # 91% and 47: the numbers of the gold box
+        for at in (2, 3, 4):
+            self.press("Next")
+            self.card(at)
+        self.assertEqual(self.server.tour_posts, [])
+        self.press("Done")
+        self.gone()
+        self.wait(lambda: self.server.tour_posts == [{"on": False}], 10, "the tour was not switched off")
+        self.ask(LONG_DRAFT + " and on again")        # he took the tour again before a pick without it came: from card 1
+        self.card(1)
+        self.assertNoKeys()
+
+    def test_skip_hides_it_at_once_and_a_reply_without_a_list_draws_nothing(self):
+        self.show()
+        self.card(1)
+        self.press("Skip")
+        self.gone()
+        self.wait(lambda: self.server.tour_posts == [{"on": False}], 10, "the tour was not switched off")
+        self.server.reply["tour"] = "yes"
+        self.ask(LONG_DRAFT + " again")
+        self.assertEqual(self.layout(), self.WITHOUT)
+        self.assertEqual(self.chip_text(), "Relay | Best pick: Sonnet, medium | " + COST_SHORT)
+
+    def test_a_cell_press_moves_to_card_three_and_the_step_is_kept_for_a_new_pick(self):
+        self.show()
+        self.card(1)
+        r = self.server.reply
+        self.press(label(cell(r, "opus", "medium")))
+        self.card(3)
+        self.wait(lambda: self.model_button() == "Model: Opus 5.5 Medium", 10, "the table stays usable")
+        self.ask(LONG_DRAFT + " and one more thing")
+        self.card(3)
+        self.press(label(cell(r, "sonnet", "low")))   # past card 2: a press leaves the step alone
+        self.wait(lambda: self.model_button() == "Model: Sonnet 5.5 Low", SWITCH_WAIT, "no second switch")
+        self.card(3)
 
 
 class CleanChipTests(Base):
@@ -3886,7 +3969,7 @@ class HumanizeTests(Base):
         self.draft_is("A human line.")
 
     def test_whole_document_puts_the_request_in_the_box_and_sends_nothing(self):
-        self.ready(parts=["The deck is saved as rain.pptx."])
+        self.ready(parts=["It is saved as case-study.md."])          # a Markdown file is a document too
         self.go()
         self.says(CHOOSE)
         self.press("Whole document", window=self.title())
@@ -3991,6 +4074,26 @@ class HumanizeTests(Base):
         self.clip().write_text("Copied in the Code tab.", encoding="utf-8")
         self.wait(lambda: len(self.server.humanize_posts) == 2, 10, "the copy was not taken")
         self.assertEqual(self.server.humanize_posts[1], {"text": "Copied in the Code tab."})
+        self.assertNoKeys()
+
+    def test_a_project_answer_has_the_button_under_its_end_and_is_read_whole(self):
+        """In a project the answer's own buttons stand at its top, far off the screen (his LoadShare chat, 29 Dec 2026)."""
+        (self.tmp / "deskhelper_humanize.json").write_text('{"seen": true}', encoding="utf-8")
+        self.server.reply = grid_reply()
+        self.start_standin("-Chat", "-Url", CHAT_URL)
+        self.set_tab("code")
+        self.start_helper(None, "-OpenFile", str(self.tmp / "opened.txt"))
+        self.chat("project")
+        self.wait(self.button, 20, "no Humanize button")
+        x, y, w, h = self.button()
+        bx, by, bw, bh = self.standin_state()["bar"]
+        self.assertLessEqual(abs(x - bx), 2)
+        self.assertTrue(0 <= y - (by + bh) <= 12, "not just under the answer: %s" % [self.button(), [bx, by, bw, bh]])
+        self.go()
+        self.wait(lambda: self.server.humanize_posts == [{"text": "First words.\nLast words."}], 10, "not the whole answer, or the time and date with it")
+        self.press("Close", window=self.title())
+        self.chat("scroll", "top")
+        self.wait(lambda: not self.button(), 10, "the button stayed although the answer's end is off the screen")
         self.assertNoKeys()
 
     def test_a_long_result_fits_at_150_percent_and_the_panel_never_takes_the_focus(self):

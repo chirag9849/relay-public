@@ -238,6 +238,7 @@ class NoticeTests(Base):
         with mock.patch.object(updater, "clock", lambda: 1000.0 + 3700 + 24 * 3600 + 1):
             self.assertIsNotNone(updater.notice_once(self.folder, self.data))
 
+    @mock.patch.object(turn_done_hook, "cloud_window_note", lambda: None)     # it reads and marks the real PC
     def test_the_stop_hook_prints_it_as_a_system_message_and_nothing_otherwise(self):
         with mock.patch.object(updater, "notice_once", return_value="Relay update available (version X)."), \
                 mock.patch.object(turn_done_hook, "_work", return_value=0), mock.patch("sys.stdout", io.StringIO()) as out:

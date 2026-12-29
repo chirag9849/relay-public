@@ -8,8 +8,10 @@ Python standard library only. Listens on 127.0.0.1 only (never on the network).
 
 Endpoints:
   GET  /            the chat page (web/index.html)
-  GET  /tour        the first-use tour (web/tour.html), with the extension's own scripts filled in
-  GET  /api/tour    {seen, paused, parts}: when /route last gave a pick (0 = not since the start), for the tour's last step
+  GET  /tour        the tour's page (web/tour.html)
+  GET  /api/tour    {seen, paused, parts}: seen = when /route last gave a pick (0 = not since the start)
+  POST /tour        JSON {on: true|false} -> {on}: the tour inside the message box (rule 274). While on, a /route reply
+                    with a grid also carries `tour`, the cards. The extension, the desk helper or the Relay page.
   GET  /api/status  JSON from Relay.status()
   POST /api/chat    JSON {messages, tier, private, think}; answer streamed as Server-Sent Events
   GET  /v1/models   OpenAI-compatible model list (relay-auto, relay-private) for Open WebUI
@@ -104,7 +106,7 @@ V3_PATHS = {"/route": "_route", "/handover": "_handover", "/event": "_event",
             "/humanize/job": "_humanize_job_post", "/humanize/state": "_humanize_state",     # rule 247
             "/humanize/result": "_humanize_result_post",
             "/load/pre": "_load_pre", "/load/post": "_load_post",   # rule 269: the start gate (pc_load.py)
-            "/api/update": "_update_post"}
+            "/api/update": "_update_post", "/tour": "_tour_post"}
 V3_GET_PATHS = {"/api/update": "_update_get",     # the gate of /api/pause: the Relay page or the extension
                 "/draft": "_draft_get", "/api/pause": "_pause_get", "/rating_due": "_rating_due",
                 "/api/picker": "_picker_get", "/api/profile_text": "_profile_text_get",   # v4: same origin rule as the POSTs
@@ -126,7 +128,8 @@ CHAT_TURN_MAX_BODY = 512 * 1024     # one finished Chat tab turn
 # While paused these POSTs still get their own quiet answer; every other one is refused (rule 202).
 PAUSED_OK = {"/route", "/api/pause", "/api/resume", "/draft", "/sent", "/turn_done", "/chat_turn", "/ext_hello",
              "/load/pre", "/load/post",  # paused: the command runs at once
-             "/api/update"}             # his own click, as the Relay window's Update button, which pause does not stop
+             "/api/update",             # his own click, as the Relay window's Update button, which pause does not stop
+             "/tour"}                   # his own click too: the tour can be skipped while paused
 DRAFT_SECONDS = 120                  # a draft expires after this long (memory only, never written anywhere)
 DRAFT_MAX_CHARS = 20000
 DEFAULT_INR_PER_USD = 88
@@ -241,6 +244,33 @@ def csp_for(html: str) -> str:
             f"script-src {script_src}; "
             "style-src 'unsafe-inline'; img-src data:; connect-src 'self'; "
             "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+
+
+def tour_on(data_dir) -> bool:
+    """data/tour.json {"on": true}. A missing or broken file is off, so an update never switches the tour on."""
+    try:
+        return json.loads((Path(data_dir) / "tour.json").read_text(encoding="utf-8-sig"))["on"] is True
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def tour_cards(cell: dict, effort: str) -> list:
+    """Rule 274: the four cards the box draws one at a time; card 1 has the pick's own two numbers.
+    `effort`: what 100 stands for, Opus at the effort the person has set."""
+    from choices import LABEL
+    pct = int(cell["conf"] * 100 + 0.5)     # rounds as the box's Math.round does
+    return [
+        {"head": "What the two numbers mean",
+         "rows": [[f"{pct}%", "Relay's estimate of a good answer."],
+                  [str(cell["idx"]), f"Claude usage it takes. Opus {LABEL[effort].capitalize()} is 100."]]},
+        {"head": "Choose a box",
+         "rows": [["Gold", "Relay's pick for this message."], ["Higher %", "Safer, for work that matters."],
+                  ["Lower number", "Your usage lasts longer."]]},
+        {"head": "Stop has a cover",
+         "rows": [["\u2191", "It is there while Claude answers. Slide it up, then press Stop."]]},
+        {"head": "Two more buttons",
+         "rows": [["Humanize", "Under an answer: rewrites it in your ChatGPT to sound human."], ["Info", "Cost, pause and settings."]]},
+    ]
 
 
 def _host_name(value: str) -> str:
@@ -469,7 +499,7 @@ class RelayHandler(BaseHTTPRequestHandler):
     def _v3_origin(self) -> str | None:
         """The accepted Origin for a v3 request ('' when it has none), or None when it must be refused:
         the peer must be 127.0.0.1, the Host a loopback name, and the Origin absent or exactly the extension's.
-        /api/update also takes the Relay page: exactly this server's own address, never another loopback port."""
+        /api/update and /tour also take the Relay page: exactly this server's own address, never another loopback port."""
         peer = (self.client_address or ("",))[0]
         if peer not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
             return None
@@ -483,7 +513,7 @@ class RelayHandler(BaseHTTPRequestHandler):
             return origin
         port = self.server.server_address[1]
         path = urlsplit(self.path).path
-        if (path == "/api/update"
+        if (path in ("/api/update", "/tour")
                 and origin in (f"http://127.0.0.1:{port}", f"http://localhost:{port}")):
             return origin
         return None
@@ -616,6 +646,9 @@ class RelayHandler(BaseHTTPRequestHandler):
             except Exception:
                 pass
             self.server.free_brain_note(req, body["text"], pasted, plan)   # rule 238: counts only, never raises
+        cell = next((c for c in plan.get("grid") or [] if c.get("rec")), None)
+        if cell and "idx" in cell and tour_on(self.server.data_dir):     # no idx: card 1 would have no number
+            plan["tour"] = tour_cards(cell, usage_index.base_effort(req))
         self._send_json(200, plan)
 
     def _free_brain(self):
@@ -1033,9 +1066,7 @@ class RelayHandler(BaseHTTPRequestHandler):
 
     def _page(self, file):
         try:
-            # the tour runs the shipped chip: /*ext:content.js*/ is that file's text
-            html = re.sub(r"/\*ext:([a-z]+\.(?:css|js|json))\*/", lambda m: (ROOT / "ext" / m[1]).read_text(encoding="utf-8"),
-                          Path(file).read_text(encoding="utf-8"))
+            html = Path(file).read_text(encoding="utf-8")
         except OSError as e:
             self._error(500, f"cannot read the page file: {e}")
             return
@@ -1057,6 +1088,16 @@ class RelayHandler(BaseHTTPRequestHandler):
             parts = None                 # an install without the file has every part
         self._send_json(200, {"seen": self.server.last_route, "parts": parts if isinstance(parts, dict) else None,
                               "paused": pause_mod.is_paused(self.server.clock(), self.server.data_dir)})
+
+    def _tour_post(self):
+        body = self._read_json_body()
+        if not isinstance(body, dict) or not isinstance(body.get("on"), bool):
+            raise BadRequest("send {on: true or false}")
+        try:
+            ext_installs._atomic(Path(self.server.data_dir) / "tour.json", {"on": body["on"]})
+        except OSError:
+            raise BadRequest("could not save the tour", 500)
+        self._send_json(200, {"on": body["on"]})
 
     def _status(self):
         try:
@@ -1309,7 +1350,7 @@ class RelayHTTPServer(ThreadingHTTPServer):
         self.plan_fn = None              # callable(req) -> plan dict
         self.handover_fn = None          # callable(conversation) -> str | None
         self.ext_id = None               # the extension's id; None = read config.json
-        self.last_route = 0              # when /route last gave a pick, for the tour's last step: a time, never the text
+        self.last_route = 0              # when /route last gave a pick, for the tour's page: a time, never the text
         self.route_cache = {}
         self._route_lock = threading.Lock()
         self.sent_inline = False         # link a /sent pick in the request thread (tests)

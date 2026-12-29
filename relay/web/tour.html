@@ -6,657 +6,173 @@
 <meta name="color-scheme" content="light dark">
 <title>Relay tour</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232f6feb'/%3E%3Cpath d='M9 8l15 8-15 8z' fill='white'/%3E%3C/svg%3E">
-<!-- The practice chat runs the shipped extension: server.py puts each ext file where its name stands. -->
-<style>
-/*ext:chip.css*/
-</style>
 <style>
 :root {
   --bg: #f6f6f8; --surface: #ffffff; --surface-2: #f0f1f4; --text: #1c1c21; --muted: #62636d; --border: #dedfe5;
-  --accent: #2f6feb; --accent-hover: #1f5bd0; --accent-text: #ffffff; --user-bg: #e6eefc; --good: #1d7f46; --good-bg: #e2f5e9;
-  --gold: #ffd23f; --dim: rgba(18, 22, 38, 0.45);
+  --accent: #2f6feb; --accent-hover: #1f5bd0; --accent-text: #ffffff; --good: #1d7f46; --gold: #ffd23f;
   --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --top: 60px; --dock: 0px;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #131316; --surface: #1c1c20; --surface-2: #25252b; --text: #ececf0; --muted: #a3a4ae; --border: #33343b;
-    --accent: #5b8dff; --accent-hover: #7aa3ff; --accent-text: #0d1426; --user-bg: #22304d; --good: #4cc47e; --good-bg: #17331f;
-    --dim: rgba(0, 0, 0, 0.5);
+    --accent: #5b8dff; --accent-hover: #7aa3ff; --accent-text: #0d1426; --good: #4cc47e;
   }
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-html, body { height: 100%; margin: 0; overflow: hidden; }
-body { background: var(--bg); color: var(--text); font: 16px/1.5 var(--font); }
-.page button, .page a.btn { font: inherit; color: inherit; cursor: pointer; }
-.page :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+body { margin: 0; min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; background: var(--bg); color: var(--text); font: 18px/1.5 var(--font); }
+a:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
 
-.top { height: var(--top); display: flex; align-items: center; gap: 12px; padding: 0 24px; position: relative; z-index: 2147483615; background: var(--surface); border-bottom: 1px solid var(--border); }
-.top b { font-size: 19px; }
-.top .note { color: var(--muted); margin-right: auto; }
-.mark { width: 30px; height: 30px; border-radius: 7px; background: #040509; flex: none; }
-.btn { border: 1px solid var(--border); background: var(--surface); border-radius: 9px; padding: 8px 16px; text-decoration: none; display: inline-block; }
-.btn:hover { background: var(--surface-2); }
-.page .btn.main { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
-.page .btn.main:hover { background: var(--accent-hover); }
+main { flex: 1; display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); align-items: center; gap: 4vw; padding: 24px 5vw 0; }
+.brand { display: flex; align-items: center; gap: 12px; font-size: 1.25em; font-weight: 700; }
+.mark { width: 1.9em; height: 1.9em; border-radius: 22%; background: #040509; }
+h1 { margin: 0.5em 0 0.7em; font-size: 2.5em; line-height: 1.12; text-wrap: balance; }
+ol.steps { list-style: none; margin: 0; padding: 0; counter-reset: n; display: grid; gap: 0.8em; font-size: 1.15em; }
+.steps li { counter-increment: n; display: flex; align-items: center; gap: 0.8em; }
+.steps li::before { content: counter(n); flex: none; width: 1.9em; height: 1.9em; border-radius: 50%; display: grid; place-items: center; background: var(--surface-2); border: 1px solid var(--border); font-weight: 600; }
+#note { margin: 1.2em 0 0; color: var(--muted); }
+.go { display: flex; flex-wrap: wrap; align-items: center; gap: 1.6em; margin-top: 2em; }
+#open { background: var(--accent); color: var(--accent-text); border-radius: 0.55em; padding: 0.6em 1.7em; font-size: 1.35em; font-weight: 600; text-decoration: none; }
+#open:hover { background: var(--accent-hover); }
+#close { color: var(--muted); }
 
-/* left: the steps. middle: room for the guide. right: the practice chat. */
-.rail { position: fixed; z-index: 2147483615; left: 0; top: var(--top); bottom: 0; width: 264px; padding: 28px 20px; background: var(--surface); border-right: 1px solid var(--border); overflow-y: auto; }
-.rail ol { list-style: none; margin: 0; padding: 0; }
-.rail li { position: relative; display: flex; align-items: center; gap: 14px; padding: 0 0 30px; color: var(--muted); }
-.rail li:not(:last-child)::after { content: ""; position: absolute; left: 16px; top: 36px; bottom: 2px; width: 2px; background: var(--border); }
-.rail i { flex: none; width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; font-style: normal; font-weight: 600; background: var(--surface-2); border: 1px solid var(--border); }
-.rail li[aria-current] { color: var(--text); font-weight: 600; }
-.rail li[aria-current] i { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
-.rail li.past i { background: var(--good-bg); border-color: var(--good); color: var(--good); }
-.rail li.past::after { background: var(--good); }
+svg.pic { display: block; width: 100%; height: auto; max-height: calc(100vh - 100px); max-height: calc(100dvh - 100px); overflow: visible; }
+.pic text { font-family: var(--font); }
+.pic .shade { filter: drop-shadow(0 10px 18px rgba(0, 0, 0, 0.28)); }
 
-#chat { position: fixed; left: 664px; right: 0; top: var(--top); bottom: 0; display: flex; flex-direction: column; padding: 28px 40px; }
-#chat.new { bottom: clamp(0px, 100vh - 800px, 26vh); }        /* as in a new chat on claude.ai; a low window keeps the room for the chip */
-#hello { margin: auto auto 8px 0; text-align: left; font-size: 30px; color: var(--muted); }
-#chat:has(#draft:not(:empty)) #hello { visibility: hidden; }
-#thread { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 22px; padding: 4px 4px 20px; }
-.me { align-self: flex-end; max-width: 80%; background: var(--user-bg); border-radius: 16px; padding: 12px 18px; }
-.claude { font-size: 17px; line-height: 1.65; }
-.claude p { margin: 0 0 12px; max-width: 900px; white-space: pre-wrap; }
-.acts { display: flex; align-items: center; gap: 4px; color: var(--muted); }
-.acts > button:not(.relay-hz-btn) { border: 0; background: none; border-radius: 6px; padding: 4px 8px; font-size: 13px; }
-#thread .relay-hz-btn { font-size: 14px; font-weight: 600; color: var(--text); }
-#box { background: var(--surface); border: 1px solid var(--border); border-radius: 18px; padding: 14px 16px 12px; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.06); }
-#draft { min-height: 30px; max-height: 110px; overflow-y: auto; outline: none; font-size: 17px; overflow-wrap: anywhere; }
-#draft:empty::before { content: "Type a message"; color: var(--muted); }
-.tools { display: flex; justify-content: flex-end; align-items: center; gap: 12px; margin-top: 10px; }
-#picker { border: 0; background: none; border-radius: 9px; padding: 6px 12px; }
-#go button { width: 40px; height: 40px; border-radius: 11px; border: 0; background: var(--accent); color: var(--accent-text); display: grid; place-items: center; }
-#go button[aria-disabled="true"] { background: var(--surface-2); color: var(--muted); }
-#go button svg { width: 20px; height: 20px; }
-.menu { position: fixed; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 6px; box-shadow: 0 8px 30px rgba(0, 0, 0, 0.25); min-width: 170px; z-index: 5; }
-.menu [role] { padding: 7px 12px; border-radius: 7px; cursor: pointer; outline-offset: -2px; }
-.menu [role]:hover { background: var(--surface-2); }
+footer { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px; padding: 16px 5vw 8px; }
+#status { margin: 0; display: flex; align-items: center; gap: 10px; color: var(--muted); }
+#status::before { content: ""; flex: none; width: 12px; height: 12px; border-radius: 50%; background: var(--accent); }
+#status.ok { color: var(--good); font-weight: 600; }
+#status.ok::before { background: var(--good); }
+#fix { margin: 1.4em 0 0; padding: 12px 18px 12px 38px; background: var(--surface-2); border-radius: 12px; }
+.by { margin: 0 0 0 auto; color: var(--muted); font-size: 9px; }
 
-#gpt { position: fixed; left: 664px; right: 0; top: var(--top); bottom: 0; background: var(--surface); padding: 28px 40px; overflow-y: auto; z-index: 6; }
-#gpt h2 { margin: 0 0 24px; font-size: 20px; }
-#gpt h2 small { font-weight: 400; color: var(--muted); font-size: 15px; }
-.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; font-size: 17px; line-height: 1.6; }
-.pair > div { border: 1px solid var(--border); border-radius: 16px; padding: 18px 22px; }
-.pair h3 { margin: 0 0 8px; font-size: 14px; color: var(--muted); }
-.pair p { margin: 0; white-space: pre-wrap; }
-.pair .old p { color: var(--muted); }
-.pair .new { border: 2px solid var(--good); }
-.pair .new h3 { color: var(--good); }
-.pair .relay-gpt { margin: 16px 0 0; }
-.pair .relay-gpt button { font-size: 14px; padding: 8px 14px; }
-
-/* the guide: everything here lies above the chip, and nothing but the bubble takes a click */
-#spot { position: fixed; z-index: 2147483610; border-radius: 16px; box-shadow: 0 0 0 200vmax var(--dim); pointer-events: none; transition: all 0.35s ease; }
-#ring { position: fixed; z-index: 2147483611; border-radius: 10px; border: 3px solid var(--gold); pointer-events: none; animation: ring 1.4s ease-in-out infinite; }
-#hand { position: fixed; z-index: 2147483612; width: 46px; height: 46px; pointer-events: none; filter: drop-shadow(0 3px 5px rgba(0, 0, 0, 0.5)); animation: tap 1.4s ease-in-out infinite; }
-#hand.slide { animation: slide 1.6s ease-in-out infinite; }
-@keyframes ring { 50% { transform: scale(1.05); opacity: 0.55; } }
-@keyframes tap { 0%, 100% { transform: translate(10px, 12px); } 45%, 60% { transform: none; } }
-@keyframes slide { 0%, 15% { transform: none; opacity: 1; } 70% { transform: translateY(-44px); opacity: 1; } 90%, 100% { transform: translateY(-44px); opacity: 0; } }
-#bubble { position: fixed; z-index: 2147483620; width: 344px; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 18px; padding: 22px 24px 18px; box-shadow: 0 16px 50px rgba(0, 0, 0, 0.35); transition: top 0.35s ease, left 0.35s ease; }
-#arrow { position: absolute; width: 18px; height: 18px; background: inherit; transform: rotate(45deg); }
-#count { margin: 0; color: var(--muted); font-size: 14px; }
-.by { margin: 4px 0 0; color: var(--muted); font-size: 9px; text-align: right; }
-#bubble h1 { margin: 4px 0 6px; font-size: 25px; line-height: 1.2; text-wrap: balance; }
-#say { margin: 0; font-size: 17px; line-height: 1.45; }
-#say b { font-weight: 600; }
-#ready { display: grid; gap: 8px; margin-top: 14px; }
-#ready button { text-align: left; padding: 10px 14px; }
-#nav { display: flex; gap: 10px; margin-top: 18px; align-items: center; }
-#skip { margin-left: auto; }
-#bubble.done #count, #bubble.seen #count { color: var(--good); font-weight: 600; }
-#bubble.done { border-color: var(--good); }
-#bubble.done h1 { padding-right: 44px; }
-#tick { display: none; position: absolute; right: 22px; top: 20px; width: 40px; height: 40px; }
-#bubble.done #tick { display: block; animation: pop 0.35s ease-out; }
-@keyframes pop { from { transform: scale(0.2); opacity: 0; } 70% { transform: scale(1.15); } }
-#pic { display: none; width: 100%; height: auto; margin-bottom: 18px; }
-#fix { margin: 16px 0 0; padding: 14px 16px 14px 34px; background: var(--surface-2); border-radius: 12px; font-size: 16px; }
-#fix li + li { margin-top: 6px; }
-#wait { display: flex; align-items: center; gap: 10px; margin: 16px 0 0; color: var(--muted); }
-#wait::before { content: ""; width: 12px; height: 12px; border-radius: 50%; background: var(--accent); animation: ring 1.2s ease-in-out infinite; }
-
-/* the last step stands in the middle, larger */
-#bubble.mid { left: 50% !important; top: 50% !important; transform: translate(-50%, -50%); width: min(620px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow-y: auto; padding: 32px 36px 26px; }
-#bubble.mid #pic { display: block; }
-#bubble.mid #arrow, #bubble.mid #tick { display: none; }
-#bubble.mid h1 { font-size: 32px; }
-#bubble.mid #say { font-size: 19px; }
-#pic .on { opacity: 0; }
-#bubble.seen #pic .on { opacity: 1; transition: opacity 0.4s; }
-#bubble.seen #pic .off { opacity: 0; }
-
-/* a full-size screen is read from further away: all but the chip, which keeps its real size */
 @media (min-width: 1600px) {
-  .page { --top: 76px; }
-  .top b { font-size: 25px; }
-  .top .note, .top .btn, #nav .btn, #ready .btn, #picker, #wait, #fix { font-size: 20px; }
-  .mark { width: 40px; height: 40px; }
-  .rail { width: 330px; padding: 36px 28px; }
-  .rail li { font-size: 21px; padding-bottom: 38px; }
-  .rail i { width: 42px; height: 42px; }
-  .rail li:not(:last-child)::after { left: 20px; top: 44px; }
-  #bubble { width: 460px; padding: 30px 32px 26px; }
-  #count { font-size: 18px; }
-  #bubble h1 { font-size: 34px; }
-  #say { font-size: 23px; }
-  #tick { width: 50px; height: 50px; }
-  #bubble.done h1 { padding-right: 56px; }
-  #chat, #gpt { left: 860px; padding: 40px 48px; }
-  #hello { font-size: 40px; }
-  .claude, .me, #draft, .pair { font-size: 22px; }
-  .claude p { max-width: none; }
-  .acts > button:not(.relay-hz-btn), #thread .relay-hz-btn, .pair h3, .pair .relay-gpt button { font-size: 18px; }
-  #gpt h2 { font-size: 26px; }
-  #gpt h2 small { font-size: 19px; }
-  #box { padding: 20px 22px 16px; }
-  #draft { min-height: 44px; max-height: 150px; }
-  #go button { width: 52px; height: 52px; }
-  #go button svg { width: 26px; height: 26px; }
-  #bubble.mid { width: 800px; padding: 44px 48px 36px; }
-  #bubble.mid h1 { font-size: 42px; }
-  #bubble.mid #say { font-size: 25px; }
+  body { font-size: 25px; }
+  h1 { font-size: 2.8em; }
 }
-
-/* no room for three columns: the guide sits at the top and the chat takes the rest */
-@media (max-width: 1239px) {
-  .rail { display: none; }
-  .top { padding: 0 14px; }
-  .page { --top: 52px; }
-  #bubble:not(.mid) { left: 10px !important; right: 10px; top: calc(var(--top) + 8px) !important; width: auto; padding: 14px 18px 12px; }
-  #bubble h1 { font-size: 21px; }
-  #say { font-size: 16px; }
-  #nav { margin-top: 12px; }
-  #ready { grid-auto-flow: row; }
-  #tick { right: 16px; top: 14px; width: 34px; height: 34px; }
-  #chat, #gpt { left: 0; top: calc(var(--top) + var(--dock) + 16px); padding: 14px 12px; }
-  #chat.new { bottom: 0; }
-  #hello { font-size: 22px; margin: auto; }
-  #bubble.mid { padding: 24px 20px 20px; }
-  #bubble.mid h1 { font-size: 26px; }
-}
-@media (min-width: 700px) and (max-width: 1239px) {      /* buttons beside the words: a low window keeps the room for the chip */
-  #bubble:not(.mid) #nav { position: absolute; right: 18px; bottom: 14px; }
-  #bubble:not(.mid) #ready { margin-right: 90px; }
-  #tick { right: 190px; top: auto; bottom: 18px; }
-}
-@media (max-width: 699px) {
-  .top .note { font-size: 13px; line-height: 1.25; }
-  .top .btn { padding: 6px 10px; font-size: 14px; white-space: nowrap; }
-  .pair { grid-template-columns: 1fr; gap: 12px; font-size: 15px; line-height: 1.5; }
-  .pair > div { padding: 12px 14px; }
-  #gpt h2 { margin-bottom: 12px; font-size: 17px; }
-  .claude { font-size: 16px; line-height: 1.5; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .page *, .page *::before { animation: none !important; transition: none !important; }
+@media (max-width: 999px) {
+  main { grid-template-columns: minmax(0, 1fr); gap: 28px; padding: 20px 16px 0; }
+  h1 { font-size: 2em; margin: 0.4em 0 0.6em; }
+  .go { margin-top: 1.4em; }
+  svg.pic { max-width: 720px; max-height: none; margin: 0 auto; }
+  footer { padding: 20px 16px 8px; }
 }
 </style>
 </head>
-<body class="page">
-<header class="top">
-  <svg class="mark" viewBox="4 4 56 56" aria-hidden="true"><path fill="#1b62ea" d="M13 16h5.8v12.3H13z"/><path fill="#164fc0" d="M19.4 16h12.3v12.3H19.4z"/><path fill="#113b95" d="M32.4 16h5.8v12.3h-5.8z"/><path fill="#3a7efe" d="M25.9 35.6h5.8v12.3h-5.8z"/><path fill="#7fabfd" d="M32.4 35.6h5.8v12.3h-5.8z"/><path fill="#d9e5fa" d="M38.9 35.6h12.3v12.3H38.9z"/></svg>
-  <b>Relay</b>
-  <span class="note" id="note">Practice chat. Nothing is sent.</span>
-  <button type="button" class="btn" id="quit">Skip the tour</button>
-</header>
-<nav class="rail" aria-label="Steps of the tour"><ol id="rail"></ol></nav>
-
-<section id="bubble" aria-label="Guide">
-  <span id="arrow" aria-hidden="true"></span>
-  <svg id="tick" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="20" fill="#1d7f46"/><path d="M11 21l6 6 12-14" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/></svg>
-  <svg id="pic" viewBox="0 0 540 190" aria-hidden="true">
-    <rect x="1" y="1" width="538" height="188" rx="16" fill="var(--surface-2)" stroke="var(--border)"/>
-    <rect x="60" y="126" width="420" height="44" rx="14" fill="var(--surface)" stroke="var(--border)"/>
-    <rect x="78" y="142" width="150" height="12" rx="6" fill="var(--muted)" opacity="0.55"/>
-    <rect x="434" y="133" width="30" height="30" rx="9" fill="var(--accent)"/>
-    <g class="off"><rect x="250" y="22" width="230" height="92" rx="8" fill="none" stroke="var(--muted)" stroke-width="2" stroke-dasharray="7 7"/></g>
-    <g class="on">
-      <rect x="250" y="22" width="230" height="92" rx="8" fill="#06080e"/>
-      <g fill="#133e9c"><rect x="264" y="38" width="62" height="16" rx="3"/><rect x="334" y="38" width="62" height="16" rx="3"/><rect x="404" y="38" width="62" height="16" rx="3"/><rect x="264" y="60" width="62" height="16" rx="3"/><rect x="404" y="60" width="62" height="16" rx="3"/><rect x="264" y="82" width="62" height="16" rx="3"/><rect x="334" y="82" width="62" height="16" rx="3"/><rect x="404" y="82" width="62" height="16" rx="3"/></g>
-      <rect x="334" y="60" width="62" height="16" rx="3" fill="#1e6cff" stroke="#ffd23f" stroke-width="3"/>
-      <circle cx="120" cy="66" r="38" fill="#1d7f46"/><path d="M102 67l12 13 25-28" fill="none" stroke="#fff" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
-    </g>
-  </svg>
-  <div aria-live="polite" aria-atomic="true"><p id="count"></p><h1 id="head"></h1><p id="say"></p></div>
-  <p class="by">Built by Chirag</p>
-  <div id="ready"></div>
-  <div id="last" hidden>
-    <p id="wait" role="status">Waiting for Relay to see it</p>
-    <ol id="fix" hidden></ol>
-  </div>
-  <div id="nav">
-    <button type="button" class="btn" id="back">Back</button>
-    <a class="btn main" id="claude" href="https://claude.ai/new" target="_blank" rel="noopener" hidden>Open Claude</a>
-    <button type="button" class="btn" id="skip">Skip</button>
-  </div>
-</section>
-
-<main id="chat" aria-label="Practice Claude chat">
-  <div id="thread"></div>
-  <div id="box">
-    <div id="draft" data-testid="chat-input" class="ProseMirror" contenteditable="true" role="textbox" aria-multiline="true" aria-label="Write your prompt to Claude"></div>
-    <div class="tools">
-      <button type="button" id="picker" data-testid="model-selector-dropdown" aria-haspopup="menu"></button>
-      <span id="go"></span>
+<body>
+<main>
+  <section>
+    <div class="brand"><svg class="mark" viewBox="4 4 56 56" aria-hidden="true"><path fill="#1b62ea" d="M13 16h5.8v12.3H13z"/><path fill="#164fc0" d="M19.4 16h12.3v12.3H19.4z"/><path fill="#113b95" d="M32.4 16h5.8v12.3h-5.8z"/><path fill="#2579ff" d="M13 29h12.2v5.8H13z"/><path fill="#1c63eb" d="M25.8 29h5.8v5.8h-5.8z"/><path fill="#1650c3" d="M32.4 29h5.8v5.8h-5.8z"/><path fill="#3d8bff" d="M13 35.6h5.8V48H13z"/><path fill="#2c7cff" d="M19.4 35.6h12.3V48H19.4z"/><path fill="#1e6cff" d="M32.4 35.6h5.8V48h-5.8z"/><path fill="#f4f6fc" d="M38.8 22.4h6.1v6.2h6.1V35h-6.1v6.1h-6.1z"/></svg>Relay</div>
+    <h1>Take the tour in Claude</h1>
+    <ol class="steps">
+      <li id="first">Open Claude.</li>
+      <li>Type any message. No need to send it.</li>
+      <li>Relay&rsquo;s box opens and shows you around.</li>
+    </ol>
+    <p id="note" hidden></p>
+    <div class="go">
+      <a id="open" href="https://claude.ai/new" target="_blank" rel="noopener">Open Claude</a>
+      <a id="close" href="/">Close</a>
     </div>
-  </div>
+    <ol id="fix" hidden></ol>
+  </section>
+
+  <svg class="pic" viewBox="-4 -2 728 660" role="img" aria-label="Relay's box above Claude's message box. In its gold cell, 93% is Relay's estimate of a good answer and 25 is the Claude usage, where Opus High is 100.">
+    <defs><pattern id="dots" width="10" height="10" patternUnits="userSpaceOnUse"><circle cx="5" cy="5" r="1.3" fill="#eef2fa" opacity="0.13"/></pattern></defs>
+
+    <g class="shade">
+      <rect y="170" width="720" height="330" rx="10" fill="#06080e"/>
+      <rect y="170" width="720" height="330" rx="10" fill="url(#dots)" stroke="#283450" stroke-width="2"/>
+    </g>
+    <path d="M1 216V180a9 9 0 0 1 9-9h700a9 9 0 0 1 9 9v36z" fill="#040509"/>
+    <path fill="#1e6cff" d="M18 182h7v22h-7zM27 182h13v9H27zM27 195h13v9H27z"/>
+    <text x="52" y="201" font-size="23" font-weight="600" fill="#f4f6fc">Relay</text>
+    <path d="M688 187l12 12M700 187l-12 12" stroke="#96a0b6" stroke-width="2.5"/>
+
+    <g font-size="21" fill="#96a0b6" text-anchor="middle">
+      <text x="221" y="248">HAIKU</text><text x="415" y="248">SONNET</text><text x="609" y="248">OPUS</text>
+      <text x="66" y="305">MED</text><text x="66" y="381">HIGH</text><text x="66" y="457">EXTRA</text>
+    </g>
+    <g fill="#081646"><rect x="128" y="264" width="186" height="68" rx="7"/><rect x="128" y="340" width="186" height="68" rx="7"/><rect x="128" y="416" width="186" height="68" rx="7"/></g>
+    <g fill="#133e9c"><rect x="516" y="264" width="186" height="68" rx="7"/></g>
+    <g fill="#1e6cff"><rect x="322" y="340" width="186" height="68" rx="7"/><rect x="322" y="416" width="186" height="68" rx="7"/><rect x="516" y="340" width="186" height="68" rx="7"/><rect x="516" y="416" width="186" height="68" rx="7"/></g>
+    <g font-size="27" fill="#f4f6fc" text-anchor="middle">
+      <text x="221" y="308">69% &#183; 1</text><text x="609" y="308">85% &#183; 50</text>
+      <text x="221" y="384">73% &#183; 2</text><text x="415" y="384">97% &#183; 50</text><text x="609" y="384">97% &#183; 100</text>
+      <text x="221" y="460">77% &#183; 4</text><text x="415" y="460">98% &#183; 75</text><text x="609" y="460">98% &#183; 150</text>
+    </g>
+
+    <rect x="322" y="264" width="186" height="68" rx="7" fill="#1e6cff" stroke="#ffd23f" stroke-width="6"/>
+    <g font-size="35" font-weight="700" fill="#ffffff">
+      <text x="416" y="311" text-anchor="end">93%</text><text x="431" y="311" text-anchor="middle">&#183;</text><text x="446" y="311">25</text>
+    </g>
+
+    <g stroke="#ffd23f" stroke-width="4" fill="none"><path d="M190 104C190 190 362 180 362 275"/><path d="M540 104C540 190 480 180 480 275"/></g>
+    <g fill="#ffd23f"><circle cx="362" cy="277" r="6"/><circle cx="480" cy="277" r="6"/></g>
+    <g class="shade" fill="#ffd23f"><rect x="2" y="4" width="312" height="102" rx="14"/><rect x="406" y="4" width="312" height="102" rx="14"/></g>
+    <g font-size="31" font-weight="700" fill="#06080e" text-anchor="middle">
+      <text><tspan x="158" y="48">Estimate of </tspan><tspan x="158" y="86">a good answer</tspan></text>
+      <text><tspan x="562" y="48">Claude usage, </tspan><tspan x="562" y="86">Opus High is 100</tspan></text>
+    </g>
+
+    <rect class="shade" y="524" width="720" height="128" rx="24" fill="var(--surface)" stroke="var(--border)" stroke-width="2"/>
+    <text x="30" y="573" font-size="28" fill="var(--text)">Write a thank-you note to my neighbour</text>
+    <text x="630" y="622" font-size="22" text-anchor="end" fill="var(--muted)">Opus High</text>
+    <rect x="648" y="592" width="46" height="46" rx="13" fill="var(--accent)"/>
+    <path d="M671 627v-23M661 613l10-10 10 10" fill="none" stroke="var(--accent-text)" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
 </main>
-<section id="gpt" aria-label="Practice ChatGPT" hidden>
-  <h2>ChatGPT <small>practice, in a new tab</small></h2>
-  <div class="pair">
-    <div class="old"><h3>Before</h3><p id="old"></p></div>
-    <div class="new"><h3>After</h3><p id="new"></p>
-      <div class="relay-gpt"><button type="button" class="relay-gpt-main" id="use">Use in Claude</button></div></div>
-  </div>
-</section>
 
-<div id="spot" aria-hidden="true"></div>
-<div id="ring" aria-hidden="true"></div>
-<svg id="hand" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 11V4.2a1.7 1.7 0 0 1 3.4 0V10l5.7 1.1c1.2.2 2 1.3 1.9 2.5l-.5 4.6a4.5 4.5 0 0 1-4.5 4H12c-1.5 0-2.9-.7-3.7-1.9l-4-5.7c-.6-.9-.4-2 .5-2.6.8-.5 1.8-.4 2.5.3z" fill="#fff" stroke="#16181d" stroke-width="1.3" stroke-linejoin="round"/></svg>
+<footer>
+  <p id="status" role="status"></p>
+  <p class="by">Built by Chirag</p>
+</footer>
 
 <script>
-// ---- the practice chat: the parts of claude.ai the chip looks for, and a pretend extension around it
-window.PRACTICE = (function () {
-  'use strict';
-  function $(id) { return document.getElementById(id); }
-  function make(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; return e; }
-
-  // Plans as Relay's own rules give them: how sure for low..max, which effort is each model's own, and the pick.
-  var IDX = { haiku: [1, 1, 2, 4, 5], sonnet: [13, 25, 50, 75, 100], opus: [25, 50, 100, 150, 200], fable: [50, 100, 200, 300, 399] };
-  var PLANS = {
-    haiku: { haiku: [87, 90, 90, 90, 90], sonnet: [93, 96, 96, 96, 96], opus: [95, 98, 98, 98, 98], fable: [95, 98, 98, 98, 98], own: [1, 1, 1, 1] },
-    sonnet: { haiku: [65, 69, 73, 77, 81], sonnet: [81, 93, 97, 98, 98], opus: [73, 85, 97, 98, 98], fable: [74, 86, 98, 98, 98], own: [0, 1, 2, 2] },
-    opus: { haiku: [40, 44, 48, 52, 56], sonnet: [63, 75, 79, 83, 87], opus: [71, 83, 95, 98, 98], fable: [73, 85, 97, 98, 98], own: [0, 1, 2, 2] }
-  };
-  var EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
-  function planFor(text) {
-    var rec = RelayEngine.plan(text, { first: true, current: 'opus' }).rec, p = PLANS[rec], options = {}, grid = [];
-    Object.keys(IDX).forEach(function (m, i) {
-      p[m].forEach(function (conf, e) {
-        grid.push({ model: m, effort: EFFORTS[e], conf: conf / 100, idx: IDX[m][e], own: p.own[i] === e, rec: m === rec && p.own[i] === e });
-      });
-      if (m !== 'fable') options[m] = { conf: p[m][p.own[i]] / 100, effort: EFFORTS[p.own[i]], idx: IDX[m][p.own[i]] };
-    });
-    var own = options[rec];
-    api.rec = { model: rec, effort: own.effort, conf: Math.round(own.conf * 100), idx: own.idx };
-    return { rec: rec, category: 'chat', why: '', router: 'rules', options: options, grid: grid, base: { model: 'opus', effort: 'high' } };   // no router_cost: it depends on the person's own key
-  }
-
-  var saved = {}, changed = [], fromWorker = [];
-  var ANSWERS = {
-    route: function (b) { return { ok: true, data: planFor(b.text) }; },
-    get: function (b) { return b.path === '/api/pause' ? { ok: true, data: { paused: false } } : { ok: false }; },
-    pause: function () { return { ok: true, data: { paused: true } }; },
-    humanize_open: function (b) { api.job = b; $('old').textContent = b.text; $('gpt').hidden = false; $('use').focus(); return { ok: true }; },
-    event: function () { return { ok: true }; }, draft: function () { return { ok: true }; }, chat_turn: function () { return { ok: true }; }
-  };
-  window.RELAY_TEST = { path: '/new', search: '', settle: 450, quick: 1e9, openTab: function () {}, navigate: function () {} };
-  window.chrome = {
-    runtime: {
-      id: 'practice', onMessage: { addListener: function (fn) { fromWorker.push(fn); }, removeListener: function () {} },
-      sendMessage: function (m, done) { var a = ANSWERS[m.type]; setTimeout(function () { done((a && a(m.body)) || { ok: false }); }, 150); }
-    },
-    storage: {
-      local: {
-        get: function (k, done) { var o = {}; if (k in saved) o[k] = saved[k]; setTimeout(function () { done(o); }, 0); },
-        set: function (o, done) { Object.assign(saved, o); if (done) setTimeout(done, 0); },
-        remove: function (k, done) { delete saved[k]; if (done) setTimeout(done, 0); }
-      },
-      onChanged: { addListener: function (fn) { changed.push(fn); } }
-    }
-  };
-
-  // ---- the model picker: opens on pointerdown like claude.ai's
-  var MODELS = { haiku: 'Haiku', sonnet: 'Sonnet', opus: 'Opus', fable: 'Fable' };
-  var LEVELS = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra', max: 'Max' };
-  var menus = [];
-  function setPicker(model, effort) {
-    api.model = model; api.effort = effort; api.changes++;
-    var words = MODELS[model] + ' ' + LEVELS[effort];
-    $('picker').textContent = words;
-    $('picker').setAttribute('aria-label', 'Model: ' + words);
-  }
-  function closeMenus() { if (menus.length) $('picker').focus(); menus.forEach(function (m) { m.remove(); }); menus = []; }
-  function openMenu(rows, x) {
-    var m = make('div', 'menu'), r = $('picker').getBoundingClientRect();
-    m.setAttribute('role', 'menu');
-    rows.forEach(function (row) {
-      var d = make('div', '', row[1]);
-      d.setAttribute('role', row[0]); d.tabIndex = 0;
-      if (row[0] === 'menuitemradio') d.setAttribute('aria-checked', String(!!row[3]));
-      d.addEventListener('click', row[2]);
-      d.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); d.click(); } });
-      m.appendChild(d);
-    });
-    document.body.appendChild(m); menus.push(m);
-    m.style.left = Math.max(8, Math.min(r.right - m.offsetWidth - x, innerWidth - m.offsetWidth - 8)) + 'px';
-    m.style.bottom = innerHeight - r.top + 6 + 'px';
-  }
-  function toggle() {
-    if (menus.length) { closeMenus(); return; }
-    openMenu(Object.keys(MODELS).map(function (k) {
-      return ['menuitemradio', MODELS[k], function () { setPicker(k, api.effort); closeMenus(); }, k === api.model];
-    }).concat([['menuitem', 'Effort', function () {
-      if (menus.length > 1) return;
-      openMenu(EFFORTS.map(function (k) {
-        return ['menuitemradio', LEVELS[k], function () { setPicker(api.model, k); closeMenus(); }, k === api.effort];
-      }), menus[0].offsetWidth + 6);
-      menus[1].firstChild.focus();
-    }]]), 0);
-    menus[0].firstChild.focus();
-  }
-  $('picker').addEventListener('pointerdown', function (e) { e.preventDefault(); toggle(); });
-  $('picker').addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } });
-  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeMenus(); });
-  document.addEventListener('pointerdown', function (e) { if (menus.length && !e.target.closest('.menu,#picker')) closeMenus(); });
-
-  // ---- the message box, Send, the answer and Stop
-  function setDraft(text) {
-    $('draft').textContent = text;
-    if (document.activeElement === $('draft')) { getSelection().selectAllChildren($('draft')); getSelection().collapseToEnd(); }
-    $('draft').dispatchEvent(new InputEvent('input', { bubbles: true }));
-  }
-  var timer = null;
-  function button(kind) {
-    var b = make('button');
-    b.type = 'button';
-    b.setAttribute('data-testid', kind === 'stop' ? 'stop-button' : 'chat-input-send');
-    b.setAttribute('aria-label', kind === 'stop' ? 'Stop response' : 'Send message');
-    b.innerHTML = kind === 'stop' ? '<svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4" y="4" width="12" height="12" rx="2" fill="currentColor"/></svg>'
-      : '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4M5 9l5-5 5 5" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-    b.addEventListener('click', kind === 'stop' ? function () { finish(); } : send);
-    $('go').replaceChildren(b);
-    canSend(api.sendable);
-  }
-  function canSend(on) { api.sendable = on; var b = $('go').firstChild; if (b) b.setAttribute('aria-disabled', String(!on && !stopping())); }
-  function stopping() { return !!document.querySelector('[data-testid="stop-button"]'); }
-  function reply(text) {
-    var a = make('div', 'claude'), p = make('p', '', text);
-    a.setAttribute('data-testid', 'assistant-message');
-    a.appendChild(p); $('thread').appendChild(a);
-    return a;
-  }
-  function ask(text) { var u = make('div', 'me', text); u.setAttribute('data-testid', 'user-message'); $('thread').appendChild(u); }
-  function finish(text) {
-    clearInterval(timer);
-    var a = document.querySelector('.claude');
-    if (text) a.firstChild.textContent = text;
-    a.setAttribute('data-is-streaming', 'false');
-    var row = make('div', 'acts');
-    row.setAttribute('data-testid', 'message-actions');
-    ['Copy', 'Retry'].forEach(function (n) { var b = make('button', '', n); b.type = 'button'; if (n === 'Retry') b.setAttribute('data-testid', 'action-bar-retry'); row.appendChild(b); });
-    a.appendChild(row);
-    button('send');
-  }
-  function send() {
-    var text = $('draft').textContent.trim();
-    if (!api.sendable || !text || stopping()) return;
-    $('thread').replaceChildren();
-    ask(text); setDraft('');
-    var a = reply(''), words = api.answer.split(' '), n = 0;
-    a.setAttribute('data-is-streaming', 'true');
-    button('stop');
-    timer = setInterval(function () { a.firstChild.textContent = words.slice(0, ++n).join(' ') + (n < words.length ? '' : ' ' + '...'.slice(0, n % 4)); }, 260);
-  }
-  $('draft').addEventListener('keydown', function (e) { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
-  $('use').addEventListener('click', function () {
-    $('gpt').hidden = true;
-    fromWorker.forEach(function (fn) { fn({ type: 'relay_human', text: $('new').textContent, answer: api.job.answer }, { id: 'practice' }, function () {}); });
-    var card = $('relay-human');
-    if (card) card.querySelector('.relay-human-main').focus({ preventScroll: true });
-  });
-
-  // A clean chat for a step: `sent` is the message already answered in it, `draft` what waits in the box.
-  function scene(sent, draft, model, effort) {
-    clearInterval(timer);
-    $('gpt').hidden = true;
-    closeMenus();
-    var card = document.querySelector('#relay-human button');       // its Close
-    if (card) card.click();
-    $('thread').replaceChildren();
-    $('chat').className = sent ? '' : 'new';
-    if (sent) { ask(sent); reply(''); finish(api.answer); } else { $('thread').appendChild(make('div', '', 'What can I help with?')).id = 'hello'; button('send'); }
-    setPicker(model, effort);
-    var s = window.__relay.state;        // whatever was pressed on the chip before: closed, undone, paused, dragged, open
-    s.closed = s.pos = s.msg = s.pick = s.prev = s.quick = null;
-    s.suppressed = s.serverPaused = s.infoOpen = false;
-    saved = {};
-    changed.forEach(function (fn) { fn({ relayHumanize: {}, relayHatch: {} }, 'local'); });
-    setDraft('');
-    if (draft) setDraft(draft);
-    window.__relay.render();
-  }
-  var api = { changes: 0, sendable: false, scene: scene, setDraft: setDraft, canSend: canSend, stopping: stopping, finish: finish };
-  return api;
-})();
-</script>
-<script>window.RELAY_POLICY = /*ext:policy.json*/;</script>
-<script>
-/*ext:engine.js*/
-</script>
-<script>
-/*ext:logic.js*/
-</script>
-<script>
-/*ext:content.js*/
-</script>
-<script>
-/*ext:stopguard.js*/
-</script>
-<script>
-// ---- the guide
 (function () {
   'use strict';
-  var P = window.PRACTICE, KEY = 'relayTour', MAC = /Mac/.test(navigator.platform);
+  var MAC = /Mac/.test(navigator.platform), base = null, done = false, poll, late;
   function $(id) { return document.getElementById(id); }
-  function one(sel) { return document.querySelector(sel); }
+  function say(text) { if (!done && $('status').textContent !== text) $('status').textContent = text; }        // a late reply cannot undo "It works"
+  function dead() { say('Relay does not answer. Open Check Relay.'); }
 
-  var EASY = 'Write a thank-you note to my neighbour';
-  var HARD = 'My landlord will not return my deposit. What are my rights, and what should I write to him?';
-  P.answer = 'I hope this message finds you well. I am writing to formally request the return of my security deposit, ' +
-    'which, it is important to note, remains outstanding following the conclusion of my tenancy. Furthermore, should any ' +
-    'deductions be deemed necessary, I would greatly appreciate a comprehensive breakdown of the associated costs.';
-  $('new').textContent = 'Hello, I moved out and have not had my deposit back. Please return it. If you are keeping any of it, ' +
-    'send me a list of the costs.';
-
-  function grid() { return one('#relay-chip .relay-grid'); }
-  function cell(sel) { return one('#relay-chip .relay-cell' + sel); }
-  function picked() { return P.changes > base && !window.__relay.state.busy; }
-  function onPick() { return P.model === P.rec.model && P.effort === P.rec.effort; }
-  var base = 0, shaken = false, SWITCHED = [$('box'), $('picker'), 'show'];
-
-  // set: the scene. look: [what stays bright, what to press, how]. say: the line for this moment. done: they did it. well: the line then.
-  // The first two start on Opus Max, which is never the pick, so taking the pick always changes something.
-  var STEPS = [
-    { name: 'Type a message', head: 'Type a message',
-      set: function () { P.scene('', '', 'opus', 'max'); $('draft').focus(); },
-      say: function () { return 'Or tap one:'; }, ready: [EASY, 'Suggest three easy dinners'],
-      look: function () { return done ? [one('#relay-chip'), cell('.relay-rec'), 'show'] : [$('box'), $('draft'), 'type']; },
-      done: function () { return grid() && cell('.relay-rec'); }, well: function () {
-        return 'Relay picked a model. <b>' + P.rec.conf + '% \u00b7 ' + P.rec.idx + '</b>: ' + P.rec.conf + '% sure it does this well, cost ' + P.rec.idx + '. Opus High costs 100.';
-      } },
-    { name: 'Take the pick', head: 'Press the gold box',
-      set: function (kept) { P.scene('', kept || EASY, 'opus', 'max'); },
-      say: function () { return 'It is the cheapest model that does this well.'; },
-      look: function () { return done ? SWITCHED : [one('#relay-chip'), cell('.relay-rec')]; },
-      done: function () { return picked() && onPick(); }, well: function () { return 'Relay set it for you. Your usage lasts longer.'; } },
-    { name: 'Choose your own', head: 'Harder message, new pick',
-      set: function () { P.scene('', HARD, 'haiku', 'medium'); },
-      say: function () { return 'You decide. <b>Press any other box.</b>'; },
-      look: function () { return done ? SWITCHED : [one('#relay-chip'), P.rec && P.rec.model === 'opus' && one('#relay-chip .relay-grid tr:nth-child(4) td:nth-child(3) button')]; },
-      done: function () { return picked() && !onPick(); }, well: function () { return 'Your choice always wins.'; } },
-    { name: 'The glass over Stop', head: 'No more stopping by accident',
-      set: function () { P.scene('', HARD, 'opus', 'high'); P.canSend(true); }, box: true,
-      say: function () { return !P.stopping() ? '<b>Press Send.</b>' : !shaken ? '<b>Now click Stop.</b>' : '<b>Slide the glass up.</b> Or press Esc 5 times.'; },
-      look: function () { return [$('box'), $('go').firstChild, shaken ? 'slide' : '']; },
-      done: function () {
-        var h = document.documentElement.getAttribute('data-relay-hatch');
-        if (h === 'shake') shaken = true;
-        return P.stopping() && h === 'open';
-      }, well: function () { return 'Now Stop works. The glass closes again by itself.'; } },
-    { name: 'Humanize', head: 'Make an answer sound human', box: true,
-      set: function () { P.scene(HARD, '', 'opus', 'high'); },
-      say: function () {
-        return !$('gpt').hidden ? '<b>Press Use in Claude.</b>' : $('relay-human') ? '<b>Press Continue.</b> It uses your own ChatGPT, only when you click.'
-          : '<b>Press Humanize</b> under the answer.';
-      },
-      look: function () {
-        return !$('gpt').hidden ? [one('.pair'), $('use')] : [one('.claude'), one('#relay-human .relay-human-main') || one('.relay-hz-btn')];
-      },
-      done: function () { var c = $('relay-human'); return c && c.getAttribute('aria-label') === 'Human version'; }, well: function () { return 'The human version is back in Claude.'; } },
-    { name: 'Info', head: 'Cost, pause and switches',
-      set: function () { P.scene('', EASY, 'opus', 'high'); },
-      say: function () { return '<b>Press Info.</b>'; },
-      look: function () { return [one('#relay-chip'), one('.relay-info-btn')]; },
-      done: function () { return one('.relay-info'); }, well: function () { return 'Pause Relay here at any time.'; } },
-    { name: 'For real', head: 'Now for real',
-      set: function () { P.scene('', '', 'opus', 'high'); }, box: true, last: true,
-      say: function () { return 'Open ' + (app ? 'the Claude app' : 'Claude') + ' and type a message, no need to send it. Then come back here.'; } }
-  ];
-
-  var kept = {};
-  try { kept = JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) { /* no storage: the tour starts at the top */ }
-  function keep(o) { Object.assign(kept, o); try { localStorage.setItem(KEY, JSON.stringify(kept)); } catch (e) { /* same */ } }
-
-  var TITLE = document.title, at = 0, done = false, app = false, lost = 0, said = '', seenHit = null, seenRoom = 0;
-  function write(text) { if (text !== said) { said = text; $('say').innerHTML = text; } }        // our own words only
-
-  function go(n, keepDraft) {
-    document.title = TITLE;
-    var text = keepDraft ? $('draft').textContent : '';
-    at = n; done = false; lost = 0; shaken = false; said = '';
-    var s = STEPS[at];
-    keep({ step: at, done: false });
-    P.canSend(false);
-    s.set(text);
-    base = P.changes;
-    $('bubble').className = s.last ? 'mid' : '';
-    $('count').textContent = 'Step ' + (at + 1) + ' of ' + STEPS.length;
-    $('head').textContent = s.head;
-    write(s.say());
-    $('ready').replaceChildren.apply($('ready'), (s.ready || []).map(function (t) {
-      var b = document.createElement('button');
-      b.type = 'button'; b.className = 'btn'; b.textContent = t;
-      b.addEventListener('click', function () { $('draft').focus(); P.setDraft(t); });
-      return b;
-    }));
-    $('back').hidden = !at;
-    $('skip').textContent = s.last ? 'Finish' : 'Skip'; $('skip').className = 'btn';
-    $('claude').hidden = !s.last || app;
-    $('last').hidden = !s.last;
-    $('fix').hidden = true;
-    $('rail').replaceChildren.apply($('rail'), STEPS.map(function (x, i) {
-      var li = document.createElement('li'), dot = document.createElement('i');
-      dot.textContent = i < at ? '\u2713' : i + 1;
-      if (i < at) li.className = 'past';
-      if (i === at) li.setAttribute('aria-current', 'step');
-      li.append(dot, x.name);
-      return li;
-    }));
-    $('chat').inert = !!s.last;
-    if (s.last) startLast();
-  }
-  function forward() { if (at + 1 < STEPS.length) go(at + 1, at === 0 && done); else leave(); }
-  function leave() { keep({ step: 0, done: true, seen: null }); location.href = '/'; }
-  function well() {
-    var s = STEPS[at];
-    done = true;
-    $('bubble').className = 'done';
-    $('count').textContent = 'Done';
-    $('ready').replaceChildren();
-    write(s.well());
-    $('skip').textContent = 'Next'; $('skip').className = 'btn main';
-  }
-
-  // ---- where things are: looked at on every frame, because the chip and the answer move by themselves
-  function put(el, r, pad) {
-    el.style.left = r.left - pad + 'px'; el.style.top = r.top - pad + 'px';
-    el.style.width = r.width + 2 * pad + 'px'; el.style.height = r.height + 2 * pad + 'px';
-  }
-  function frame() {
-    requestAnimationFrame(frame);
-    var s = STEPS[at], b = $('bubble');
-    if (s.last) { $('ring').hidden = true; $('hand').style.display = 'none'; put($('spot'), { left: innerWidth / 2, top: innerHeight / 2, width: 0, height: 0 }, 0); return; }
-    if (!done) { if (s.done()) well(); else write(s.say()); } else write(s.well());      // still typing: the pick may move
-    var look = s.look(), area = look[0] || $('box'), hit = look[1], wide = innerWidth >= 1240;
-    // the chip was closed, undone or paused, or Humanize was hidden: set the step up again
-    if (hit || done || at === 0) lost = 0; else if (!lost) lost = Date.now(); else if (Date.now() - lost > 3500) go(at);
-    if (hit !== seenHit || $('thread').clientHeight !== seenRoom) { seenHit = hit; seenRoom = $('thread').clientHeight; if (hit && $('thread').contains(hit)) hit.scrollIntoView({ block: 'center' }); }
-    var r = area.getBoundingClientRect(), t = $('thread').getBoundingClientRect();
-    if ($('thread').contains(area)) r = new DOMRect(r.left, Math.max(r.top, t.top), r.width, Math.min(r.bottom, t.bottom) - Math.max(r.top, t.top));   // a long answer scrolls
-    var h = hit && (!done || look[2] === 'show') ? hit.getBoundingClientRect() : null;
-    put($('spot'), r, 8);
-    $('ring').hidden = !h || look[2] === 'type';
-    $('hand').style.display = !h || done || look[2] === 'type' ? 'none' : '';
-    $('hand').setAttribute('class', look[2] || '');
-    if (h) {
-      put($('ring'), h, 4);
-      $('hand').style.left = Math.min(h.left + h.width * 0.55, innerWidth - 48) + 'px';
-      $('hand').style.top = Math.min(h.top + h.height * 0.55, innerHeight - 50) + 'px';
-    }
-    var to = h || r, y = to.top + to.height / 2;
-    if (wide) {
-      var top = Math.max(76, Math.min(y - b.offsetHeight / 2, innerHeight - b.offsetHeight - 20));
-      b.style.top = top + 'px';
-      b.style.left = Math.max($('rail').parentNode.offsetWidth + 20, r.left - b.offsetWidth - 34) + 'px';
-      $('arrow').style.cssText = 'right:-9px;top:' + Math.max(18, Math.min(y - top - 9, b.offsetHeight - 40)) + 'px';
-    } else {
-      document.body.style.setProperty('--dock', b.offsetHeight + 'px');
-      $('arrow').style.cssText = 'bottom:-9px;left:' + Math.max(18, Math.min(to.left + to.width / 2 - 20, b.offsetWidth - 40)) + 'px';
-    }
-  }
-
-  // ---- the last step: Relay's server says when a real message box last asked it
-  var poll = null, late = null;
-  function state() { return fetch('/api/tour').then(function (r) { if (!r.ok) throw 0; return r.json(); }); }
-  function startLast() {
-    clearInterval(poll); clearTimeout(late);
-    $('wait').textContent = 'Waiting for Relay to see it';
-    poll = setInterval(ask, 2000); ask();
-    late = setTimeout(function () { if (STEPS[at].last && !done) { $('fix').hidden = false; } }, window.TOUR_LATE || 60000);
-  }
-  function ask() {
-    if (!STEPS[at].last || done) { clearInterval(poll); clearTimeout(late); return; }
-    state().then(function (d) {
-      if (!STEPS[at].last || done) return;
-      if (kept.seen == null) keep({ seen: d.seen });
-      $('wait').textContent = d.paused ? 'Relay is paused. Start it from Relay ' + (MAC ? 'in Applications.' : 'on the desktop.') : 'Waiting for Relay to see it';
-      if (d.seen > kept.seen) works();
-    }, function () { $('wait').textContent = 'Relay does not answer. Open Check Relay.'; });
-  }
-  function works() {
-    done = true;
-    keep({ step: 0, done: true, seen: null });
-    $('bubble').className = 'mid seen';
-    $('count').textContent = 'Done';
-    $('head').textContent = document.title = 'It works';
-    write('Relay saw your message. You will get a pick every time you type.');
-    $('last').hidden = $('claude').hidden = true;
-    $('skip').className = 'btn main';
-  }
-
-  $('back').addEventListener('click', function () { go(at - 1); });
-  $('skip').addEventListener('click', function (e) { if (e.detail < 2) forward(); });      // a double click on Next must not skip the step after it
-  $('quit').addEventListener('click', leave);
-  state().catch(function () { return {}; }).then(function (d) {
-    var parts = d.parts || {};
+  // what this install has: no file (null) means every part
+  function fit(parts) {
     var desk = !MAC && parts.desk !== false, browser = parts.browser !== false;
-    app = desk && !browser;
-    if (!desk && !browser) {
-      STEPS = STEPS.filter(function (s) { return !s.box; });
-      $('note').textContent = 'Practice. The box comes with the browser' + (MAC ? '' : ' or desktop') + ' part.';
-    }
+    if (desk && !browser) { $('first').textContent = 'Open the Claude app.'; $('open').hidden = true; }
+    if (!desk && !browser) { $('note').textContent = 'The box comes with the browser' + (MAC ? '' : ' or desktop') + ' part.'; $('note').hidden = false; }
     [desk ? 'Close Claude fully and open it again.' : '', browser ? 'Add Relay to your browser (' + (MAC ? 'Relay app, Browsers' : 'Check Relay shows how') + '), then reload claude.ai.' : '',
      'Run Check Relay' + (MAC ? ' in the Relay app.' : ' from the Start menu.')].filter(Boolean).forEach(function (t) {
       $('fix').appendChild(document.createElement('li')).textContent = t;
     });
-    go(kept.done ? 0 : Math.min(kept.step || 0, STEPS.length - 1));
-    frame();
-  });
+  }
+
+  // Relay's server says when a real message box last asked it
+  function ask() {
+    fetch('/api/tour').then(function (r) { if (!r.ok) throw 0; return r.json(); }).then(function (d) {
+      if (done) return;
+      if (base === null) { base = d.seen; fit(d.parts || {}); }
+      if (d.seen > base) {
+        say('It works. Go back to Claude: the tour is in Relay\u2019s box.');
+        done = true;
+        document.title = 'It works';
+        $('status').className = 'ok';
+        $('fix').hidden = true;
+        clearInterval(poll); clearTimeout(late);
+      } else say(d.paused ? 'Relay is paused. Start it from Relay ' + (MAC ? 'in Applications.' : 'on the desktop.') : 'Waiting for you to type in Claude');
+    }).catch(dead);
+  }
+
+  // once per visit: a tab the browser reloads later (a restart, a sleeping tab) must not start a finished tour again
+  (history.state ? Promise.resolve({ ok: true }) : fetch('/tour', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"on": true}' })).then(function (r) {
+    if (!r.ok) throw 0;
+    history.replaceState(1, '');
+    poll = setInterval(ask, 2000);
+    late = setTimeout(function () { $('fix').hidden = false; }, window.TOUR_LATE || 60000);
+    ask();
+  }).catch(dead);
 })();
 </script>
 </body>

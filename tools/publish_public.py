@@ -1058,6 +1058,7 @@ def release_notes(copy_dir, version, paths):
         return "\n".join(sums) + "\n", True
     with open(cl, encoding="utf-8-sig") as f:
         text = f.read().replace("\r\n", "\n")
+    version = version.split("-")[0]   # a test release (v0.4.16-mac.1) shows the notes of its version
     m = re.search(r"^## %s(?![\w.])[^\n]*\n(.*?)(?=^## |\Z)" % re.escape(version), text, re.M | re.S)
     if not m or not m.group(1).strip():
         raise Fail("CHANGELOG.md has no '## %s' section with notes; add one first" % version)
@@ -1662,6 +1663,8 @@ def _main(a, run, input_fn, out, fetch):
                    "--title", a.release, "--notes-file", notes_path]
             if generate:
                 cmd.append("--generate-notes")
+            if "-" in a.release:   # a test release: never "Latest", so no copy updates to it
+                cmd.append("--prerelease")
             rc, o = run(cmd)
             if rc != 0:
                 raise Fail("gh release failed: " + o.strip()[:300])

@@ -354,6 +354,11 @@ async function handle(msg, sender) {
   if (msg.type === 'route') {
     return postJson('/route', msg.body, ROUTE_LIMIT_MS);
   }
+  if (msg.type === 'tour') {
+    // Skip or Done on the tour's card (rule 274): the box can only switch the tour off.
+    const r = await postJson('/tour', { on: false }, EVENT_LIMIT_MS);
+    return { ok: r.ok };
+  }
   if (msg.type === 'handover') {
     return postJson('/handover', msg.body, HANDOVER_LIMIT_MS);
   }

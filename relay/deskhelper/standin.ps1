@@ -216,6 +216,7 @@ public class StandIn
     static StackPanel menu, morePanel, effortPanel, conv;
     static ScrollViewer sv;
     static KindPanel bar;
+    static ChatMsg proText;      // the text of a project's answer
     static string lastCmd = "";
     static string model = "Opus 5.5", effort = "High";
     static int keys = 0, clicks = 0, deact = 0;
@@ -263,8 +264,9 @@ public class StandIn
         return bar;
     }
 
-    static string BarRect()      // up to its last button
+    static string BarRect()      // up to its last button; in a project the answer's text
     {
+        if (proText != null) { Point t = proText.PointToScreen(new Point(0, 0)), e = proText.PointToScreen(new Point(proText.ActualWidth, proText.ActualHeight)); return (int)t.X + "," + (int)t.Y + "," + (int)(e.X - t.X) + "," + (int)(e.Y - t.Y); }
         if (bar == null || !bar.IsVisible) return "";
         FrameworkElement last = (FrameworkElement)bar.Children[bar.Children.Count - 1];
         Point a = bar.PointToScreen(new Point(0, 0)), b = last.PointToScreen(new Point(last.ActualWidth, last.ActualHeight));
@@ -317,6 +319,16 @@ public class StandIn
             list.Children.Add(Part("relative", Part("group/message-row flex", Row(Tb("See "), Btn("notes.txt"), Tb(" for the rest.")))));
             list.Children.Add(Bar());
             conv.Children.Clear(); conv.Children.Add(feed);
+        }
+        else if (verb == "project")      // a project's list: a tall answer with its row of buttons, time and date at its top
+        {
+            SrText h = new SrText(); h.Text = "Claude responded: x";
+            proText = Part("group/message-row relative flex", h, Tb("First words."), new Border { Height = 900 }, Tb("Last words."));
+            StackPanel top = Row(Tb("4m ago"), Tb("Tuesday"), Bar()); top.VerticalAlignment = VerticalAlignment.Top;
+            Grid both = new Grid(); both.Children.Add(proText); both.Children.Add(top);
+            ChatMsg m = Part("relative", Part("group/msg group/message-row relative", both)); m.NameText = "Message 7";
+            ChatMsg feed = Part("", Part("", m, new Border { Height = 50 })); feed.NameText = "Chat messages";
+            conv.Children.Clear(); conv.Children.Add(feed); sv.ScrollToEnd();
         }
         else if (verb == "block") { if (lastReply != null) lastReply.Children.Add(Btn(arg)); }
         else if (verb == "status") { if (lastReply != null) StatusLine(arg, false); }

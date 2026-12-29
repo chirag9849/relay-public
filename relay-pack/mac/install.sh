@@ -229,7 +229,7 @@ step "1. Looking for Python 3.12 or newer"
 py_ok() { "$1" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)' >/dev/null 2>&1; }
 PY=""
 CANDS=""
-for n in python3.14 python3.13 python3.12 python3; do
+for n in python3.15 python3.14 python3.13 python3.12 python3; do
   p="$(command -v "$n" 2>/dev/null || true)"; [ -n "$p" ] && CANDS="${CANDS}${p}
 "
 done
@@ -243,7 +243,7 @@ fi
 OLDIFS="$IFS"; IFS=':'
 for d in $PYDIRS; do
   [ -n "$d" ] || continue
-  for n in python3.14 python3.13 python3.12 python3; do [ -x "$d/$n" ] && CANDS="${CANDS}$d/$n
+  for n in python3.15 python3.14 python3.13 python3.12 python3; do [ -x "$d/$n" ] && CANDS="${CANDS}$d/$n
 "; done
 done
 IFS='
@@ -609,6 +609,7 @@ cat > "$PLIST" <<PL
   <array>
     <string>$(xml "$PY")</string>
     <string>$(xml "$TARGET/server.py")</string>
+    <string>--no-browser</string>
   </array>
   <key>WorkingDirectory</key><string>$(xml "$TARGET")</string>
   <key>RunAtLoad</key><true/>
@@ -730,10 +731,10 @@ if has_part browser; then
   fi
   if [ "$OFFERED" = 0 ] && [ "$UPDATE" = 1 ]; then
     say "The browser chip is added in the browser itself: open chrome://extensions (or brave://extensions),"
-    say "turn on Developer mode, click Load unpacked and choose: $TARGET/ext"
+    say "turn on Developer mode, click Load unpacked, press Cmd+Shift+G and type: $TARGET/ext"
   elif [ "$OFFERED" = 0 ]; then
     later "If the Relay chip is not in your browser yet: open chrome://extensions (or brave://extensions),
-    turn on Developer mode, click Load unpacked and choose: $TARGET/ext"
+    turn on Developer mode, click Load unpacked, press Cmd+Shift+G and type: $TARGET/ext"
   elif [ "$ADDED" = 0 ]; then
     later "Add the Relay chip to your browser: open the Relay app and choose Browsers."
   fi
@@ -770,7 +771,7 @@ fi
 has_part browser && say "Humanize: click it under a Claude answer and your own ChatGPT makes it sound human."
 if [ -n "$LATER" ]; then printf '\nWhen you have time:\n%s' "$LATER"; fi
 if has_part browser && [ "$NO_START" = 0 ]; then
-  printf '\n%sTake the 2-minute tour:%s http://127.0.0.1:8765/tour\n' "$BOLD" "$PLAIN"
+  printf '\n%sTake the tour:%s http://127.0.0.1:8765/tour\n' "$BOLD" "$PLAIN"
   offer_page http://127.0.0.1:8765/tour
 fi
 bar "$GREEN"

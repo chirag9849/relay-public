@@ -179,15 +179,18 @@ def copy_to_clipboard(text: str, platform: str = PLATFORM, run=subprocess.run) -
         return False
 
 
-STEPS = (
-    "In the browser window that just opened (its Extensions page):",
-    "  1. At the top right, switch \"Developer mode\" ON, and leave it on.",
-    "  2. Click \"Load unpacked\".",
-    "  3. In the window that opens, click its address bar, press Ctrl+V (Mac: Cmd+V) to paste the path, press Enter,",
-    "     then click \"Select Folder\" (Mac: \"Open\").",
-    "  4. A card called \"Relay model picker\" appears, switched on.",
-    "Do not delete that folder later: the browser reads the extension from it.",
-)
+def steps(platform: str = PLATFORM) -> list[str]:
+    # a Mac folder window has no address bar, and ~/Library is hidden in it: Cmd+Shift+G is the way in
+    pick = (("  3. In the folder window that opens, press Cmd+Shift+G, press Cmd+V to paste the path, press Return,",
+             "     then click \"Select\".") if platform == "mac" else
+            ("  3. In the window that opens, click its address bar, press Ctrl+V to paste the path, press Enter,",
+             "     then click \"Select Folder\"."))
+    return ["In the browser window that just opened (its Extensions page):",
+            "  1. At the top right, switch \"Developer mode\" ON, and leave it on.",
+            "  2. Click \"Load unpacked\".",
+            *pick,
+            "  4. A card called \"Relay model picker\" appears, switched on.",
+            "Do not delete that folder later: the browser reads the extension from it."]
 
 
 def add(browser_id: str, folder: str, relay_dir: str, platform: str = PLATFORM, run=subprocess.run,
@@ -221,7 +224,7 @@ def add(browser_id: str, folder: str, relay_dir: str, platform: str = PLATFORM, 
     except (OSError, subprocess.SubprocessError):
         return {"ok": False, "copied": copied, "path": ext, "why": "The browser could not be started. Open " + b["page"] +
                 " yourself in profile \"" + known[folder]["name"] + "\"."}
-    return {"ok": True, "copied": copied, "path": ext, "page": b["page"], "steps": list(STEPS)}
+    return {"ok": True, "copied": copied, "path": ext, "page": b["page"], "steps": steps(platform)}
 
 
 def listing(relay_dir: str, platform: str = PLATFORM, now: float | None = None, finder=None,

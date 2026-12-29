@@ -27,7 +27,7 @@ numbers will differ.
 > machines; not yet on a person's Mac, so treat it as new. Linux: there is no installer, but the steps under
 > "Run from source" work (checked on Linux); nothing starts at login.
 
-This is Relay 6.3, release v0.4.15. What changed in each release: `CHANGELOG.md`.
+This is Relay 6.4, release v0.4.16. What changed in each release: `CHANGELOG.md`.
 
 ## New here? Two things to know
 
@@ -97,7 +97,8 @@ What macOS may show you:
 - **Usually no Keychain prompt**: the installer stores the key so Relay can read it. If macOS does ask, choose
   "Always Allow" (see `relay-pack/mac/README-mac.md`).
 - **"Install Relay.command cannot be opened"** if you double-click the installer from a download. The Mac installer is
-  not signed by Apple, so macOS stops it. Right-click it and choose Open, or run `bash install.sh` in Terminal as above.
+  not signed by Apple, so macOS stops it. On macOS 15 and newer: **System Settings > Privacy & Security > Open Anyway**
+  (on 13 and 14: right-click it and choose Open). Or run `bash install.sh` in Terminal as above.
 
 Without git: download `RelayPack-mac-public.zip` from this repo's Releases page, double-click it, then run
 `bash ~/Downloads/RelayPack-mac/install.sh` in Terminal.

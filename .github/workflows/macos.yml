@@ -1,12 +1,16 @@
 # Relay on a real macOS machine (GitHub-hosted runner): the unit tests, the Mac installer, check and uninstall.
-# Runs on every push to main and by hand (Actions > macos > Run workflow).
+# Runs on every push to main and by hand (Actions > macos > Run workflow). When a release is published, or by hand,
+# job 'friend' also walks the released Mac download as a person would and keeps a picture of each screen.
 name: macos
 on:
   push:
     branches: ["main"]
+  release:
+    types: [published]
   workflow_dispatch: {}
 jobs:
   mac:
+    if: github.event_name != 'release'
     # Apple silicon and Intel side by side, so one result still arrives when one kind of machine is busy.
     strategy:
       fail-fast: false
@@ -50,3 +54,33 @@ jobs:
       - name: Install, check, update and uninstall on this Mac
         if: ${{ !cancelled() }}  # run every check even after an earlier one fails
         run: bash relay-pack/mac/test_mac_install.sh
+
+  friend:
+    # not at a push (the new download is not released yet), nor for a release without a Mac file
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'release' && contains(github.event.release.assets.*.name, 'RelayPack-mac-public.zip'))
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Browser for the extension check (test equipment)
+        run: |
+          npm install --silent --no-audit --no-fund --prefix "$RUNNER_TEMP/pw" playwright@1
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install chromium > /dev/null
+      - name: The released download, walked as a person would
+        timeout-minutes: 25
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: PW="$RUNNER_TEMP/pw" SHOTS="$GITHUB_WORKSPACE/mac-shots" /bin/bash relay-pack/mac/rehearsal.sh
+      - name: Pictures and transcripts
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: rehearsal-${{ matrix.os }}
+          path: mac-shots
+          if-no-files-found: ignore
+          retention-days: 7

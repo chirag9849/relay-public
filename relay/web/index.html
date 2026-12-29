@@ -274,7 +274,7 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
       <span class="dot" aria-hidden="true"></span><span class="chip-label">Claude</span><span class="chip-value" id="chipClaudeValue">hand-off</span>
     </button>
   </div>
-  <a class="btn small" href="/tour" aria-label="Take the 2-minute tour">Tour</a>
+  <a class="btn small" href="/tour" aria-label="Take the tour">Tour</a>
   <button type="button" class="btn small" id="newChat" aria-label="Start a new chat">New chat</button>
 </header>
 <p class="status-note" id="statusNote" role="status" hidden></p>
@@ -285,11 +285,11 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
       <h2>Ask anything</h2>
       <p>Relay sends each question to the cheapest model that can handle it well:</p>
       <ul>
-        <li><strong>Local</strong>: the model on this PC. Free, private, works offline.</li>
+        <li><strong>Local</strong>: the model on this computer. Free, private, works offline.</li>
         <li><strong>Cloud</strong>: a free model online (Groq) when the task needs more.</li>
         <li><strong>Claude</strong>: never called automatically. Relay prepares a prompt you can paste into Claude.</li>
       </ul>
-      <p>Pick a tier below, or start a message with <code>/local</code>, <code>/cloud</code> or <code>/claude</code>. Turn on <strong>Private</strong> to keep everything on this PC.</p>
+      <p>Pick a tier below, or start a message with <code>/local</code>, <code>/cloud</code> or <code>/claude</code>. Turn on <strong>Private</strong> to keep everything on this computer.</p>
     </section>
   </div>
 </main>
@@ -307,7 +307,7 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
           <option value="claude">Claude</option>
         </select>
       </label>
-      <label title="Private: nothing leaves this PC. Forces the local model and never uses the cloud or a Claude hand-off.">
+      <label title="Private: nothing leaves this computer. Forces the local model and never uses the cloud or a Claude hand-off.">
         <input type="checkbox" id="private"> Private
       </label>
       <label title="Think: the local model reasons before it answers. Slower, but better for tricky questions. Only affects the local model.">
@@ -334,6 +334,9 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
 
 <script>
 "use strict";
+
+const MAC = /Mac/.test(navigator.platform);
+const START_AGAIN = MAC ? "Open the Relay app in Applications and choose Check Relay." : "Start it again with Start-Relay.";
 
 /* ---------------------------------------------------------------- safe Markdown
    Everything is HTML-escaped first; only fixed tags are added afterwards. */
@@ -785,7 +788,7 @@ if (typeof document !== "undefined") (function app() {
         b.title = "Wait for the current answer to finish";
       } else if (els.priv.checked) {
         b.disabled = true;
-        b.title = "Turn off Private to escalate: Private keeps everything on this PC";
+        b.title = "Turn off Private to escalate: Private keeps everything on this computer";
       } else {
         b.title = "Send this conversation, up to this question, to " + TIER_LABEL[next];
       }
@@ -979,7 +982,7 @@ if (typeof document !== "undefined") (function app() {
       } else if (e && e.httpStatus) {
         a.errors.push("Relay refused the request (" + e.httpStatus + "): " + e.message);
       } else {
-        a.errors.push("Could not reach Relay. Is the server still running? Start it again with Start-Relay. (" +
+        a.errors.push("Could not reach Relay. Is the server still running? " + START_AGAIN + " (" +
           ((e && e.message) || String(e)) + ")");
       }
     }
@@ -1065,19 +1068,19 @@ if (typeof document !== "undefined") (function app() {
       setChip(els.chipLocal, els.localValue, statusError ? "bad" : "", statusError ? "unknown" : "checking", t);
       setChip(els.chipCloud, els.cloudValue, statusError ? "bad" : "", statusError ? "unknown" : "checking", t);
       els.statusNote.hidden = !statusError;
-      els.statusNote.textContent = statusError ? "Cannot reach the Relay server. Is it still running? Start it again with Start-Relay." : "";
+      els.statusNote.textContent = statusError ? "Cannot reach the Relay server. Is it still running? " + START_AGAIN : "";
       return;
     }
     const local = s.local || {};
     const model = str(local.model) || "the local model";
     let localOk = false;
     if (!local.running) {
-      setChip(els.chipLocal, els.localValue, "bad", "not running", "Ollama is not running. Start it with Start-Relay, or open Ollama from the Start menu.");
+      setChip(els.chipLocal, els.localValue, "bad", "not running", "Ollama is not running. " + (MAC ? "Open Ollama from Applications." : "Start it with Start-Relay, or open Ollama from the Start menu."));
     } else if (!local.model_installed) {
       setChip(els.chipLocal, els.localValue, "warn", "model not downloaded", model + " is not downloaded yet. Open setup help for the command.");
     } else {
       localOk = true;
-      setChip(els.chipLocal, els.localValue, "good", "ready", model + " on this PC");
+      setChip(els.chipLocal, els.localValue, "good", "ready", model + " on this computer");
     }
     const providers = Array.isArray(s.cloud) ? s.cloud : [];
     const keyed = providers.filter(function (p) { return p && p.has_key && p.enabled !== false; });
@@ -1127,23 +1130,23 @@ if (typeof document !== "undefined") (function app() {
     b.replaceChildren();
     const s = lastStatus;
     if (!s) {
-      b.appendChild(el("p", "", statusError ? "Cannot reach the Relay server (" + statusError + "). Start it again with Start-Relay." : "Checking status..."));
+      b.appendChild(el("p", "", statusError ? "Cannot reach the Relay server (" + statusError + "). " + START_AGAIN : "Checking status..."));
       return;
     }
     const local = s.local || {};
     const model = str(local.model) || "qwen3.8:27b";
     b.appendChild(el("h3", "", "Local model"));
     if (!local.running) {
-      b.appendChild(el("p", "", "Ollama is not running. Double-click Start-Relay.bat, or open Ollama from the Start menu, then click Refresh."));
+      b.appendChild(el("p", "", "Ollama is not running. " + (MAC ? "Open Ollama from Applications" : "Double-click Start-Relay.bat, or open Ollama from the Start menu") + ", then click Refresh."));
     } else if (!local.model_installed) {
-      b.appendChild(el("p", "", model + " is not downloaded yet. Open PowerShell and run:"));
+      b.appendChild(el("p", "", model + " is not downloaded yet. Open " + (MAC ? "Terminal" : "PowerShell") + " and run:"));
       b.appendChild(cmd("ollama pull " + model));
     } else {
-      b.appendChild(el("p", "", model + " is ready on this PC."));
+      b.appendChild(el("p", "", model + " is ready on this computer."));
     }
 
     b.appendChild(el("h3", "", "Free cloud keys"));
-    b.appendChild(el("p", "", "Each key is free. Relay reads keys from your Windows user environment, never from a file. After you set one, click Refresh."));
+    b.appendChild(el("p", "", "Each key is free. Relay reads keys from " + (MAC ? "your Mac's Keychain" : "your Windows user environment") + ", never from a file. After you set one, click Refresh."));
     const providers = Array.isArray(s.cloud) ? s.cloud : [];
     providers.forEach(function (p) {
       if (!p || typeof p !== "object") return;
@@ -1170,9 +1173,11 @@ if (typeof document !== "undefined") (function app() {
           a.href = link; a.target = "_blank"; a.rel = "noopener noreferrer";
           steps.appendChild(a);
         }
-        steps.appendChild(document.createTextNode(". 2. In PowerShell run this, with your key in place of the words:"));
+        steps.appendChild(document.createTextNode(MAC ? ". 2. In Terminal run this, then paste the key when it asks:"
+          : ". 2. In PowerShell run this, with your key in place of the words:"));
         box.appendChild(steps);
-        box.appendChild(cmd("setx " + (str(p.key_env) || "KEY_NAME") + " \"paste-your-key-here\""));
+        box.appendChild(cmd(MAC ? "security add-generic-password -U -s Relay -a " + (str(p.key_env) || "KEY_NAME") + " -w"
+          : "setx " + (str(p.key_env) || "KEY_NAME") + " \"paste-your-key-here\""));
       }
       b.appendChild(box);
     });

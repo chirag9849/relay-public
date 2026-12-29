@@ -335,6 +335,15 @@ class Tests(Base):
         self.assertIn(asset, rel[0])
         self.assertIn("--notes-file", rel[0])
         self.assertNotIn("--generate-notes", rel[0])
+        self.assertNotIn("--prerelease", rel[0])
+
+    def test_a_test_release_is_never_latest(self):
+        self.write("CHANGELOG.md", "# Changelog\n\n## v1.0.0 - 2026-01-01\n\n- First.\n")
+        self.commit()
+        rc, text, r = self.go(["--release", "v1.0.0-mac.1", self.asset()], runner=CleanLeaks())
+        self.assertEqual(rc, 0, text)
+        rel = [c for c in r.calls if c[1:3] == ["release", "create"]]
+        self.assertIn("--prerelease", rel[0])
 
     def test_release_without_changelog_uses_github_notes(self):
         rc, text, r = self.go(["--release", "v1.0.0", self.asset()], runner=CleanLeaks())

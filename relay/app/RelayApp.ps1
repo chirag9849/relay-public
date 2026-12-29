@@ -140,7 +140,7 @@ if (-not $Shot) {
           <Button x:Name="Tour" DockPanel.Dock="Right" Content="Take the tour" Style="{StaticResource Blue}" Margin="12,0,0,0"/>
           <StackPanel VerticalAlignment="Center">
             <TextBlock Text="How to use Relay" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap"/>
-            <TextBlock Text="Try everything yourself in 2 minutes." Foreground="#96a0b6" FontSize="13" TextWrapping="Wrap"/>
+            <TextBlock Text="It takes about half a minute." Foreground="#96a0b6" FontSize="13" TextWrapping="Wrap"/>
           </StackPanel>
         </DockPanel>
       </Border>

@@ -191,7 +191,9 @@
     typed: 0,            // counts every change of the draft or its attachments
     seq: 0,
     update: null,        // { version, href }: a new Relay is ready (rule 253)
-    updateHidden: null   // { version, day }: the x on that line, for that version until the next day
+    updateHidden: null,  // { version, day }: the x on that line, for that version until the next day
+    tour: null,          // rule 274: the tour's cards, from the last full pick (null: the tour is off)
+    tourStep: 0          // the card shown; kept in memory only
   };
 
   // Relay Memory search panel (J22). Its words and results live here only: never in storage, never in a draft, and
@@ -733,6 +735,7 @@
       var plan = L.normalizePlan(r.data, ctx.current);
       if (plan.ok && (plan.paused || Object.keys(plan.options).length)) {
         plan.source = 'server'; plan.asked = ctx.current; plan.chatTokens = ctx.chatTokens;   // for the best pick words
+        if (!fast && plan.grid.length) noteTour(r.data.tour);     // the instant answer, a reply without the table and the built-in rules never take the card away
         plan.late = !fast && !!(r.data.haiku && r.data.haiku.opus === 'late');   // the server goes on reading and keeps Opus's answer
         if (onCode()) plan.freeAnswer = null;      // it needs his project, and its text never goes to a free model
         if (plan.freeAnswer) {           // rule 237: what the Free answer button sends, the same draft the pick read
@@ -748,6 +751,12 @@
     var local = L.normalizePlan(E.plan(text, { first: ctx.first, current: ctx.current, chatTokens: ctx.chatTokens, attachments: ctx.attachments, lastModel: ctx.current }), ctx.current);
     local.source = 'local';
     return local;
+  }
+
+  // Rule 274: the server sends the tour's cards with each pick while the tour is on.
+  function noteTour(t) {
+    state.tour = Array.isArray(t) ? t.filter(function (s) { return s && Array.isArray(s.rows); }) : null;
+    if (!state.tour) state.tourStep = 0;
   }
 
   // Rule 237 addition (13 Dec 2026): the free brain (POST /free_brain) says whether free models can take this
@@ -1086,6 +1095,7 @@
   function chooseCell(c, plan) {
     ev('picked', c.model, c.effort, plan.router);   // at his click, whatever the switch then does
     ev('chosen', c.model, c.effort, plan.router);
+    if (state.tour) state.tourStep = Math.max(state.tourStep, 2);   // he has chosen a box: that card is done
     doSwitch(c.model, c.effort, currentPick(), false, plan);
   }
 
@@ -1107,6 +1117,43 @@
     if (same) { b.classList.add('relay-current'); b.appendChild(el('span', 'now', 'relay-cur')); }
     if (!offered) { b.disabled = true; b.appendChild(el('span', 'not in this app', 'relay-nai')); }
     return b;
+  }
+
+  // The tour (rule 274): one card at a time under the table, two columns. Its words go in as text, never as HTML.
+  function tourCard() {
+    var n = state.tour ? state.tour.length : 0;
+    if (!n) return null;
+    var i = Math.min(state.tourStep, n - 1), step = state.tour[i];
+    var card = el('div', null, 'relay-row relay-tour');
+    card.setAttribute('role', 'group');
+    card.setAttribute('aria-label', 'Tour');
+    card.setAttribute('aria-live', 'polite');
+    card.appendChild(el('span', (i + 1) + ' of ' + n, 'relay-tour-count'));
+    card.appendChild(el('b', step.head, 'relay-tour-head'));
+    step.rows.forEach(function (r) {
+      card.appendChild(el('b', (r || [])[0], 'relay-tour-word'));
+      card.appendChild(el('span', (r || [])[1]));
+    });
+    var acts = el('div', null, 'relay-tour-acts'), last = i === n - 1;
+    if (!last) { acts.appendChild(btn('Skip', endTour)); acts.lastChild.className = 'relay-tour-skip'; }
+    acts.appendChild(btn(last ? 'Done' : 'Next', last ? endTour : nextCard));
+    acts.lastChild.className = 'relay-tour-main';
+    card.appendChild(acts);
+    return card;
+  }
+
+  function nextCard() {
+    state.tourStep++;
+    render();
+    var b = chip.querySelector('.relay-tour-main');   // the redrawn button: the keyboard stays on it
+    if (b) b.focus();
+  }
+
+  function endTour() {
+    noteTour(null);
+    render();
+    send('tour');        // a failure shows nothing: the next pick says again whether the tour is on
+    backToBox();
   }
 
   // The lines of the Info part: only what applies to what the chip is showing.
@@ -1321,6 +1368,8 @@
       // needs. Done last, because a height limit adds a scrollbar, which widens the chip.
       chip.style.left = clamp(r ? r.right - chip.offsetWidth : 16, PLACE_GAP, vw - PLACE_GAP - chip.offsetWidth) + 'px';
     }
+    // Brave keeps an empty sideways scrollbar once the height limit has brought the other one.
+    chip.style.overflowX = chip.scrollWidth > chip.clientWidth + 1 ? '' : 'hidden';
     chip.scrollTop = keep;
   }
 
@@ -1473,7 +1522,7 @@
 
   function render() {
     if (dead) return;
-    var root = ensureChip(), scrolled = root.scrollTop;
+    var root = ensureChip(), scrolled = root.scrollTop, was = root.querySelector('.relay-tour-count');
     while (root.firstChild) root.removeChild(root.firstChild);
     if (state.closed) { root.setAttribute('data-show', '0'); return; }
     var any = false;
@@ -1539,6 +1588,8 @@
         var table = gridRow(plan);
         if (plan.why) table.title = plan.why;
         root.appendChild(table);
+        var card = tourCard();
+        if (card) root.appendChild(card);
       } else {
         // Built-in rules and older servers send no table: the pick in words and a button per model.
         var row2 = el('div', null, 'relay-row relay-pick');
@@ -1566,6 +1617,9 @@
     root.setAttribute('data-show', any ? '1' : '0');
     root.scrollTop = scrolled;
     place();
+    // Little room (a new chat's box sits mid-page) and the chip scrolls inside: a card that is new is brought into view.
+    var card = root.querySelector('.relay-tour');
+    if (card && (!was || was.textContent !== card.firstChild.textContent)) card.scrollIntoView({ block: 'nearest' });
   }
 
   // ---- Relay Memory search panel (J22): search his past chats from claude.ai. One overlay in the middle of the page,
@@ -1939,7 +1993,7 @@
   // (hzSweep) puts back what is missing instead of an observer. The one card (first click, a question, the human version)
   // sits at the end of the answer it belongs to. Nothing here takes the focus.
 
-  var DOC_WORDS = /\bartifacts?\b|\bpresentation\b|\bslides?\b|\bdeck\b|\.(?:pptx|docx|pdf|html?)\b/i;
+  var DOC_WORDS = /\bartifacts?\b|\bpresentation\b|\bslides?\b|\bdeck\b|\bmarkdown\b|\.(?:pptx|docx|pdf|html?|md)\b/i;
   var HZ_TIP = 'Rewrite this answer with your own ChatGPT so it sounds human';
 
   function hzText(reply) { return L.domText(reply, SEL.notAnswer + ',:has(' + SEL.actions + ')'); }

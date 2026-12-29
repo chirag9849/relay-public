@@ -167,7 +167,7 @@ function Read-CaptureRow($el, [bool]$feed = $false) {
         }
         if ($cls -match [string]$cfg.capture_file_class_rx) { $res.files++; continue }
         if ($cls -match [string]$cfg.capture_status_class_rx) { $quiet = $true }
-        if ($cls -match '(^|\s)group/message-row(\s|$)') { $out = $false }
+        if ($cls -match '(^|\s)group/message-row(\s|$)' -and $cls -notmatch '(^|\s)group/msg(\s|$)') { $out = $false }      # a project's outer row (group/msg) also holds the time and the date
         if (($type -eq $CT::DataItem -or $type -eq $CT::HeaderItem) -and $null -ne $bottom -and $r.Top -lt $bottom - 2) { [void]$sb.Append("`t") }      # the next cell of the same row
         $kids = @($e.CachedChildren | ForEach-Object { $_ })
         if ($kids.Count -gt 0) {

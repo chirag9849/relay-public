@@ -132,8 +132,9 @@ A copy from an invite: open the Relay app and choose **Update Relay**, or run `r
 
 - The desk helper chip in the Claude desktop app (DeskHelper) and Chat tab capture are Windows-only.
 - Games detection (Relay stops the local AI while a game runs) is Windows-only.
-- The Brave/Chrome extension works on Mac: in the browser open `chrome://extensions`, turn on Developer mode, and
-  Load unpacked from `Relay/ext` inside the install folder.
+- The Brave/Chrome extension works on Mac: in the browser open `chrome://extensions`, turn on Developer mode, click
+  Load unpacked, press Cmd+Shift+G and type `~/Library/Application Support/Relay/ext` (Library is hidden in that
+  window, so it cannot be clicked to).
 
 ## The 5-minute test on a real Mac (for the person who checks a release)
 

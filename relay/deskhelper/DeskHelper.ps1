@@ -1008,6 +1008,7 @@ $script:titleFont = New-ChipFont 9 'Bold'
 $script:headFont = New-ChipFont 8.25
 $script:smallFont = New-ChipFont 8
 $script:footFont = New-ChipFont 7.5
+$script:tourFont = New-ChipFont 11 'Bold'     # the left words of a tour card
 $script:creditFont = New-ChipFont 5.5
 $script:nowW = [System.Windows.Forms.TextRenderer]::MeasureText('now', $script:footFont).Width     # room kept for "now" in a cell
 $script:tip = New-Object System.Windows.Forms.ToolTip
@@ -1233,6 +1234,34 @@ function New-Credit([int]$y) {
     return (New-Label 'Built by Chirag' $script:creditFont $script:sui.dim 'MiddleRight' 0 $y ((Measure-W 'Built by Chirag' $script:creditFont) + (Px 4)) (Get-TextH $script:creditFont))
 }
 
+# Rule 274: the tour's card: a thin line, "1 of 4" and the head, the rows in two columns, the buttons at the right.
+function Add-TourCard($f, $row, [int]$x, [int]$y, [int]$w) {
+    $line = New-Label '' $script:footFont $script:sui.line 'TopLeft' $x ($y + (Px 4)) $w (Px 1)
+    $line.BackColor = $script:sui.line; $f.Controls.Add($line); $y += Px 10
+    $cw = (Measure-W $row.count $script:footFont) + (Px 4); $head = [string]$row.card.head
+    $hh = (Measure-Wrap $head $script:titleFont ($w - $cw - (Px 4))).Height + (Px 2)
+    $f.Controls.Add((New-Label $row.count $script:footFont $script:sui.dim 'TopLeft' $x ($y + (Get-TextH $script:titleFont) - (Get-TextH $script:footFont)) $cw (Get-TextH $script:footFont)))
+    $f.Controls.Add((New-Label $head $script:titleFont $script:sui.text 'TopLeft' ($x + $cw + (Px 4)) $y ($w - $cw - (Px 4)) $hh))
+    $y += $hh + (Px 4)
+    $pairs = @($row.card.rows)      # @(): a card with one row stays a list of one pair
+    $lw = 0; foreach ($pair in $pairs) { $lw = [Math]::Max($lw, (Measure-W ([string]$pair[0]) $script:tourFont) + (Px 4)) }
+    $rx = $x + $lw + (Px 8); $rw = $x + $w - $rx
+    $bigH = Get-TextH $script:tourFont; $drop = $bigH - (Get-TextH $script:font) - (Px 1)    # the two sizes share a baseline
+    foreach ($pair in $pairs) {
+        $h = (Measure-Wrap ([string]$pair[1]) $script:font $rw).Height + (Px 2)
+        $f.Controls.Add((New-Label ([string]$pair[0]) $script:tourFont $script:sui.best 'TopLeft' $x $y $lw $bigH))
+        $f.Controls.Add((New-Label ([string]$pair[1]) $script:font $script:sui.text 'TopLeft' $rx ($y + $drop) $rw $h))
+        $y += [Math]::Max($bigH, $drop + $h) + (Px 3)
+    }
+    $right = $x + $w; $bh = [Math]::Max((Px 22), (Get-TextH $script:font) + (Px 4))
+    foreach ($b in $row.buttons) {
+        $btn = New-ChipButton $b $script:font $bh
+        if (-not $b.primary) { $btn.ForeColor = $script:sui.dim; $btn.BackColor = $script:sui.panel; $btn.FlatAppearance.BorderSize = 0 }
+        $right -= $btn.Width; $btn.Location = New-Object System.Drawing.Point($right, ($y + (Px 2))); $f.Controls.Add($btn); $right -= Px 6
+    }
+    return ($y + $bh + (Px 6))
+}
+
 # A chip button, sized for its label but not yet placed. $b = @{ label; tag; primary; disabled; name }
 function New-ChipButton($b, $font, [int]$h) {
     $btn = New-Object System.Windows.Forms.Button
@@ -1268,6 +1297,7 @@ function Build-Chip($view, $maxRowW) {
     $atRight = @()          # the header's close button and the footer's Info button: placed once the width is known
     foreach ($row in @($view.rows)) {
         if ($row.table) { $y = Add-HeatTable $f $row.table $geo $pad $y; continue }
+        if ($row.kind -eq 'tour') { $y = Add-TourCard $f $row $pad $y $wrapW; continue }      # only ever with the table
         if ($row.kind -eq 'credit') { $l = New-Credit $y; $f.Controls.Add($l); $atRight += $l; $y += $l.Height; continue }
         $x = $pad
         $btns = @($row.buttons)
@@ -1496,6 +1526,7 @@ $script:closed = $false   # he closed the picks for this draft ("Close"); a chan
 $script:infoOpen = $false # the Info part: closed until he clicks, and closed again for a new draft and after Close
 $script:note = $null    # @{ text; until; info }: a short message ("Copied", "Could not add it ..."); info: shown inside Info
 $script:layout = @()    # the kinds of the chip's rows, top to bottom (state file, tests)
+$script:tour = $null; $script:tourStep = 0    # rule 274: the cards of the last full reply; the card shown
 
 function Set-Note([string]$t, [int]$ms, [bool]$info = $false) { $script:note = @{ text = $t; until = [DateTime]::Now.AddMilliseconds($ms); info = $info } }
 
@@ -1580,6 +1611,7 @@ function Invoke-ChipAction([string]$tag) {
         $parts = $tag.Substring(5).Split('|')
         if ($parts.Count -eq 2) {
             Send-Event 'picked' @{ to = $parts[0]; effort = $parts[1] }      # at his click, whatever the switch then does
+            if ($script:tour -and $script:tourStep -lt 2) { $script:tourStep = 2 }    # he has chosen a box
             # A Fable cell is open before the menu was read: this click reads it first.
             if ($parts[0] -eq 'fable' -and -not $script:offRead -and $script:offModels -notcontains 'fable') { Read-Offered }
             if ($parts[0] -eq 'fable' -and $script:offRead -and $script:offModels -notcontains 'fable') { Set-Note 'Fable is not offered here' 4000 }
@@ -1591,6 +1623,11 @@ function Invoke-ChipAction([string]$tag) {
         Set-QuietChat
     } elseif ($tag -eq 'close') {
         $script:closed = $true; $script:infoOpen = $false
+    } elseif ($tag -eq 'tour:next') {
+        $script:tourStep++
+    } elseif ($tag -eq 'tour:end') {
+        $script:tour = $null; $script:tourStep = 0      # the next full reply says again whether the tour is on
+        Post-Async '/tour' @{ on = $false }
     } elseif ($tag -eq 'info') {
         $script:infoOpen = -not $script:infoOpen
     } elseif ($tag -like 'picker:*') {
@@ -1752,6 +1789,13 @@ function Get-View {
         # v6: what the router cost (the only rupees left) and, behind "Info", everything else.
         if ($table -or $mp.picker -or $mp.router_short -or $mp.router_text -or ($sp -and $script:surface -ne 'code')) {
             $arrow = [char]0x25BE; if ($script:infoOpen) { $arrow = [char]0x25B4 }
+            if ($table -and $script:tour) {      # rule 274: one card at a time
+                $n = @($script:tour).Count; $at = [Math]::Min($script:tourStep, $n - 1); $card = $script:tour[$at]
+                $btns = @(@{ label = 'Done'; tag = 'tour:end'; primary = $true })
+                if ($at -lt $n - 1) { $btns = @(@{ label = 'Next'; tag = 'tour:next'; primary = $true }, @{ label = 'Skip'; tag = 'tour:end' }) }
+                $said = @("$($at + 1) of $n", [string]$card.head) + @(@($card.rows) | ForEach-Object { [string]$_[0] + ' ' + [string]$_[1] })
+                $rows += @{ kind = 'tour'; text = ($said -join ' | '); count = $said[0]; card = $card; buttons = $btns }
+            }
             $rows += @{ kind = 'credit' }
             $rows += @{ kind = 'footer'; text = [string]$mp.router_short; buttons = @(@{ label = ('Info ' + $arrow); tag = 'info'; primary = $false }) }
             if ($script:infoOpen) {
@@ -2201,7 +2245,8 @@ function Save-Humanize([bool]$seen, [bool]$hidden) {
 }
 
 # The row of buttons (a ToolBar with Copy in it) under Claude's last answer, or $null: the last message is his own, or the end of the
-# chat is not on the page. A code block's Copy is in no ToolBar. $hz.barW: how far the row's last item reaches.
+# chat is not on the page. A code block's Copy is in no ToolBar. $hz.barW: how far the row's last item reaches. In a project an answer has its
+# row at its top, often far off the screen: its text is given instead, and $hz.barW is -1 (the button goes under it).
 $script:rowCond = New-Named $CT::Group @() @('Message')      # 'Chat messages', 'Message 3', 'Message 3 of 4'
 function Find-AnswerBar {
     $groups = Find-Cached $TS::Descendants $script:rowCond @($AE::NameProperty, $AE::BoundingRectangleProperty)
@@ -2220,6 +2265,14 @@ function Find-AnswerBar {
     }
     if (-not $in) { return $null }
     $in = $in.Cached.BoundingRectangle
+    if ($last -and $list) {
+        $walk = [System.Windows.Automation.TreeWalker]::RawViewWalker; $msg = $walk.GetFirstChild($last)
+        if ($msg -and [string]$msg.Current.ClassName -match '(^|\s)group/msg(\s|$)') {
+            if ($list.Bottom - $in.Bottom -gt $below) { return $null }
+            $script:hz.barW = -1
+            return $walk.GetFirstChild($msg)
+        }
+    }
     $bars = @(Find-Cached $TS::Descendants ($PC::new($AE::ControlTypeProperty, $CT::ToolBar)) @($AE::BoundingRectangleProperty))
     [array]::Reverse($bars)
     foreach ($bar in $bars) {
@@ -2253,9 +2306,11 @@ function Update-HumanButton([string]$d) {
     if ($hz.bar -and -not $script:paused) {
         try { if (-not $hz.bar.Current.IsOffscreen) { $r = $hz.bar.Current.BoundingRectangle } } catch { $hz.bar = $null }      # redrawn or gone
     }
-    if (-not $r -or $r.IsEmpty -or $r.Bottom -gt $script:composerEl.Current.BoundingRectangle.Top) { Hide-HumanButton; return }
+    if (-not $r -or $r.IsEmpty) { Hide-HumanButton; return }
     $f = $script:humanBtnForm
-    $at = New-Object System.Drawing.Rectangle([int]($r.Left + $hz.barW + (Px 4)), [int]($r.Top + ($r.Height - $f.Height) / 2), $f.Width, $f.Height)
+    if ($hz.barW -lt 0) { $x = $r.Left; $y = $r.Bottom + (Px 4); $end = $y + $f.Height } else { $x = $r.Left + $hz.barW + (Px 4); $y = $r.Top + ($r.Height - $f.Height) / 2; $end = $r.Bottom }
+    $at = New-Object System.Drawing.Rectangle([int]$x, [int]$y, $f.Width, $f.Height)
+    if ($end -gt $script:composerEl.Current.BoundingRectangle.Top) { Hide-HumanButton; return }
     if ($hz.barAt -ne [string]$at -or ($script:chipShown -and $script:chip.Bounds.IntersectsWith($at))) { Hide-HumanButton }      # it moves (he scrolls), or the chip lies there
     else {
         if (-not $f.Visible) { $f.Bounds = $at; $f.Show() }
@@ -2338,7 +2393,7 @@ function Close-Humanize {
 function Get-HumanChat {
     try {
         if ($script:surface -eq 'desktop') { $id = Get-CaptureChatId (Get-CaptureUrl) }
-        else { $id = [regex]::Match([string]$script:page.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value, '^https://claude\.ai/epitaxy/([a-z]+_[\w-]{8,})/?$').Groups[1].Value }
+        else { $id = [regex]::Match([string]$script:page.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value, '^https://claude\.ai/epitaxy/(?:project/)?([a-z]+_[\w-]{8,})/?(?:\?.*)?$').Groups[1].Value }
         if ($id) { return (Get-Sha256Hex $id).Substring(0, 32) }
     } catch { }
     return ''
@@ -2352,7 +2407,7 @@ function Find-DocText([string]$t) {
 }
 
 # Does the chat seem to hold a document, going by Claude's answer?
-function Test-HasDocument([string]$text) { return $text -match '\bartifacts?\b|\bpresentation\b|\bslides?\b|\bdeck\b|\.(pptx|docx|pdf|html?)\b' }
+function Test-HasDocument([string]$text) { return $text -match '\bartifacts?\b|\bpresentation\b|\bslides?\b|\bdeck\b|\bmarkdown\b|\.(pptx|docx|pdf|html?|md)\b' }
 
 function Send-Humanize([string]$text, [bool]$sure = $false) {
     $hz = $script:hz
@@ -2610,6 +2665,8 @@ function Use-Route([string]$draft, $r, [bool]$fast, [bool]$first, [bool]$isChat,
     $final = -not $fast
     if (-not $fast) {
         $script:queried = $draft
+        # Rule 274: the tour comes with every full reply that has the table while it is on. The quick pick has none, so it never touches it.
+        if ($r.PSObject.Properties['tour'] -and $r.tour -is [array]) { $script:tour = $r.tour } elseif ($r.PSObject.Properties['grid'] -and $r.grid) { $script:tour = $null; $script:tourStep = 0 }
         $draftEffort = ''; if ($script:cur) { $draftEffort = [string]$script:cur.effort }
         Send-Draft (Get-KeyText $draft) $curFam $draftEffort $tokens
         # Opus is still reading this text on the server: keep loading and ask again. After two more asks the pick in hand is final.

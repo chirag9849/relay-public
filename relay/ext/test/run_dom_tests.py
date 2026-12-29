@@ -87,6 +87,13 @@ SCENARIOS = {
     "no_dislike_line": "",
     "update_line": "",
     "update_line_none": "",
+    # rule 274: the tour inside the box
+    "tour_card": "",
+    "tour_skip": "",
+    "tour_box": "",
+    "tour_stays": "",
+    "tour_text": "",
+    "tour_low_window": "&w=1280&h=700",
     # v4.1 and v4.2
     "spinner_and_settle": "",
     "settle_from_storage": "",
