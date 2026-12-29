@@ -311,7 +311,7 @@ def start_browser(brave: str, profile: Path, port: int) -> subprocess.Popen:
            "--disable-backgrounding-occluded-windows", "--allow-file-access-from-files",
            f"--user-data-dir={profile}", f"--remote-debugging-port={port}", "--remote-debugging-address=127.0.0.1",
            "about:blank"]
-    if sys.platform.startswith("linux") and os.geteuid() == 0:   # a Linux CI container runs as root
+    if sys.platform.startswith("linux") and (os.geteuid() == 0 or os.environ.get("CI")):   # Chromium's sandbox starts neither as root nor on GitHub's runners
         cmd.insert(1, "--no-sandbox")
     extra = {"creationflags": NO_WINDOW} if os.name == "nt" else {"start_new_session": True}   # own process group
     proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **extra)
