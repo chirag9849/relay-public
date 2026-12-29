@@ -120,6 +120,10 @@ if (-not $Shot) {
   </Window.Resources>
   <ScrollViewer VerticalScrollBarVisibility="Auto" Background="#06080e">
     <StackPanel x:Name="Body" Margin="20">
+      <DockPanel Margin="2,0,0,14">
+        <Image x:Name="Logo" Width="36" Height="36" Margin="0,0,12,0"/>
+        <TextBlock Text="Relay" FontSize="26" FontWeight="Bold" VerticalAlignment="Center"/>
+      </DockPanel>
       <Border Style="{StaticResource Card}">
         <DockPanel>
           <Button x:Name="Power" DockPanel.Dock="Right" Content="Pause" Margin="12,0,0,0" Visibility="Collapsed"/>
@@ -210,11 +214,12 @@ if (-not $Shot) {
 '@
 $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
 $ui = @{}
-foreach ($n in 'Body', 'Dot', 'Status', 'StatusNote', 'Power', 'TourCard', 'Tour', 'VersionCard', 'Version', 'VersionNote', 'Update', 'Lines', 'Again', 'Memory', 'MemoryNote', 'SetupNote', 'Rows', 'PartsBox', 'PartsNote', 'PartRows',
+foreach ($n in 'Body', 'Logo', 'Dot', 'Status', 'StatusNote', 'Power', 'TourCard', 'Tour', 'VersionCard', 'Version', 'VersionNote', 'Update', 'Lines', 'Again', 'Memory', 'MemoryNote', 'SetupNote', 'Rows', 'PartsBox', 'PartsNote', 'PartRows',
     'BrowsersCard', 'BrowsersNote', 'BrowserRows', 'BrowserSteps', 'FreeCard', 'FreeToggle', 'FreeState', 'FreeNote', 'FreeKeyOpen', 'FreeKeyBox', 'FreeMoved', 'FreeSignUp', 'FreeSkip', 'FreeKey', 'FreeKeySave', 'FreeKeyNote') { $ui[$n] = $win.FindName($n) }
 $ico = Join-Path $PSScriptRoot 'relay.ico'
 if (Test-Path -LiteralPath $ico) {
     try { $win.Icon = [Windows.Media.Imaging.BitmapFrame]::Create([Uri]$ico, 'None', 'OnLoad') } catch { }   # OnLoad: an update can replace the file
+    try { $ui.Logo.Source = $win.Icon.Decoder.Frames | Sort-Object PixelWidth | Select-Object -Last 1 } catch { }
 }
 $win.Add_SourceInitialized({
     $dark = 1
@@ -336,18 +341,21 @@ function Add-Row($Id, [string]$Label, [string]$Word, [string]$Color, [string]$No
 
 $names = @{ python = 'Python'; tools = 'Tools'; files = 'Relay''s files'; key = 'Anthropic key'; activation = 'Activation'; server = 'Relay server'
     hooks = 'Claude Code'; plugins = 'Plugins'; extension = 'Browser extension'; profile = 'Profile text in Claude' }
-$good = @{ key = 'Tested'; activation = 'Activated'; server = 'Running'; hooks = 'Connected'; extension = 'Added'; profile = 'Saved'; tools = 'Installed'; plugins = 'Installed'; python = 'Installed'; files = 'Complete' }
+$good = @{ key = 'Tested'; activation = 'Activated'; server = 'Running'; hooks = 'Connected'; extension = 'Added'; profile = 'Saved'; tools = 'Installed'; plugins = 'Installed'; python = 'Installed'; files = 'Complete'; terminal = 'Ready'; claudecode = 'Up to date' }
+$script:showDone = $false     # finished rows are folded into one line until he asks for them
 function Test-DeskHelper {
     try { $m = [Threading.Mutex]::OpenExisting('Local\RelayDeskHelper'); $m.Dispose(); return $true } catch { return $false }
 }
 function Show-Rows {
     $ui.Rows.Children.Clear()
     if (-not $script:checks) { return }
+    $done = 0
     foreach ($c in $script:checks) {
         if (-not $HasUpdates -and $c.id -in 'activation', 'profile') { continue }
         if ($c.id -eq 'freemodels') { continue }      # the Free models card above shows it
         if (([string]$c.id).StartsWith('extension-')) { continue }   # the Browsers card shows each browser and profile
         $label = $names[[string]$c.id]; if (-not $label) { $label = [string]$c.label }
+        if ($c.status -eq 'OK' -and $c.id -ne 'key') { $done++; if (-not $script:showDone) { continue } }
         if ($c.status -eq 'OK') { Add-Row $c.id $label $good[[string]$c.id] $Green '' $(if ($c.id -eq 'key') { 'Change' } else { '' }); continue }
         $note = ([string]$c.note); if ($note) { $note = $note.Substring(0, 1).ToUpper() + $note.Substring(1) }
         $button = ''
@@ -360,8 +368,9 @@ function Show-Rows {
         Add-Row $c.id $label $(if ($c.status -eq 'NOT TESTED') { 'Not tested' } else { 'Not yet' }) $(if ($c.status -eq 'NOT TESTED') { $Dim } else { $Warn }) $note $button
     }
     if (-not (Test-PartOn 'desk')) { }      # the desktop app chip was not chosen: no row for it
-    elseif (Test-DeskHelper) { Add-Row 'desk' 'Desktop app' 'Running' $Green '' '' }
+    elseif (Test-DeskHelper) { $done++; if ($script:showDone) { Add-Row 'desk' 'Desktop app' 'Running' $Green '' '' } }
     else { Add-Row 'desk' 'Desktop app' '' $Warn 'The part that shows picks in the Claude app is not running.' 'Start' }
+    if ($done) { Add-Row 'done' "$done ready" '' $Green '' $(if ($script:showDone) { 'Hide' } else { 'Show' }) }
 }
 function Test-PartOn([string]$Id) {
     $p = @($script:parts | Where-Object { $_ -and $_.id -eq $Id })
@@ -460,6 +469,7 @@ function Open-Console([string]$Exe, [string[]]$List) {
     $script:jobs['console'] = @{ P = $p; Out = ''; Done = { Start-Checks $false; Start-Version } }
 }
 function Invoke-Fix([string]$Id) {
+    if ($Id -eq 'done') { $script:showDone = -not $script:showDone; Show-Rows; return }
     if ($Id -in 'server', 'desk') { Start-Parts; return }
     if ($script:jobs.ContainsKey('console')) { $ui.SetupNote.Text = 'Finish the step in the other window first.'; return }
     Open-Console 'powershell.exe' @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $Checker, '-Target', $Root, '-Only', $Id)
@@ -811,6 +821,7 @@ Start-Checks $false
 Start-Free
 Start-Browsers
 if (-not $Shot) {
+    $win.Add_ContentRendered({ $win.Topmost = $true; $win.Topmost = $false })     # after an update it opens by itself: never behind other windows
     $timer.Start()
     [void]$win.ShowDialog()
     $timer.Stop()

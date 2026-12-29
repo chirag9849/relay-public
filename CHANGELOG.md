@@ -6,6 +6,11 @@ run without a PIN.
 
 ## Unreleased
 
+## v0.4.14 - 2026-12-29 (Relay 6.2)
+- Fixed: after an update on Windows, an open Relay window went on showing the old version, with none of the changes. The
+  update now closes the old window and opens the new one by itself, also when you update from an older version.
+- The Relay window has the logo at the top, and setup steps that are done are folded into one line.
+
 ## v0.4.13 - 2026-12-29 (Relay 6.1)
 - Fixed: in the Claude app the glass over Stop could stay away in every chat after the Claude window was moved to another
   screen, until Relay was started again.

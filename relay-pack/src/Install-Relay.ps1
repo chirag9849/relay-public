@@ -802,6 +802,16 @@ try {
     }
 
     $code = Show-Final $false ''
+    # An open Relay window runs the code it was started with, so after an update it still showed the old version (29 Dec 2026).
+    # It is ended here, not in the window or the updater, because this installer is new even when those two are old.
+    try {
+        $app = Get-RelayLaunch 'app'
+        $open = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf(('-File "' + $app.Marker + '"'), [StringComparison]::OrdinalIgnoreCase) -ge 0 })
+        if ($open) {
+            $open | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -PassThru -ErrorAction SilentlyContinue } | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
+            Start-Hidden 'app'
+        }
+    } catch { }      # the update itself is done: at worst the old window stays until it is closed
     exit $code
 } catch {
     Write-Host ''

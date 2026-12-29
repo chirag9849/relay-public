@@ -86,10 +86,17 @@ class RelayAppTests(unittest.TestCase):
         self.friend(newer="4.22")
         got = self.shot()["texts"]
         for t in ("Relay is working", "Activated on this PC", "[Pause]", "Version 4.22 is ready", "You have 4.21", "[Update]",
-                  "Anthropic key", "Saved. Press Check again to test it.", "[Change]", "[Fix]", "Browser extension", "Connected", "2 to finish."):
+                  "Anthropic key", "Saved. Press Check again to test it.", "[Change]", "[Fix]", "Browser extension", "2 to finish.", "[Show]"):
             self.assertIn(t, got)
+        self.assertNotIn("Connected", got)      # finished rows are folded away until he asks
         self.assertIn("Missing: uv. Run the setup.", got)
         self.assertEqual(self.calls(), ["json=True key=False only="])
+
+    def test_show_opens_the_finished_rows(self):
+        self.friend()
+        got = self.shot("Fix:done")["texts"]
+        self.assertIn("Connected", got)
+        self.assertIn("[Hide]", got)
 
     def test_a_working_key_can_be_changed(self):
         self.checks([(i, "OK" if i == "key" else s, n) for i, s, n in CHECKS])
@@ -184,7 +191,7 @@ class RelayAppTests(unittest.TestCase):
         got = self.shot()["texts"]
         self.assertNotIn("Parts", got)                                  # no Relay-Parts.ps1: the owner's own folder
         self.parts_tool()
-        got = self.shot()["texts"]
+        got = self.shot("Fix:done")["texts"]
         for t in ("Parts", "Claude Code", "what code does", "Installed", "Not installed", "[Remove]", "[Add]"):
             self.assertIn(t, got)
         self.assertNotIn("Desktop app", got)                            # the desk chip was not chosen: no setup row for it
