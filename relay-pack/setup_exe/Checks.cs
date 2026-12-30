@@ -32,6 +32,8 @@ static class Checks
     {
         return "{\"t\":\"plan\",\"edition\":\"" + edition + "\",\"update\":false,\"steps\":[" + string.Join(",", ids.Split(' ').Select(i => "{\"id\":\"" + i + "\",\"title\":\"" + i + "\"}")) + "]}";
     }
+    // a plan from a PC of this size, as Get-PcSize words and ranks it
+    static string Pc(int gb, string best, bool has, string tier) { var p = Plan("friend"); return p.Substring(0, p.Length - 1) + ",\"pc\":{\"words\":\"" + gb + " GB of memory\",\"best\":\"" + best + "\",\"tier\":\"" + tier + "\",\"has\":" + (has ? "true" : "false") + "}}"; }
     static string Final(bool ok, string why, bool open, string checks) { return "{\"t\":\"final\",\"code\":" + (ok ? 0 : 1) + ",\"installed\":" + (ok ? "true" : "false") + ",\"line\":\"\",\"why\":\"" + why + "\",\"claude_open\":" + (open ? "true" : "false") + ",\"target\":\"x\",\"checks\":[" + checks + "]}"; }
     static string Check(string id, string label, string status) { return "{\"id\":\"" + id + "\",\"label\":\"" + label + "\",\"status\":\"" + status + "\",\"note\":\"made up for the picture\",\"fix\":\"\",\"blocking\":false}"; }
     static string Step(string id) { return "{\"t\":\"step\",\"id\":\"" + id + "\"}"; }
@@ -70,6 +72,14 @@ static class Checks
         foreach (string r in new[] { "busy", "offline", "unknown" }) ask("05_key_" + r, Ask("key_unreachable", "{\"reason\":\"" + r + "\"}"));
         ask("06_choices", Ask("free"));
         add("06_choices_own").Then = w => { w.Feed(Msg.Parse(Ask("free"))); w.Press("custom"); };
+        foreach (var t in new[] { new { Gb = 6, Best = "off" }, new { Gb = 8, Best = "light" }, new { Gb = 32, Best = "full" } })
+        {
+            var x = t;
+            add("06_choices_" + x.Gb + "gb").Then = w => { w.Feed(Msg.Parse(Pc(x.Gb, x.Best, false, x.Best))); w.Feed(Msg.Parse(Ask("free"))); };
+            add("06_choices_own_" + x.Gb + "gb").Then = w => { w.Feed(Msg.Parse(Pc(x.Gb, x.Best, false, x.Best))); w.Feed(Msg.Parse(Ask("free"))); w.Press("custom"); };
+        }
+        add("08_tools_8gb").Then = w => { w.Feed(Msg.Parse(Pc(8, "light", false, "light"))); w.Feed(Msg.Parse(Ask("tools", "{\"missing\":[\"Git (keeps versions of your files)\",\"Node.js\",\"claude-mem plugin (remembers past work)\"],\"memory\":true}"))); };
+        add("08_tools_memory_only").Then = w => { w.Feed(Msg.Parse(Pc(32, "full", true, "full"))); w.Feed(Msg.Parse(Ask("tools", "{\"missing\":[],\"memory\":true}"))); };
         const string groq = "\"provider\":\"groq\",\"label\":\"Groq\"";
         ask("07_free_groq", Ask("freekey", "{" + groq + ",\"saved\":false}"));
         ask("07_free_groq_saved", Ask("freekey", "{" + groq + ",\"saved\":true}"));
@@ -135,8 +145,9 @@ static class Checks
             foreach (var s in All())
             {
                 if (shots != null)
-                    foreach (var size in new[] { new { D = "normal", W = 984.0, H = 677.0 }, new { D = "1366x768", W = 1366.0, H = 697.0 }, new { D = "small", W = 1077.0, H = 535.0 } })
+                    foreach (var size in new[] { new { D = "normal", W = 984.0, H = 677.0 }, new { D = "1366x768", W = 1366.0, H = 697.0 }, new { D = "small", W = 1077.0, H = 535.0 }, new { D = "least", W = 720.0, H = 460.0 } })
                     {
+                        if (size.D == "least" && !s.Name.EndsWith("gb")) continue;      // the smallest window the setup allows
                         var w = Make(s);
                         w.Scale(size.W, size.H);
                         Settle(w.Root, size.W, size.H);
@@ -294,8 +305,9 @@ static class Contrast
 ///   {"pages": {"pin": ["type:ABCD-2345"], "ext_intro": ["click:skip"], "install": ["close"]}, "report": "out.json",
 ///    "shots": "dir", "timeout": 120}
 /// Each time a page shows, its next entry is used: "type:x" fills the box and presses the main button, "click:name"
-/// presses that button, "a|b" does one after the other, "wait:3" waits that many seconds, "close" closes the window. Without an entry the
-/// main button is pressed. Web pages, the clipboard, Relay itself and its sign-in tasks are only noted, never opened.
+/// presses that button, "a|b" does one after the other, "wait:3" waits that many seconds, "close" closes the window,
+/// "break" is an error in the window. Without an entry the main button is pressed. Web pages, the clipboard, Relay itself
+/// and its sign-in tasks are only noted, never opened.
 class Script
 {
     readonly Dictionary<string, List<string>> pages = new Dictionary<string, List<string>>();
@@ -303,6 +315,7 @@ class Script
     readonly int timeout;
     readonly List<object> seen = new List<object>();
     public readonly List<string> Opened = new List<string>(), Copied = new List<string>(), Started = new List<string>();
+    public readonly List<object> Reports = new List<object>();      // the problem reports it would send
     public string Clip = "";                          // stands in for the clipboard
     public int Cleared;
     Wizard w;
@@ -364,13 +377,14 @@ class Script
             else if (one.StartsWith("type:")) { w.Type(one.Substring(5)); w.Press("primary"); }
             else if (one.StartsWith("click:")) w.Press(one.Substring(6));
             else if (one.StartsWith("clip:")) Clip = one.Substring(5);
+            else if (one == "break") throw new InvalidOperationException("made up by the script");      // a window error
         }
     }
 
     void Write(int code)
     {
         if (report == "") return;
-        File.WriteAllText(report, Json.Write(new Dictionary<string, object> { { "code", code }, { "pages", seen }, { "opened", Opened }, { "copied", Copied }, { "started", Started }, { "cleared", Cleared }, { "details", w.DetailText() } }), new UTF8Encoding(false));
+        File.WriteAllText(report, Json.Write(new Dictionary<string, object> { { "code", code }, { "pages", seen }, { "opened", Opened }, { "copied", Copied }, { "started", Started }, { "cleared", Cleared }, { "reports", Reports }, { "details", w.DetailText() } }), new UTF8Encoding(false));
     }
 }
 

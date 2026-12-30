@@ -238,6 +238,7 @@ $toolList = @(
     @{ Cmd = 'uv';     Id = 'astral-sh.uv';         About = 'uv (installs Python tools)' },
     @{ Cmd = 'claude'; Id = 'Anthropic.ClaudeCode'; About = 'Claude Code, the "claude" command (installs the plugins)' }
 )
+$MemPlugin = 'claude-mem@thedotmack'
 $plugins = @(
     @{ Label = 'claude-mem plugin (remembers what each session did and loads a summary at the next start)'
        Market = 'thedotmack/claude-mem'; Install = 'claude-mem@thedotmack' },
@@ -246,6 +247,57 @@ $plugins = @(
     @{ Label = 'karpathy skills plugin (keeps code changes small and checked)'
        Market = 'multica-ai/andrej-karpathy-skills'; Install = 'andrej-karpathy-skills@karpathy-skills' }
 )
+
+# ---- claude-mem's three tiers (owner, 30 Dec 2026): 'full', 'light' or 'off', remembered in setup-state.json.
+# Light (claude-mem 17.0.2), the one table: notes, the summaries at the start of a chat and word search stay; search by
+# meaning (chroma, a big download through uv) is left out. It must be written before claude-mem's first start.
+$ClaudeMemLight = [ordered]@{
+    CLAUDE_MEM_CHROMA_ENABLED = 'false'
+    CLAUDE_MEM_MAX_CONCURRENT_AGENTS = '1'
+    CLAUDE_MEM_CLAUDE_OBSERVATION_BATCH_SIZE = '8'
+    CLAUDE_MEM_SKIP_SUBAGENT_OBSERVATIONS = 'true'
+    CLAUDE_MEM_MODEL = 'haiku'
+}
+function Get-PcSize {
+    # The one place that maps this PC to a tier. Windows reports a little under what is fitted (a 16 GB laptop says
+    # about 15.7). No answer from Windows: Light. RELAY_TEST_PC = 'GB,cores' stands in during tests.
+    $gb = 0.0; $cores = 0
+    if ($env:RELAY_TEST_PC -and ($FakeBin -or $IsThrowaway)) { $gb, $cores = [double[]]($env:RELAY_TEST_PC -split ',') }
+    else {
+        try {
+            $gb = (Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).TotalPhysicalMemory / 1GB
+            $cores = (Get-CimInstance Win32_Processor -ErrorAction Stop | Measure-Object NumberOfCores -Sum).Sum
+        } catch { }
+    }
+    $fewCores = ($cores -gt 0 -and $cores -le 2)
+    $best = 'light'
+    if ($fewCores -or ($gb -gt 0 -and $gb -lt 7)) { $best = 'off' } elseif ($gb -gt 16.5) { $best = 'full' }
+    $words = $(if ($gb -gt 0) { '' + [math]::Round($gb) + ' GB of memory' } else { 'an unknown amount of memory' })
+    if ($fewCores) { $words += ' and ' + $cores + ' cores' }
+    return @{ Best = $best; Words = $words }
+}
+function Get-MemoryChoice($State) {
+    # What was chosen before, else what fits this PC.
+    if ($State.claudemem) { return [string]$State.claudemem }
+    return (Get-PcSize).Best
+}
+function Test-MemoryWanted($State, $Have) {
+    # claude-mem is there, or it was chosen in a setup. Never chosen (a copy from before the tiers): not missing.
+    return ($Have -contains $MemPlugin) -or ($State.claudemem -and $State.claudemem -ne 'off')
+}
+function Get-ClaudeMemDir {
+    if ($env:CLAUDE_MEM_DATA_DIR) { return $env:CLAUDE_MEM_DATA_DIR }
+    return (Join-Path $ProfileDir '.claude-mem')
+}
+function Get-ClaudeMemTier {
+    # The tier of a claude-mem that is already there, read from its own settings.
+    try { if ((Get-Content -Raw -LiteralPath (Join-Path (Get-ClaudeMemDir) 'settings.json') -ErrorAction Stop | ConvertFrom-Json).CLAUDE_MEM_CHROMA_ENABLED -eq 'false') { return 'light' } } catch { }
+    return 'full'
+}
+function Select-Wanted($List, [bool]$Memory) {
+    # Without memory, claude-mem and what only it needs (Bun) are not wanted. uv stays: MarkItDown needs it.
+    return @($List | Where-Object { $Memory -or -not ($_.Cmd -eq 'bun' -or $_.Install -eq $MemPlugin) })
+}
 
 function Test-ToolReady($Tool) {
     $path = Find-Tool $Tool.Cmd
@@ -622,10 +674,11 @@ function Write-UpdateSeen([string]$Folder) {
 }
 function Read-State {
     # free: the providers of a yes to free models that is not switched on yet (names only; a first install sets it)
-    $s = @{ key = ''; extension = ''; profile = ''; free = '' }
+    # claudemem: the chosen tier
+    $s = @{ key = ''; extension = ''; profile = ''; free = ''; claudemem = '' }
     try {
         $j = Get-Content -Raw -LiteralPath (Join-Path $Target 'setup-state.json') | ConvertFrom-Json
-        foreach ($k in 'key', 'extension', 'profile', 'free') { if ($j.$k) { $s[$k] = [string]$j.$k } }
+        foreach ($k in 'key', 'extension', 'profile', 'free', 'claudemem') { if ($j.$k) { $s[$k] = [string]$j.$k } }
     } catch { }
     return $s
 }
@@ -634,6 +687,7 @@ function Write-State($State) {
     try {
         $o = [ordered]@{ key = [string]$State.key; extension = [string]$State.extension; profile = [string]$State.profile }
         if ($State.free) { $o.free = [string]$State.free }
+        if ($State.claudemem) { $o.claudemem = [string]$State.claudemem }
         [IO.File]::WriteAllText((Join-Path $Target 'setup-state.json'), ($o | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
     } catch { }
 }
@@ -1312,7 +1366,7 @@ function Get-RelayChecks($State, [string]$KeyResult = '', [bool]$KeyRequired = $
     elseif (-not $ToolsChecked) { $list += New-Check 'tools' 'Tools (Git, Node.js, Bun, uv, Claude Code, MarkItDown)' 'NOT YET' 'not installed on request (-NoTools).' 'Run the setup again without -NoTools.' }
     else {
         Update-ToolPath
-        $missing = @($toolList | Where-Object { -not (Test-ToolReady $_) } | ForEach-Object { $_.Cmd })
+        $missing = @(Select-Wanted @($toolList | Where-Object { -not (Test-ToolReady $_) }) (Test-MemoryWanted $State @(Get-PluginIds)) | ForEach-Object { $_.Cmd })
         if (-not (Find-Tool 'markitdown')) { $missing += 'markitdown' }
         if ($missing.Count) { $list += New-Check 'tools' 'Tools (Git, Node.js, Bun, uv, Claude Code, MarkItDown)' 'NOT YET' ('missing: ' + ($missing -join ', ')) 'Run the setup again and answer Y at the question about extra tools.' }
         else { $list += New-Check 'tools' 'Tools (Git, Node.js, Bun, uv, Claude Code, MarkItDown)' 'OK' 'all there' }
@@ -1417,9 +1471,12 @@ function Get-RelayChecks($State, [string]$KeyResult = '', [bool]$KeyRequired = $
     elseif (-not (Find-Tool 'claude')) { $list += New-Check 'plugins' 'Plugins (claude-mem, superpowers, karpathy)' 'NOT YET' 'the "claude" command is missing, so they cannot be installed.' 'Run the setup again and answer Y at the question about extra tools.' }
     else {
         $have = @(Get-PluginIds)
-        $lack = @($plugins | Where-Object { $have -notcontains $_.Install } | ForEach-Object { ($_.Install -split '@')[0] })
-        if ($lack.Count) { $list += New-Check 'plugins' 'Plugins (claude-mem, superpowers, karpathy)' 'NOT YET' ('missing: ' + ($lack -join ', ')) 'Run the setup again and answer Y at the question about extra tools.' }
-        else { $list += New-Check 'plugins' 'Plugins (claude-mem, superpowers, karpathy)' 'OK' 'all installed.' }
+        $memHere = $have -contains $MemPlugin
+        $memory = Test-MemoryWanted $State $have
+        $mem = $(if ($memHere) { '; claude-mem: ' + (Get-ClaudeMemTier) } elseif (-not $memory) { '; claude-mem: left out (optional)' })
+        $lack = @(Select-Wanted $plugins $memory | Where-Object { $have -notcontains $_.Install } | ForEach-Object { ($_.Install -split '@')[0] })
+        if ($lack.Count) { $list += New-Check 'plugins' 'Plugins (claude-mem, superpowers, karpathy)' 'NOT YET' ('missing: ' + ($lack -join ', ') + $mem) 'Run the setup again and answer Y at the question about extra tools.' }
+        else { $list += New-Check 'plugins' 'Plugins (claude-mem, superpowers, karpathy)' 'OK' ('all installed' + $mem + '.') }
     }
     # By hand: the extension only for the browser chip; the Profile text for either chip
     $withBrowser = Test-RelayPart 'browser'

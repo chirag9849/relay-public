@@ -347,7 +347,7 @@
 
   S.server_down_local = async function () {
     // Server unreachable: the in-page engine answers; a new chat with a sure pick still switches before sending.
-    type('write a short essay on the causes of the French revolution');      // the pick must not hang on learned figures
+    type('refactor the login code and add tests');      // the pick must not hang on learned figures
     check('switched by the local engine', await until(function () { return label().indexOf('Sonnet 5.5') >= 0; }), label());
     check('source is local', window.__relay.state.lastSource === 'local', window.__relay.state.lastSource);
     check('Undo offered', await until(function () { return !!chipButton('Undo'); }), chipText());
@@ -367,7 +367,7 @@
   };
 
   S.server_hang_local = async function () {
-    type('write a short essay on the causes of the French revolution');      // the pick must not hang on learned figures
+    type('refactor the login code and add tests');      // the pick must not hang on learned figures
     check('falls back within the limit and switches', await until(function () { return label().indexOf('Sonnet 5.5') >= 0; }, 5000), label());
     check('source is local', window.__relay.state.lastSource === 'local', window.__relay.state.lastSource);
   };

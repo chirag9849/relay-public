@@ -13,10 +13,14 @@ parts is skipped, and a session that starts with a prompt matching mode_re (a sl
 """
 from __future__ import annotations
 
+import contextlib
 import glob
+import hashlib
 import json
 import os
 import re
+import sqlite3
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -76,9 +80,91 @@ def prompt_text(d):
     return t
 
 
+# ------------------------------------------------------------------ light on the PC
+LIGHT = False            # a background run (daily_savings.py --light) rests between pieces of work
+REST_S = 0.05
+_rested = 0.0
+
+
+def breathe():
+    """In a light run: after 50 ms of work, 50 ms off, so it never holds a whole core."""
+    global _rested
+    if LIGHT and time.monotonic() - _rested >= REST_S:
+        time.sleep(REST_S)
+        _rested = time.monotonic()
+
+
+# ------------------------------------------------------------------ files already read
+# One row per transcript: what parse_file got from it (numbers only), good while the file's size and time and this
+# code stay the same. Any trouble with the cache just means the file is read again.
+CACHE_NAME = "savings_cache.db"
+REQUEST = ("t", "fam", "model", "c5", "c1", "cr", "ctx", "out", "think", "effort", "p")   # as _parse builds them
+CODE = hashlib.sha256(b"".join(Path(__file__).with_name(n).read_bytes()
+                               for n in ("savings_replay.py", "turn_cost.py"))).hexdigest()[:16]
+_db = None
+_saved = 0.0
+
+
+@contextlib.contextmanager
+def remember(path):
+    """While open, parse_file does not read a file again that has not changed since the last run."""
+    global _db
+    try:
+        _db = sqlite3.connect(path, timeout=5)
+        _db.execute("CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, key TEXT, got TEXT)")
+    except sqlite3.Error:          # damaged: start again next run
+        if _db:
+            _db.close()
+        _db = None
+        with contextlib.suppress(OSError):
+            os.remove(path)
+    try:
+        yield
+    finally:
+        db, _db = _db, None
+        if db:
+            with contextlib.suppress(sqlite3.Error):
+                gone = [(p,) for p, in db.execute("SELECT path FROM files") if not os.path.exists(p)]
+                db.executemany("DELETE FROM files WHERE path=?", gone)
+                db.commit()
+            db.close()
+
+
 # ------------------------------------------------------------------ parse
 def parse_file(path, is_sub_file, mode_re=None):
     """(conversations, flags) of one transcript file. flags: mode (a mode_re session) and relaytest."""
+    global _saved
+    breathe()
+    if _db is None:
+        return _parse(path, is_sub_file, mode_re)
+    path = os.path.normpath(path)
+    st = os.stat(path)             # before reading: a file that grows meanwhile is read again next time
+    key = "%d:%d:%d:%s:%s" % (st.st_size, st.st_mtime_ns, is_sub_file,          # a helper file has no mode flag
+                              "" if is_sub_file or not mode_re else mode_re.pattern, CODE)
+    try:
+        row = _db.execute("SELECT got FROM files WHERE path=? AND key=?", (path, key)).fetchone()
+        if row:
+            convs, flags = json.loads(row[0])
+            for c in convs:
+                c["rs"] = [dict(zip(REQUEST, r)) for r in c["rs"]]
+                if c.get("relay_tag"):
+                    c["relay_tag"] = tuple(c["relay_tag"])
+            return convs, flags
+    except (sqlite3.Error, ValueError, TypeError, KeyError):
+        pass
+    res, flags = _parse(path, is_sub_file, mode_re)
+    try:
+        packed = [{**c, "rs": [[r[k] for k in REQUEST] for r in c["rs"]]} for c in res]
+        _db.execute("INSERT OR REPLACE INTO files VALUES (?,?,?)", (path, key, json.dumps([packed, flags])))
+        if time.monotonic() - _saved >= 1:          # a run stopped half way keeps what it has read
+            _db.commit()
+            _saved = time.monotonic()
+    except sqlite3.Error:
+        pass
+    return res, flags
+
+
+def _parse(path, is_sub_file, mode_re):
     ids = {}            # message id -> the fullest record of it
     order = []
     pcount = 0
@@ -86,6 +172,7 @@ def parse_file(path, is_sub_file, mode_re=None):
     brief = None        # a helper file's first user message: only its tag and length are kept
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
+            breathe()
             if '"type":"assistant"' not in line and '"type":"user"' not in line:
                 continue
             if line.startswith('{"type":"api-request'):
@@ -124,12 +211,12 @@ def parse_file(path, is_sub_file, mode_re=None):
                 order.append(mid)
                 ids[mid] = dict(o=-1, side=side, p=(0 if side else pcount))
             e = ids[mid]
-            if o >= e["o"]:
-                e.update(o=o, d=d, u=u, model=model)
+            if o >= e["o"]:          # only the fields used below: the whole line can be megabytes of text
+                e.update(o=o, t=d.get("timestamp"), effort=d.get("effort"), u=u, model=model)
     out = {False: [], True: []}
     for mid in order:
         e = ids[mid]
-        u, d = e["u"], e["d"]
+        u = e["u"]
         fam = family(e["model"])
         if not fam:
             continue
@@ -146,8 +233,8 @@ def parse_file(path, is_sub_file, mode_re=None):
         if ctx <= 0:
             continue
         od = u.get("output_tokens_details") or {}
-        out[e["side"]].append(dict(t=ts(d.get("timestamp")), fam=fam, model=e["model"], c5=c5, c1=c1, cr=cr, ctx=ctx,
-                                   out=e["o"], think=int(od.get("thinking_tokens") or 0), effort=d.get("effort"),
+        out[e["side"]].append(dict(t=ts(e["t"]), fam=fam, model=e["model"], c5=c5, c1=c1, cr=cr, ctx=ctx,
+                                   out=e["o"], think=int(od.get("thinking_tokens") or 0), effort=e["effort"],
                                    p=e["p"]))
     res = []
     for side in (False, True):
@@ -181,7 +268,10 @@ def parse_all(root=None, filters=None):
             files.append((p, True, os.path.basename(os.path.dirname(os.path.dirname(p)))))
         files.sort(key=lambda x: (x[1], x[0]))      # main files first, so the session flags are known
         for p, is_sub, sid in files:
-            cs, fl = parse_file(p, is_sub, mode_re)
+            try:
+                cs, fl = parse_file(p, is_sub, mode_re)
+            except FileNotFoundError:
+                continue      # deleted since the folder was listed: a light run takes minutes
             if not is_sub:
                 flags_of[(folder, sid)] = fl
             for c in cs:

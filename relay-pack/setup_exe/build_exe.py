@@ -21,7 +21,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ICON = HERE.parent.parent / "relay" / "app" / "relay.ico"
 MAGIC = b"RELAYPK1"
-SOURCES = ("RelaySetup.cs", "Installer.cs", "Wizard.cs", "Pages.cs", "Checks.cs")
+SOURCES = ("RelaySetup.cs", "Installer.cs", "Wizard.cs", "Pages.cs", "Report.cs", "Checks.cs")
 RESOURCES = ("RelaySetup.xaml", "Drawings.xaml")
 FRAMEWORK_DLLS = ("System.dll", "System.Core.dll", "System.Xaml.dll", "System.IO.Compression.dll",
                   "System.IO.Compression.FileSystem.dll", "System.Web.Extensions.dll")

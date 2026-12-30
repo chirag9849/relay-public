@@ -14,7 +14,8 @@
   helper, the Startup shortcuts and the Claude Code settings. On a first install it asks which parts you want
   (Claude Code, the helpers, the desktop app chip, the browser chip; all are ticked), and the Relay window adds or
   removes them later. It lists the extra tools and plugins that are missing and
-  asks once before it installs them. The browser extension and the Claude Profile text are done by you, one at a time.
+  asks once before it installs them. claude-mem (memory across sessions) is optional, in three tiers: full, light or
+  left out; the one that fits this PC's memory is taken unless -ClaudeMem or the setup window says otherwise. The browser extension and the Claude Profile text are done by you, one at a time.
   "Check Relay" (Start menu) shows the same list any time and finishes what is left.
 
   Relay-Setup.exe runs this same script hidden with RELAY_SETUP_UI=1. It then also writes "##relay " lines (the steps,
@@ -33,6 +34,7 @@ param(
     [switch]$SkipKey,              # for updates and tests: do not ask for the API key (a person installing must give one)
     [switch]$NoStart,              # do not start the server and desk helper
     [switch]$NoPlugins,            # do not install the plugins (an update run by updater.py still does)
+    [ValidateSet('', 'Full', 'Light', 'Off')][string]$ClaudeMem = '',   # claude-mem's tier (default: the saved choice, else what fits this PC)
     [switch]$NoTools,              # install no tools: Python, Git, Node.js, Bun, uv, Claude Code, MarkItDown
     [switch]$NoExtension,          # skip the two by-hand steps: the browser extension and the Profile text
     [switch]$NoShare,              # turn shared learning off (it is on by default)
@@ -93,6 +95,11 @@ $script:ActivationOk = $false
 $script:KeyResult = $(if (Get-SavedVar 'RELAY_ANTHROPIC_API_KEY') { 'saved' } else { 'missing' })
 $script:ServerUp = $false
 $State = Read-State
+$memPicked = $ClaudeMem.ToLowerInvariant()      # '' = the person has not picked a tier in this run
+if ($memPicked) { $State.claudemem = $memPicked }
+$script:MemHere = $null                          # is claude-mem on this PC already (asked once, for the setup window)
+$script:Failed = @()                             # a step that did not work and has no check of its own
+function Add-Failed([string]$Id, [string]$Label, [string]$Note) { $script:Failed += New-Check $Id $Label 'NOT YET' $Note 'Run the setup again.' }
 $isUpdate = Test-Path -LiteralPath (Join-Path $Target 'config.json')
 # The free-models step is on a first install only: an update has no such step, never asks again and never changes the choice.
 # -SkipKey means a run that is not a person's first install (updater.py, tests): it has the step only when -FreeModels is given.
@@ -158,7 +165,11 @@ function Send-Plan {
     $src = Join-Path $Here 'Relay'
     $edition = $(if (Test-PublicEdition $src) { 'public' } else { Get-CopyKind $src })
     $steps = @($StepIds | ForEach-Object { [ordered]@{ id = $_; title = $StepTitles[$_] } })
-    Send-Relay ([ordered]@{ t = 'plan'; edition = $edition; update = [bool]$isUpdate; steps = $steps })
+    if ($null -eq $script:MemHere) { $script:MemHere = [bool]($MayInstall -and $offerPlugins -and -not $fromUpdater -and @(Get-PluginIds) -contains $MemPlugin) }
+    $pc = Get-PcSize
+    $tier = $(if ($memPicked) { $memPicked } elseif ($script:MemHere) { Get-ClaudeMemTier } else { Get-MemoryChoice $State })
+    Send-Relay ([ordered]@{ t = 'plan'; edition = $edition; update = [bool]$isUpdate; steps = $steps
+        pc = [ordered]@{ words = $pc.Words; best = $pc.Best; tier = $tier; has = $script:MemHere } })
 }
 function Step([string]$Id, [string]$Plain) {
     $script:StepNow = $Id
@@ -200,6 +211,8 @@ function Show-Final([bool]$Early, [string]$Why, [string]$Fix = '') {
     # The list, the notes, the end block and the one last line. Returns the exit code.
     Write-State $State
     $checks = Get-RelayChecks $State $script:KeyResult (-not $SkipKey) (-not $NoStart) (-not $NoTools) $script:ActivationOk $script:Py $offerPlugins
+    $failedIds = @($script:Failed | ForEach-Object { $_.Id })
+    $checks = @($checks | Where-Object { $failedIds -notcontains $_.Id }) + $script:Failed
     # an update: the two by-hand steps were done (or left) on the first install, before this list existed
     if ($fromUpdater) { $checks = @($checks | Where-Object { $_.Status -eq 'OK' -or $_.Id -notin 'extension', 'profile' }) }
     Show-RelayChecks $checks
@@ -259,9 +272,10 @@ function Stop-Install([string]$Why, [string]$Fix = '') {
     exit $code
 }
 
-function Read-InstallAnswer([string[]]$Missing = @()) {
+function Read-InstallAnswer([string[]]$Missing = @(), [bool]$Memory = $false) {
     # $null when nobody can answer: an unattended run never waits and never installs these on its own.
-    return (Read-Answer '  Install these so Relay works the same as on the sender''s PC? (Y/n) ' 'tools' @{ missing = $Missing })
+    # $Memory: the setup window may add the tier the person picked to its answer ("y light").
+    return (Read-Answer '  Install these so Relay works the same as on the sender''s PC? (Y/n) ' 'tools' @{ missing = $Missing; memory = $Memory })
 }
 
 function Get-WingetArgs([string]$Id) { return @('install', '-e', '--id', $Id, '--accept-package-agreements', '--accept-source-agreements') }
@@ -330,16 +344,25 @@ function Install-Plugins($List) {
     }
 }
 
-function Set-ClaudeMemChoices([string]$Folder) {
-    # Only for someone with no claude-mem settings yet: the sender's two choices, nothing else. claude-mem reads the
-    # memory model from settings.json and usage sharing from telemetry.json (which it ignores without an installId).
+function Set-ClaudeMemChoices([string]$Folder, [string]$Tier, [bool]$Picked) {
+    # New settings get the sender's choices and the tier's. Settings that are already there change only when the person
+    # picked the tier, and then only in the tier's own keys ('full' takes Light's values out again: claude-mem's own
+    # defaults apply). Usage sharing is in telemetry.json (claude-mem ignores it without an installId).
     $settingsFile = Join-Path $Folder 'settings.json'
-    if ($env:CLAUDE_MEM_DATA_DIR -or (Test-Path -LiteralPath $settingsFile)) { return }
+    $new = -not (Test-Path -LiteralPath $settingsFile)
+    if ($env:CLAUDE_MEM_DATA_DIR -or -not ($new -or $Picked)) { return }
     try {
         New-Item -ItemType Directory -Force -Path $Folder | Out-Null
         $utf8 = New-Object System.Text.UTF8Encoding($false)
-        [IO.File]::WriteAllText($settingsFile, '{"CLAUDE_MEM_MODEL": "haiku"}', $utf8)
-        Now 'claude-mem: set its memory model to Haiku.'
+        $s = $(if ($new) { [pscustomobject]@{ CLAUDE_MEM_MODEL = 'haiku' } } else { Get-Content -Raw -Encoding UTF8 -LiteralPath $settingsFile | ConvertFrom-Json })
+        foreach ($k in $ClaudeMemLight.Keys) {
+            if ($Tier -eq 'light') { $s | Add-Member -NotePropertyName $k -NotePropertyValue $ClaudeMemLight[$k] -Force }
+            elseif ($k -ne 'CLAUDE_MEM_MODEL' -and $s.$k -eq $ClaudeMemLight[$k]) { $s.PSObject.Properties.Remove($k) }
+        }
+        [IO.File]::WriteAllText(($settingsFile + '.relay-tmp'), (ConvertTo-Json -InputObject $s -Depth 20), $utf8)
+        Move-Item -LiteralPath ($settingsFile + '.relay-tmp') -Destination $settingsFile -Force
+        Now $(if ($Tier -eq 'light') { 'claude-mem: set to Light memory.' } elseif ($new) { 'claude-mem: set its memory model to Haiku.' } else { 'claude-mem: set to Full memory.' })
+        if (-not $new) { return }
         $sharingFile = Join-Path $Folder 'telemetry.json'
         if (-not (Test-Path -LiteralPath $sharingFile)) {
             $choice = [ordered]@{ enabled = $false; installId = [guid]::NewGuid().ToString()
@@ -347,7 +370,7 @@ function Set-ClaudeMemChoices([string]$Folder) {
             [IO.File]::WriteAllText($sharingFile, ($choice | ConvertTo-Json), $utf8)
             Now 'claude-mem: turned its usage sharing off.'
         }
-    } catch { Warn ('Could not write the claude-mem settings in ' + $Folder + '. It still works with its own defaults.') }
+    } catch { Warn ('Could not write the claude-mem settings in ' + $Folder + '. They were not changed.') }
 }
 
 function Stop-RelayProcesses([string]$Folder) {
@@ -599,9 +622,9 @@ try {
             $out = & $py.Exe -I $helper @fmArgs
             $fmRc = $LASTEXITCODE
             foreach ($l in @($out)) { Say $l }
-            if ($fmRc -ne 0) { Warn 'Free models could not be switched on. Open the Relay window and press the Free models button, or run the setup again.' }
+            if ($fmRc -ne 0) { Warn 'Free models could not be switched on. Open the Relay window and press the Free models button, or run the setup again.'; Add-Failed 'freemodels' 'Free models' 'could not be switched on.' }
             else { $State.free = ''; Say 'Done. Free models are on.' }
-        } catch { Warn 'Free models could not be switched on. Open the Relay window and press the Free models button.' }
+        } catch { Warn 'Free models could not be switched on. Open the Relay window and press the Free models button.'; Add-Failed 'freemodels' 'Free models' 'could not be switched on.' }
     } elseif ($fm.Choice -eq 'yes') {
         Say 'No working free key was given, so free models stay off. Add a key any time in the Relay window (Free models, Set it up).'
     }
@@ -705,13 +728,13 @@ try {
     # ------------------------------------------------------------ 7 to 9. Agents, CLAUDE.md, skills (the helpers part)
     if ($RelayPartsNow['extras']) {
         Step 'agents' 'Four small helpers Claude can hand work to: two on Haiku, one on Sonnet, one on Opus.'
-        if (Add-RelayAgents) { Result 'helper agents are in place.' } else { Result 'no helper agent was added.' -Warn }
+        if (Add-RelayAgents) { Result 'helper agents are in place.' } else { Result 'no helper agent was added.' -Warn; Add-Failed 'agents' 'Helper agents' 'not added.' }
 
         Step 'claudemd' 'Adds one marked block of rules to your CLAUDE.md. Your own text there is not touched.'
-        if (Add-RelayClaudeMd $py) { Result 'CLAUDE.md is up to date.' } else { Result 'CLAUDE.md was not changed. See the lines above.' -Warn }
+        if (Add-RelayClaudeMd $py) { Result 'CLAUDE.md is up to date.' } else { Result 'CLAUDE.md was not changed. See the lines above.' -Warn; Add-Failed 'claudemd' 'Relay''s rules in CLAUDE.md' 'not added.' }
 
         Step 'skills' 'Two small skills for Claude: one keeps project notes up to date, one tidies your pinned chats.'
-        if (Add-RelaySkills) { Result 'skills are in place.' } else { Result 'no skill was added.' -Warn }
+        if (Add-RelaySkills) { Result 'skills are in place.' } else { Result 'no skill was added.' -Warn; Add-Failed 'skills' 'Skills' 'not added.' }
     }
 
     # ------------------------------------------------------------ 10. Tools and plugins
@@ -724,29 +747,52 @@ try {
         if ($NoTools) { Say 'No tools are installed (-NoTools).' }
         if (-not $offerPlugins) { Say 'Plugins skipped (-NoPlugins).' }
         Update-ToolPath
-        $missingTools = @()
+        $allTools = @()
         $needMarkItDown = $false
         if (-not $NoTools) {
-            $missingTools = @($toolList | Where-Object { -not (Test-ToolReady $_) })
+            $allTools = @($toolList | Where-Object { -not (Test-ToolReady $_) })
             $needMarkItDown = -not (Find-Tool 'markitdown')
         }
-        $missingPlugins = @()
-        if ($offerPlugins) {
-            $have = @(Get-PluginIds)
-            $missingPlugins = @($plugins | Where-Object { $have -notcontains $_.Install })
+        $have = @()
+        if ($offerPlugins) { $have = @(Get-PluginIds) }
+        $allPlugins = @($(if ($offerPlugins) { $plugins | Where-Object { $have -notcontains $_.Install } }))
+        $memHere = $have -contains $MemPlugin
+        # the tier a claude-mem that is not there yet gets. An update never adds it.
+        $pc = Get-PcSize
+        $tier = Get-MemoryChoice $State
+        if ($fromUpdater) { $tier = 'off' }
+        if ($offerPlugins -and -not ($fromUpdater -or $memHere)) {
+            $State.claudemem = $tier
+            Say ('Memory (claude-mem, optional): ' + $tier + '. This PC has ' + $pc.Words + ', so ' + $pc.Best + ' fits best. To change it: -ClaudeMem Full, Light or Off.')
         }
-        if (-not ($missingTools.Count -or $needMarkItDown -or $missingPlugins.Count)) {
-            Say 'Nothing to install here.'
-            $toolsResult = 'everything is already there.'
-        } else {
-            Say 'These are not on this PC yet:'
+        $offerMem = $SetupUi -and $offerPlugins -and -not $fromUpdater      # the window can always take a pick
+        $missingTools = @(Select-Wanted $allTools ($memHere -or $tier -ne 'off'))
+        $missingPlugins = @(Select-Wanted $allPlugins ($tier -ne 'off'))
+        $missing = [bool]($missingTools.Count -or $needMarkItDown -or $missingPlugins.Count)
+        $answer = $null
+        if ($missing -or $offerMem) {
             $names = @($missingTools | ForEach-Object { $_.About })
             if ($needMarkItDown) { $names += 'MarkItDown (lets Claude read Word, PowerPoint, Excel and PDF files)' }
             $names += @($missingPlugins | ForEach-Object { $_.Label })
-            foreach ($n in $names) { Say ('  - ' + $n) }
-            if (@($missingPlugins | Where-Object { $_.Install -like 'claude-mem@*' }).Count) { Say 'claude-mem uses your own Claude usage to write its summaries.' }
-            Say 'If Windows asks you to allow an install, click Yes.'
-            $answer = Read-InstallAnswer $names
+            if ($missing) {
+                Say 'These are not on this PC yet:'
+                foreach ($n in $names) { Say ('  - ' + $n) }
+                if (@($missingPlugins | Where-Object { $_.Install -eq $MemPlugin }).Count) { Say 'claude-mem uses your own Claude usage to write its summaries.' }
+                Say 'If Windows asks you to allow an install, click Yes.'
+            }
+            $answer = Read-InstallAnswer $names $offerMem
+            if ($answer -match '\s+(full|light|off)\s*$') {
+                $memPicked = $tier = $State.claudemem = $Matches[1].ToLowerInvariant()
+                $answer = $answer -replace '\s+(full|light|off)\s*$', ''
+                $missingTools = @(Select-Wanted $allTools ($memHere -or $tier -ne 'off'))
+                $missingPlugins = @(Select-Wanted $allPlugins ($tier -ne 'off'))
+                $missing = [bool]($missingTools.Count -or $needMarkItDown -or $missingPlugins.Count)
+            }
+        }
+        if (-not $missing) {
+            Say 'Nothing to install here.'
+            $toolsResult = 'everything is already there.'
+        } else {
             if ($null -eq $answer) {
                 Say 'This window cannot ask questions, so nothing extra was installed.'
                 Show-LaterCommands $missingTools $needMarkItDown $missingPlugins
@@ -758,11 +804,17 @@ try {
             } else {
                 foreach ($t in $missingTools) { Install-Tool $t }
                 if ($needMarkItDown) { Install-MarkItDown }
+                # before claude-mem's first start, so Light never downloads the big search part
+                if (@($missingPlugins | Where-Object { $_.Install -eq $MemPlugin }).Count) { Set-ClaudeMemChoices (Join-Path $ProfileDir '.claude-mem') $tier ([bool]$memPicked) }
                 if ($missingPlugins.Count) { Install-Plugins $missingPlugins }
                 $toolsResult = 'done. Anything that did not install is listed at the end.'
             }
         }
-        if ($offerPlugins -and (@(Get-PluginIds) -contains 'claude-mem@thedotmack')) { Set-ClaudeMemChoices (Join-Path $ProfileDir '.claude-mem') }
+        if ($offerPlugins -and @(Get-PluginIds) -contains $MemPlugin) {
+            # one that is already there keeps its tier unless the person picked one; it is never removed
+            if ($memPicked -eq 'off') { Say ('claude-mem is on this PC and I do not remove it. To remove it: claude plugin uninstall ' + $MemPlugin) }
+            else { Set-ClaudeMemChoices (Join-Path $ProfileDir '.claude-mem') $(if ($memPicked) { $memPicked } else { 'full' }) ([bool]($memPicked -and $memHere)) }
+        }
     }
     Result $toolsResult
 

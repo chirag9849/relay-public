@@ -2025,13 +2025,17 @@ def start_shared_learning(data_dir, every_s: float = SHARED_EVERY_S, load_config
     wait = sleep or time.sleep
 
     def loop():
+        first = True
         while True:
             try:
                 if not _stopped(data_dir):      # switched off or paused: nothing is uploaded
                     import shared_learning
-                    shared_learning.SharedLearning(load(), data_dir=data_dir).tick()
+                    shared = shared_learning.SharedLearning(load(), data_dir=data_dir)
+                    shared.replay_ok = not first    # no history replay right after a start or an install
+                    shared.tick()
             except Exception:
                 pass
+            first = False
             wait(every_s)
 
     t = threading.Thread(target=loop, name="relay-shared-learning", daemon=True)

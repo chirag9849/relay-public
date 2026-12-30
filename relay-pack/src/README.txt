@@ -101,9 +101,19 @@ The Relay Kit installer lists only what you do not have, then asks one question 
 - Claude Code, if the "claude" command is missing (the desktop app alone may not give you one).
 - Three plugins from GitHub: claude-mem (remembers what each session did), superpowers (planning, debugging and
   testing skills) and karpathy skills (keeps code changes small and checked).
+claude-mem is optional, and Relay works just as well without it. It comes in three tiers. The setup takes the one
+that fits this PC's memory, unless you pick another ("Let me choose", or -ClaudeMem Full, Light or Off):
+  Tier      Best for                            What you get
+  --------  ----------------------------------  ----------------------------------------------------------
+  Full      more than 16 GB of memory           claude-mem as it comes, about 1 GB of memory while it works
+  Light     8 to 16 GB of memory                notes, summaries and word search, without search by meaning:
+                                                about 40% less memory, a third fewer Claude calls
+  Off       under 7 GB, or 2 cores or fewer     claude-mem is not installed
+To change the tier later, run the setup again and pick one. Picking Off removes nothing. To remove claude-mem, pick
+Off there, so that no update offers it again, then run: claude plugin uninstall claude-mem@thedotmack
 Please note: claude-mem uses your own Claude usage to write its summaries. If you have no claude-mem settings yet,
 the installer sets its memory model to Haiku and turns claude-mem's own usage sharing off. If you already have
-settings, it leaves them alone. Relay then lets claude-mem save until your Claude limit is really used up (it would
+settings, they change only when you pick a tier yourself, and only in that tier's own keys. Relay then lets claude-mem save until your Claude limit is really used up (it would
 stop at 85% to 95%): it sets claude-mem's limits to 100%, unless you chose your own, and lifts its pause in the last
 15 minutes before a reset. It also hides the list claude-mem prints in the chat; Claude still gets the notes. claude-mem's paid plan is
 not needed. To switch this off, put "claude_mem_full": false in Relay's config.json.
@@ -214,6 +224,10 @@ skipped). Relay then never sends text containing them to free cloud models.
 
 What goes to OpenAI (ChatGPT), only when you click Humanize: the answer or text you chose, typed into your own
 ChatGPT account. The browser extension may open claude.ai and chatgpt.com; it uses chatgpt.com only for this.
+
+What goes to the person who invited you, only when an install goes wrong: the step, the error, the last part of the
+setup's log, your Windows version, free disk space and memory. Keys, PIN, your user name and email addresses are
+taken out first. They can see that it came from you. An install that works sends nothing.
 
 What is pooled with other Relay users, as numbers only (counts and daily totals):
 - From time to time while it runs, Relay sends how often a model was good, OK or not enough, from your ratings and

@@ -76,7 +76,7 @@ SAVINGS_MAX_AGE_S = 6 * 3600    # an older daily_savings.json is made again befo
 FRIEND_DAYS = 40                # the service takes at most 40 days a post
 FRIEND_SOURCES = ("claude-code", "chat-web", "chat-desktop")   # messages Relay routed (tests and Relay's own left out)
 FRIEND_PICKS = ("haiku", "sonnet", "opus", "fable")
-SAVINGS_RUN_TIMEOUT_S = 300
+SAVINGS_RUN_TIMEOUT_S = 1800
 SAVINGS_FIELDS = ("date", "requests", "base_usd", "actual_usd", "relay_usd",
                   "chat_usd", "helpers_usd", "window_usd", "effort_usd")
 
@@ -312,7 +312,7 @@ def run_daily_savings(script, out) -> None:
     exe = Path(sys.executable).with_name("python.exe") if sys.platform == "win32" else Path(sys.executable)
     quiet = subprocess.DEVNULL
     try:
-        subprocess.run([str(exe) if exe.exists() else sys.executable, "-B", str(script), "--out", str(out)],
+        subprocess.run([str(exe) if exe.exists() else sys.executable, "-B", str(script), "--light", "--out", str(out)],
                        stdin=quiet, stdout=quiet, stderr=quiet, timeout=SAVINGS_RUN_TIMEOUT_S,
                        cwd=str(Path(script).parent),
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -400,6 +400,7 @@ class SharedLearning:
         self._version_fn = version_fn      # tests; normally relay_version()
         self._proof_fn = proof_fn          # tests; normally activation.proof() for this PC's data folder
         self._savings_runner = savings_runner   # tests; normally run_daily_savings
+        self.replay_ok = True                   # server.py: False in the first round after a start
         self.cfg = cfg.get("shared", cfg) if isinstance(cfg.get("shared", cfg), dict) else {}
         # learning.closed (judge.learning_closed, rule 236): message_share sends nothing. The free counts below stay.
         self.closed = isinstance(cfg.get("learning"), dict) and cfg["learning"].get("closed") is True
@@ -580,7 +581,7 @@ class SharedLearning:
                 age = time.time() - self.savings_path.stat().st_mtime
             except OSError:
                 age = None
-            if age is None or not 0 <= age <= SAVINGS_MAX_AGE_S:
+            if self.replay_ok and (age is None or not 0 <= age <= SAVINGS_MAX_AGE_S):
                 (self._savings_runner or run_daily_savings)(Path(__file__).resolve().parent / "daily_savings.py",
                                                             self.savings_path)
             today = _dt.datetime.fromtimestamp(now, _dt.timezone.utc).date()

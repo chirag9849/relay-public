@@ -76,6 +76,8 @@ partial class Wizard
 
     // the Choices page
     bool chosen, custom, wantTools = true, wantFree;
+    Msg pc;                                           // from the plan: this PC's memory and claude-mem's tier
+    string memPicked;                                 // a tier the person picked themselves
     readonly HashSet<string> partsOff = new HashSet<string>();
 
     public Wizard(Package pack, List<string> args, Script script)
@@ -224,8 +226,8 @@ partial class Wizard
 
     void StartSetup()
     {
-        plan = null; ask = null; step = lastPin = lastWord = ""; newKey = newFreeKey = pendingKey = null; sentKey = ""; done.Clear(); now.Clear();
-        asking = stopping = skipBrowser = skipProfile = update = activationOver = false;
+        plan = null; pc = null; ask = null; step = lastPin = lastWord = ""; newKey = newFreeKey = pendingKey = null; sentKey = ""; done.Clear(); now.Clear();
+        asking = stopping = skipBrowser = skipProfile = update = activationOver = triedTools = false;
         exitCode = 2;
         running = true;
         ShowPrepare();
@@ -263,7 +265,7 @@ partial class Wizard
         ShowFailed(new Msg(null), "The setup stopped before it was finished.");
     }
 
-    static readonly Regex KeyLike = new Regex(@"(sk-ant|gsk_|AIza|sk-or)[A-Za-z0-9_\-]{6,}");
+    static readonly Regex KeyLike = new Regex(@"(sk-ant|sk-or|sk-proj|csk-|nvapi-|ghp_|gsk_|AIza)[A-Za-z0-9_\-]{6,}");
     void Log(string line)
     {
         foreach (string s in secrets) line = line.Replace(s, "(hidden)");
@@ -300,6 +302,7 @@ partial class Wizard
                 isPublic = m.S("edition") == "public";
                 update = m.B("update");
                 plan = m.Items("steps");
+                pc = m.Has("pc") ? m.M("pc") : null;
                 DrawRail();
                 break;
             case "step":
@@ -366,7 +369,7 @@ partial class Wizard
                 Answer(on.SequenceEqual(want) ? "" : want.Count == 0 ? "none" : string.Join(" ", want), "One moment...");
                 break;
             case "tools":
-                if (!chosen) ShowTools(d.Words("missing")); else { asking = false; ask = null; inst.Send(wantTools ? "y" : "n"); }
+                if (!chosen) ShowTools(d.Words("missing"), d.B("memory")); else { triedTools = wantTools; asking = false; ask = null; inst.Send((wantTools ? "y" : "n") + (d.B("memory") && memPicked != null ? " " + memPicked : "")); }
                 break;
             case "browser_offer": if (skipBrowser) { asking = false; ask = null; inst.Send("s"); } else ShowBrowserOffer(d); break;
             case "browser_card": ShowBrowserStep(id, d, 1); break;

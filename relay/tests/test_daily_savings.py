@@ -359,6 +359,23 @@ class History(Base):
         self.assertEqual([n for n in os.listdir(self.tmp) if n.endswith(".tmp")], [])
 
 
+class Kept(Base):
+    def test_only_changed_files_are_read_again_and_the_figures_stay(self):
+        self.chat(grow(ist(28, 9), [100_000, 110_000], fam="sonnet"))
+        self.chat(grow(ist(28, 10), [50_000, 60_000], fam="haiku"), helper="agent-a")
+        first = self.run_it()
+        with mock.patch.object(SR, "_parse", side_effect=AssertionError("read again")):
+            second = self.run_it()
+        self.assertEqual((second["total"], second["days"]), (first["total"], first["days"]))
+        self.chat(grow(ist(28, 9), [100_000, 110_000, 120_000], fam="sonnet"))
+        with mock.patch.object(SR, "_parse", wraps=SR._parse) as parse:
+            self.assertEqual(self.run_it()["total"]["requests"], 5)
+        self.assertEqual([os.path.basename(c.args[0]) for c in parse.call_args_list], ["s1.jsonl"])
+        with open(os.path.join(self.tmp, SR.CACHE_NAME), "wb") as f:
+            f.write(b"not a database" * 100)
+        self.assertEqual(self.run_it()["total"]["requests"], 5)       # a damaged cache never stops the run
+
+
 if __name__ == "__main__":
     unittest.main()
 

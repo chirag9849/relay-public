@@ -1296,6 +1296,149 @@ class SentPickTests(Base):
         self.assertNoKeys()
 
 
+PACE_HARNESS = r"""
+param([string]$Dir, [int]$Ms = 0, [int]$Draw = 0, [string]$Model = 'sonnet', [string]$Effort = 'medium', [switch]$Flat)
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase
+$AE = [System.Windows.Automation.AutomationElement]; $CT = [System.Windows.Automation.ControlType]
+$TS = [System.Windows.Automation.TreeScope]; $PC = [System.Windows.Automation.PropertyCondition]
+$ast = [System.Management.Automation.Language.Parser]::ParseFile("$Dir\DeskHelper.ps1", [ref]$null, [ref]$null)
+$rx = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$script:extraRx' }, $true)
+Invoke-Expression $rx.Extent.Text
+$want = 'Wait-Items', 'Wait-Item', 'Wait-ModelItem', 'Wait-ModelName', 'Set-Effort', 'Switch-Model', 'Get-NewestIndex', 'Get-EffortRegex',
+        'ConvertFrom-ModelName', 'Get-CurrentModel', 'Tick-Still', 'Update-HumanButton', 'Get-FileSig'
+foreach ($f in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $want -contains $n.Name }, $true)) { Invoke-Expression $f.Extent.Text }
+
+# ---- a switch against a fake menu: each search takes $Ms, a menu is there $Draw ms after it is opened
+$script:name = 'Model: Opus 5.5 High'; $script:open = @{}; $script:looks = 0; $script:page = $null
+function Get-ModelButton { return @{ Current = @{ Name = $script:name }; kind = 'button' } }
+function Item($kind, $type, $n) { return @{ kind = $kind; type = $type; Cached = @{ Name = $n } } }
+function Find-Cached($scope, $cond, $props, $from) {
+    $script:looks++; Start-Sleep -Milliseconds $Ms
+    $types = @($(if ($cond -is [System.Windows.Automation.OrCondition]) { $cond.GetConditions() } else { $cond }) | ForEach-Object { $_.Value })
+    $drawn = { param($k) $script:open[$k] -and $script:open[$k].ElapsedMilliseconds -ge $Draw }
+    $all = @()
+    if (& $drawn 'button') {
+        $all += Item 'model' $CT::RadioButton 'Opus 5.5 For complex work'
+        if ($Flat) { $all += Item 'model' $CT::RadioButton 'Sonnet 5.5 For everyday tasks' } else { $all += Item 'more' $CT::MenuItem 'More models' }
+        $all += Item 'effortmenu' $CT::MenuItem 'Effort High'
+    }
+    if (& $drawn 'more') { $all += Item 'model' $CT::RadioButton 'Sonnet 5.5 For everyday tasks' }
+    if (& $drawn 'effortmenu') { foreach ($e in 'Low', 'Medium', 'High') { $all += Item 'effort' $CT::RadioButton $e } }
+    return @($all | Where-Object { $types -contains $_.type.Id })
+}
+function Expand-El($el) { $script:open[$el.kind] = [System.Diagnostics.Stopwatch]::StartNew() }
+function Collapse-El($el) { $script:open = @{} }
+function Select-El($el) {
+    if ($el.kind -eq 'model') { $script:name = 'Model: ' + (($el.Cached.Name -split ' ')[0..1] -join ' ') + ' High' }
+    else { $script:name = ($script:name -replace '\w+$', $el.Cached.Name) }
+    $script:open = @{}
+}
+$r = Switch-Model $Model $Effort
+$out = @{ ok = $r.ok; effort_ok = $r.effort_ok; name = $script:name; looks = $script:looks; ms = $r.ms }
+
+# ---- the Humanize button: no search while the words change, none again while nothing does
+function Test-Due($at) { return $true }
+$script:away = $false
+function Test-Away { return $script:away }
+function Read-CaptureButtons { $script:looked++; return @{ stop = $false } }
+function Find-AnswerBar { return $null }
+function Hide-HumanButton { }
+$script:looked = 0; $RatingPollMs = 1500
+$script:readerOn = $true; $script:answers = $false; $script:paused = $false; $script:front = $true; $script:captureOn = $false
+$script:hz = @{ stamp = ''; againAt = [DateTime]::MinValue; hidden = $false; bar = $null; barAt = ''; barW = 0; btnRect = $null; draft = ''; lookAt = [DateTime]::MinValue }
+$script:composerEl = @{ Current = @{ BoundingRectangle = (New-Object System.Windows.Rect(100, 700, 600, 40)) } }
+$script:page = @{ Current = @{ Name = 'a chat' } }
+$script:filesAt = [DateTime]::MaxValue; $script:fileSig = ''
+$humans = @()
+$script:typing = $true; Tick-Still; $humans += $script:looked      # typing
+$script:typing = $false; Tick-Still; $humans += $script:looked     # stopped
+$script:hz.lookAt = [DateTime]::MinValue; Tick-Still; $humans += $script:looked      # nothing changed
+Update-HumanButton 'a'; $humans += $script:looked                  # the words just changed
+Update-HumanButton 'a'; $humans += $script:looked                  # and now stand
+$script:composerEl.Current.BoundingRectangle = New-Object System.Windows.Rect(100, 680, 600, 60); Update-HumanButton 'a'; $humans += $script:looked
+Update-HumanButton ''; Update-HumanButton ''; $humans += $script:looked      # sent
+$script:away = $true; $script:hz.againAt = [DateTime]::MinValue; Update-HumanButton ''; $humans += $script:looked      # away: no look by the clock
+$out.humans = $humans
+$script:away = $false
+
+# ---- attached files: the card first, the page only when something may have changed
+$script:card = @(); $script:outside = @(); $script:pageLooks = 0
+function Find-Files($from, $rect) { if ($from.kind -eq 'card') { return $script:card }; $script:pageLooks++; return @($script:card) + @($script:outside) }
+$script:fileCard = @{ kind = 'card'; Current = @{ BoundingRectangle = (New-Object System.Windows.Rect(90, 690, 620, 90)) } }
+$script:filePlace = ''; $script:fileWholeAt = [DateTime]::MinValue; $script:fileSig = ''
+$files = @()
+function Look { $script:filesAt = [DateTime]::MinValue; $s = (Get-FileSig).Trim([char]0); return "$s/$($script:pageLooks)" }
+$script:typing = $false
+$files += Look; $files += Look                                     # none: the page once
+$script:card = @('Remove a'); $files += Look                       # in the card
+$script:card = @(); $files += Look                                 # gone again
+$script:outside = @('Remove b'); $files += Look                    # outside, nothing moved: not seen yet
+$script:fileCard.Current.BoundingRectangle = New-Object System.Windows.Rect(90, 600, 620, 180)
+$script:typing = $true; $files += Look                             # he types: not now
+$script:typing = $false; $files += Look; $files += Look            # seen, and looked after while there
+$script:outside = @(); $files += Look; $files += Look
+$out.files = $files
+
+# ---- the capture waits 20 times what a look took, 1.5 s at least
+$cfg = @{}
+. "$Dir\ChatCapture.ps1"
+$script:slow = 0
+function Read-CaptureTurn($cap, $now) { Start-Sleep -Milliseconds $script:slow }
+$out.waits = @(foreach ($s in 0, 200) {
+    $script:slow = $s; $script:cap = @{ checkAt = [DateTime]::MinValue }
+    Update-Capture 'x'
+    [int]($script:cap.checkAt - [DateTime]::Now).TotalMilliseconds
+})
+$out | ConvertTo-Json -Compress -Depth 4
+"""
+
+
+class PacingTests(unittest.TestCase):
+    """30 Dec 2026, a slow laptop lagged: every search runs on the thread of Claude that takes his keys (no window here)."""
+
+    def run_pace(self, *args):
+        with tempfile.TemporaryDirectory(prefix="deskhelper_pace_") as d:
+            (Path(d) / "harness.ps1").write_text(PACE_HARNESS, encoding="ascii")
+            r = subprocess.run(PS + ["-File", str(Path(d) / "harness.ps1"), "-Dir", str(HERE)] + list(args),
+                               capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               creationflags=NO_WINDOW, timeout=90)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def test_typing_searches_nothing_and_the_capture_wait_grows_with_its_cost(self):
+        out = self.run_pace()
+        self.assertEqual(out["humans"], [0, 1, 1, 1, 2, 3, 4, 4], "Humanize looks")
+        self.assertEqual(out["files"], ["/1", "/1", "Remove a/1", "/2", "/2", "/2", "Remove b/3", "Remove b/4", "/5", "/5"])
+        self.assertTrue(1300 <= out["waits"][0] <= 1500 and 3900 <= out["waits"][1] <= 8000, out["waits"])
+
+    def test_a_switch_still_works_when_each_search_and_the_menu_are_slow(self):
+        for args, looks, name in ((["-Ms", "115", "-Draw", "150"], None, "Model: Sonnet 5.5 Medium"),
+                                  (["-Ms", "300", "-Draw", "700", "-Flat"], None, "Model: Sonnet 5.5 Medium"),
+                                  ([], 4, "Model: Sonnet 5.5 Medium"),
+                                  (["-Model", "opus", "-Effort", "low"], 2, "Model: Opus 5.5 Low")):
+            out = self.run_pace(*args)
+            self.assertEqual((out["ok"], out["effort_ok"], out["name"]), (True, True, name), (args, out))
+            if looks:
+                self.assertEqual(out["looks"], looks, (args, out))
+    def test_at_rest_the_page_is_searched_for_the_answering_sign_only_each_30_s(self):
+        code = r"""
+. '%s\StopHatch.ps1'
+Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.Form
+$any = [System.Reflection.BindingFlags]'Instance,NonPublic,Public'; $t = [StopHatch]
+$small = [System.Windows.Automation.AutomationElement]::FromHandle($f.Handle)
+foreach ($ago in 5000, 20000) {
+    $h = [System.Runtime.Serialization.FormatterServices]::GetUninitializedObject($t)
+    $now = [Environment]::TickCount
+    $t.GetField('stirred', $any).SetValue($h, $now - $ago)
+    [void]$t.GetMethod('Busy', $any).Invoke($h, @($small))
+    $t.GetField('signAt', $any).GetValue($h) - $now
+}""" % HERE
+        r = subprocess.run(PS + ["-Command", code], capture_output=True, text=True, creationflags=NO_WINDOW, timeout=60)
+        soon, rest = [int(x) for x in r.stdout.split()]
+        self.assertTrue(1400 <= soon <= 6000 and 29000 <= rest <= 36000, r.stdout + r.stderr)
+
+
+
 class HeatMapTests(unittest.TestCase):
     """The shading functions on their own (no window)."""
 

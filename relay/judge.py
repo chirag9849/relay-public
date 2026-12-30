@@ -1520,6 +1520,7 @@ class Worker(threading.Thread):
 
     def run(self):
         delay = float(DEFAULTS["tick_s"])
+        self.last_stats = time.time()       # the first stats pass reads every logged chat: not right after a start
         while not self.stop.wait(delay):
             try:
                 cfg = self.config_fn()

@@ -297,12 +297,19 @@
 
   // ------------------------------------------------------------------ page access
 
+  // The message box and the model button stay put: kept while still on the page, not searched for through a long chat.
+  var kept = {};
+  function one(name) {
+    var e = kept[name];
+    return e && e.isConnected && e.matches(SEL[name]) ? e : (kept[name] = qs(SEL[name]));
+  }
+
   // The Relay Memory panel's search box is never the message box, whatever the selector (J22): its words are never a draft.
   function composerEl() {
-    var c = qs(SEL.composer);
+    var c = one('composer');
     return c && mem.panel && mem.panel.contains(c) ? null : c;
   }
-  function pickerEl() { return qs(SEL.picker); }
+  function pickerEl() { return one('picker'); }
 
   // False only in an incognito chat whose model is plain text or a dead control (seen live on 28 Dec 2026): nothing is
   // broken there, so no alarm; the chip shows its pick without buttons.
@@ -314,7 +321,7 @@
 
   function readDraft() {
     var c = composerEl();
-    return c ? (c.innerText || c.textContent || '').replace(/ /g, ' ').trim() : '';
+    return c && c.textContent ? (c.innerText || c.textContent).replace(/ /g, ' ').trim() : '';
   }
 
   function currentPick() {
@@ -329,8 +336,13 @@
 
   function textOf(el) { return el ? (el.innerText || el.textContent || '') : ''; }
 
-  function outermost(els) {
-    return els.filter(function (e) { return !els.some(function (o) { return o !== e && o.contains(e); }); });
+  function outermost(els) {                  // els is in page order, so what is inside a kept one comes right after it
+    var last = null;
+    return els.filter(function (e) {
+      if (last && last !== e && last.contains(e)) return false;
+      last = e;
+      return true;
+    });
   }
 
   // The "Remove <label>" button next to a thumbnail in the composer, as its label; '' when there is none. Looks a few
@@ -380,14 +392,14 @@
 
   // Something to route: a few typed characters, or a block or file waiting in the box (it has a Remove button; the
   // thumbnails of sent messages or of a project's files do not count).
-  function hasDraft(text) {
-    return text.length >= 3 || safeQsa(SEL.thumb).some(function (e) { return !!removeLabel(e); });
+  function hasDraft(text, thumbs) {
+    return text.length >= 3 || (thumbs || safeQsa(SEL.thumb)).some(function (e) { return !!removeLabel(e); });
   }
 
   // Changes when a thumbnail is added or removed, so a paste or an attach (which may not fire an input event in
   // the box) restarts the settle wait too.
-  function attSignature() {
-    var a = readAttachments();
+  function attSignature(thumbs) {
+    var a = readAttachments(thumbs);
     return a.count + '|' + a.pasted_chars + '|' + a.files.map(function (f) { return f.name + ':' + f.bytes; }).join(',');
   }
 
@@ -1338,6 +1350,24 @@
     ['relay-tight', 'relay-break'].forEach(function (c) { if (row.scrollWidth > row.clientWidth + 1) chip.classList.add(c); });
   }
 
+  var placedAt = '';
+  function spot(r) {                       // what the chip's place hangs on; a dragged chip does not follow the box
+    var d = document.documentElement;
+    return [r && r.top, r && r.right, d.clientWidth, d.clientHeight].join();
+  }
+  // Placing writes and then measures, so the page lays out again each time: only when the box or the window has moved.
+  function follow() {
+    if (!chip || chip.getAttribute('data-show') !== '1') return;
+    var c = state.pos ? null : composerEl();
+    if (spot(c && boxRect(c)) !== placedAt) place();
+  }
+  var framed = false;
+  function followSoon() {                  // once a frame, however many scroll events or keys came in it
+    if (framed) return;
+    framed = true;
+    requestAnimationFrame(function () { framed = false; if (!dead) follow(); });
+  }
+
   // The whole chip is always inside the window. Where he dragged it, or above the message box; when it is too tall
   // for the room there it scrolls inside, and only when that room is too small for the table does it cover the box.
   function place() {
@@ -1347,6 +1377,7 @@
     var keep = chip.scrollTop, vw = root.clientWidth || window.innerWidth, vh = root.clientHeight || window.innerHeight, most = vh - 2 * PLACE_GAP;
     chip.style.maxHeight = '';
     if (state.pos) {
+      placedAt = spot(null);
       chip.style.maxWidth = Math.min(780, vw - 2 * PLACE_GAP) + 'px';
       chip.style.maxHeight = most + 'px';
       chip.style.bottom = 'auto';
@@ -1355,6 +1386,7 @@
       chip.style.top = clamp(state.pos.top, PLACE_GAP, vh - PLACE_GAP - chip.offsetHeight) + 'px';
     } else {
       var c = composerEl(), r = c ? boxRect(c) : null;
+      placedAt = spot(r);
       var above = r ? Math.max(PLACE_GAP, vh - r.top + PLACE_GAP) : 16;
       chip.style.top = 'auto';
       chip.style.left = PLACE_GAP + 'px';                       // measured here, so nothing squeezes it
@@ -2024,15 +2056,16 @@
     hz.seen = !!(s && s.seen); hz.hidden = !!(s && s.hidden);
     s = await store.get('relayHatch');
     hatchOff = !!(s && s.off);
+    hzSweep();                        // no page change tells the timer that the choice is in
   }
 
   function hzSweep() {
     if (hz.card && !hz.card.isConnected) hzPlace();
     var off = hz.hidden || state.serverPaused || !isChatPage(), rows = safeQsa(SEL.actions);
-    qsa('.relay-hz-btn').forEach(function (b) {
+    Array.from(document.getElementsByClassName('relay-hz-btn')).forEach(function (b) {
       if (off || b.getAttribute('data-relay-gen') !== GEN || b.closest(SEL.streaming) || (rows.length && !b.closest(SEL.actions))) b.remove();
     });
-    if (off) return;
+    if (off || (rows.length && rows.every(function (r) { return r.querySelector('.relay-hz-btn'); }))) return;
     var all = firstMatches(SEL.replyMsg), last = all[all.length - 1], asked = firstMatches(SEL.userMsg).pop();
     var busy = qs(SEL.stop) || safeQsa(SEL.streaming).length;
     // A Code project shows no action rows: there the button stands at the end of the answer itself.
@@ -2741,6 +2774,7 @@
   var notedText = null;
   function boxText() { var c = composerEl(); return c ? c.textContent : ''; }
   function noteChange() {
+    var loading = state.settling && !!chip && chip.isConnected;
     notedText = boxText();
     if (!readDraft()) onScreen = null;
     if (state.paused || !isChatPage()) return;
@@ -2752,7 +2786,7 @@
     clearTimeout(timer); clearTimeout(qtimer); clearTimeout(lateTimer);
     state.settling = !state.suppressed && !state.serverPaused && hasDraft(readDraft());
     if (!state.settling) { state.pick = null; state.split = null; }
-    render();
+    if (!(loading && state.settling)) render();      // already loading: another key changes nothing on the chip
     timer = setTimeout(evaluate, settleMs);
     if (state.settling && settleMs > quickMs + 150) qtimer = setTimeout(evaluateQuick, quickMs);
   }
@@ -2763,17 +2797,42 @@
     typedAt = Date.now();
     noteTyped(false);
     noteChange();
+    followSoon();                      // the message box grows as he types
   }
 
-  var lastAtt = null, hadDraft = false;
+  // A long chat is thousands of elements: a look that found nothing new is not made again until the page or the address
+  // changes. stamp() takes the changes not yet delivered too, so it is never behind.
+  var edits = 0, watch = new MutationObserver(function () { edits++; });
+  function stamp() {
+    if (watch.takeRecords().length) edits++;
+    return edits + ' ' + path() + (T && T.search != null ? T.search : location.search);
+  }
+  function onChange(fn, waiting) {         // waiting(): fn is timing something, so it runs on a still page too
+    var seen = null, again = false;
+    return function () {
+      var now = stamp(), busy = !!(waiting && waiting());
+      if (now === seen && !busy && !again) return;
+      seen = now;
+      again = busy;                        // one more look after it is done: what it was too busy to see is still there
+      fn();
+    };
+  }
+
+  var lastAtt = null, hadDraft = false, polled = null;
   function pollAttachments() {
+    if (!document.hidden) follow();    // the message box can move without a resize or scroll event
+    var now = stamp(), text = boxText();
+    if (document.hidden || (now === polled && (typed || !text))) {     // nothing to read again
+      if (typed && text) typed.at = Date.now();                        // what was in the box is still there
+      return;
+    }
+    polled = now;
     noteTyped(true);
     resumeIfReady();
     if (state.paused || !isChatPage()) return;
     checkReopen();                     // sending empties the box without an input event
-    place();                           // the message box grows and shrinks without a resize or scroll event
     var sig, has;
-    try { sig = attSignature(); has = hasDraft(readDraft()); } catch (e) { return; }
+    try { var thumbs = safeQsa(SEL.thumb); sig = attSignature(thumbs); has = hasDraft(readDraft(), thumbs); } catch (e) { return; }
     // Ctrl+A, Delete can empty the box without an input event too: the table goes, and the Undo notice with it.
     var emptied = hadDraft && !has && !!composerEl();
     if (emptied) onScreen = null;
@@ -2787,7 +2846,7 @@
         render();
       }
     }
-    if (emptied || (has && !document.hidden && boxText() !== notedText && pageReady()) || (lastAtt !== null && sig !== lastAtt && (has || state.pick || state.settling))) noteChange();
+    if (emptied || (has && boxText() !== notedText && pageReady()) || (lastAtt !== null && sig !== lastAtt && (has || state.pick || state.settling))) noteChange();
     lastAtt = sig;
     hadDraft = has;
   }
@@ -2822,6 +2881,7 @@
     clearTimeout(timer); clearTimeout(qtimer); clearTimeout(lateTimer); lateText = null; notedText = null;
     if (path() !== lastPath) state.closed = null;      // a new ?query alone keeps a dismissed box closed
     lastPath = path();
+    kept = {};
     hzClose();
     render();
     if (!isChatPage()) return;
@@ -2834,6 +2894,8 @@
 
   function start() {
     guardPage();
+    watch.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+    offs.push(function () { watch.disconnect(); });
     // Passive input and click listeners, and one key listener here that lets every key but Alt+M and the keys typed in the
     // Relay Memory panel through untouched: nothing can delay or block typing or Enter in the message box.
     on(document, 'input', onInput, { capture: true, passive: true });
@@ -2866,7 +2928,7 @@
     } catch (e) { /* no storage events here */ }
     on(window, 'focus', function () { if (state.serverPaused || state.pick || state.split || state.long) checkPause(); });
     on(window, 'scroll', function (e) {
-      if (!(chip && e.target && e.target.nodeType === 1 && chip.contains(e.target))) place();
+      if (!(chip && e.target && e.target.nodeType === 1 && chip.contains(e.target))) followSoon();
     }, { passive: true, capture: true });
     on(window, 'pointermove', moveDrag, { passive: true });
     on(window, 'pointerup', endDrag, { passive: true });
@@ -2880,8 +2942,8 @@
       var h = path() + '|' + location.search;
       if (h !== lastHref) { lastHref = h; onUrlChange(); }
     }, 1000);
-    every(learnPoll, REPLY_POLL);
-    every(hzSweep, REPLY_POLL);
+    every(onChange(learnPoll, function () { return turn; }), REPLY_POLL);
+    every(onChange(hzSweep), REPLY_POLL);
     hzLoad();
     updateLook();
     every(updateLook, UPDATE_LOOK);

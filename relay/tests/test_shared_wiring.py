@@ -59,6 +59,7 @@ class RatingsPathTests(unittest.TestCase):
 class LoopTests(unittest.TestCase):
     def run_loop(self, rounds, tick_side_effect=None, configs=None):
         calls, waits = [], []
+        replays = self.replays = []
         done = threading.Event()
         cfgs = list(configs or [{"shared": {"enabled": False}}] * rounds)
 
@@ -67,6 +68,7 @@ class LoopTests(unittest.TestCase):
                 calls.append((config, data_dir))
 
             def tick(self):
+                replays.append(self.replay_ok)
                 if tick_side_effect:
                     raise tick_side_effect
                 return {"upload": "off", "pull": "off"}
@@ -91,6 +93,7 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(len(calls), 3)
         self.assertEqual(waits, [42, 42, 42])
         self.assertTrue(all(d == "D" for _c, d in calls))
+        self.assertEqual(self.replays, [False, True, True])     # no history replay right after a start
 
     def test_reads_config_every_round(self):
         on, off = {"shared": {"enabled": True}}, {"shared": {"enabled": False}}

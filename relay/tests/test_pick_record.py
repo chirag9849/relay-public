@@ -160,6 +160,16 @@ class HookSurface(unittest.TestCase):
         self.assertEqual((row["shown"], row["source"], row["why"]), (False, "unseen", "the chip had no answer for it"))
         self.assertIn(row["pick"], pick_record.FAMILIES)
 
+    def test_with_the_chip_on_no_model_is_asked(self):
+        self.cfg["smart_router"] = {"enabled": True}
+        for active, asked in ((True, False), (False, True)):
+            with mock.patch.object(route_hook, "code_chip_active", lambda *a, **k: active), \
+                    mock.patch.object(route_hook, "wants_haiku", return_value=True), \
+                    mock.patch.object(route_hook, "haiku_pick", return_value=None) as haiku, \
+                    mock.patch.object(route_hook, "apply_v5", return_value=None) as v5:
+                self.send("rewrite this paragraph to sound more formal: hello team", session="chip-%s" % active)
+            self.assertEqual((haiku.called, v5.called), (asked, asked), "chip on: %s" % active)
+
     def test_a_mode_s_switch_is_recorded(self):
         self.send("mode decider")
         self.send("Build a DCF valuation for a listed food delivery company with WACC and terminal value")

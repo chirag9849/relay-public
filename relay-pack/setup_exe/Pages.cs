@@ -514,6 +514,45 @@ partial class Wizard
     };
     bool InPlan(string id) { return plan == null || plan.Any(s => s.S("id") == id); }
 
+    // claude-mem's three tiers. Which one fits this PC is decided by the installer (Get-PcSize) and comes with the plan.
+    static readonly string[][] Tiers =
+    {
+        new[] { "full", "Full memory", "Also finds by meaning. About 1 GB of memory." },
+        new[] { "light", "Light memory", "About 40% less memory, a third fewer Claude calls." },
+        new[] { "off", "No memory", "Not installed. Relay works the same." }
+    };
+    static string TierName(string id) { return Tiers.First(t => t[0] == id)[1]; }
+    StackPanel MemoryBlock(Dictionary<string, RadioButton> radios)
+    {
+        return Ui.Stack(Ui.T("This PC has " + pc.S("words") + ", so **" + TierName(pc.S("best")) + "** fits best.", 16),
+            Ui.T("Memory (claude-mem) keeps notes of past sessions and uses a little of your Claude plan.").At(0, 2),
+            TierList(radios).At(0, 12));
+    }
+
+    // Ticked first: the choice made before, the claude-mem that is there, or what fits this PC.
+    Grid TierList(Dictionary<string, RadioButton> radios)
+    {
+        var g = new Grid();
+        foreach (var x in Tiers)
+        {
+            bool best = x[0] == pc.S("best");
+            var text = x[0] == "off" && pc.B("has") ? "Nothing is removed. The command that removes claude-mem is in the details." : x[2];
+            var r = new RadioButton { GroupName = "mem", Tag = "mem_" + x[0], IsChecked = x[0] == pc.S("tier"), Margin = new Thickness(0, 0, x[0] == "off" ? 0 : 12, 0),
+                Content = Ui.Stack(Ui.T(x[1], 16, "Text", true), best ? Ui.T("Best for this PC", 15, "GreenSoft", true) : null, Ui.T(text).At(0, 4)) };
+            AutomationProperties.SetName(r, x[1] + (best ? ", best for this PC" : ""));
+            g.ColumnDefinitions.Add(new ColumnDefinition());
+            Grid.SetColumn(r, g.Children.Count);
+            g.Children.Add(r); radios[x[0]] = r;
+        }
+        return g;
+    }
+    // What the person picked, only if it is another than the one ticked first: an untouched choice changes nothing.
+    string Picked(Dictionary<string, RadioButton> radios)
+    {
+        string id = radios.FirstOrDefault(x => x.Value.IsChecked == true).Key;
+        return id == null || id == pc.S("tier") ? null : id;
+    }
+
     void ShowChoices()
     {
         var list = new Grid();
@@ -529,12 +568,28 @@ partial class Wizard
             boxes[id] = c; list.Children.Add(c);
         };
         if (InPlan("parts")) foreach (var x in Parts) add(x[0], x[1], x[2], !partsOff.Contains(x[0]));
-        add("tools", "Free extra tools", "Git, Node.js, Claude Code and a few more. One of them, claude-mem, uses a little of your Claude plan.", wantTools);
+        add("tools", "Free extra tools", "Git, Node.js, Claude Code and a few more.", wantTools);
         if (InPlan("freemodels")) add("free", "Free models", "Groq answers simple messages, with a free key from them. Private details are never sent.", wantFree);
-        var card = Ui.Card(list).At(0, 14);
+        var tiers = new Dictionary<string, RadioButton>();
+        var inside = Ui.Stack(list);
+        string memory = "One tool, claude-mem, uses a little of your Claude plan.";
+        if (pc != null)
+        {
+            var mem = MemoryBlock(tiers).At(0, 0, 10, 20);
+            inside.Children.Insert(0, mem);                   // first, so it is seen without scrolling
+            var tools = boxes["tools"];
+            RoutedEventHandler show = (s, e) => mem.Visibility = tools.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+            tools.Checked += show; tools.Unchecked += show; show(null, null);
+            memory = pc.B("has") ? "claude-mem (memory of past sessions) is already on this PC and stays as it is."
+                : "This PC has " + pc.S("words") + (pc.S("tier") != pc.S("best") ? ". Memory stays as you chose before: **" + TierName(pc.S("tier")) + "**."
+                : pc.S("tier") == "off" ? ", so **claude-mem is left out** (memory of past sessions). Relay works the same."
+                : ", so you get **" + TierName(pc.S("tier")) + "** (claude-mem uses a little of your Claude plan).");
+        }
+        var card = Ui.Card(inside).At(0, 14);
         card.Padding = new Thickness(20, 18, 10, 2);
 
-        var why = Ui.T("Relay everywhere you use Claude, and the free extra tools it works well with. **Best for most people.** One tool, claude-mem, uses a little of your Claude plan. Next: free models with one free key, which you can skip.").At(0, 4);
+        var why = Ui.Stack(Ui.T("Relay everywhere you use Claude, and the free extra tools it works well with. **Best for most people.** Next: free models with one free key, which you can skip."),
+            Ui.T(memory).At(0, 8)).At(0, 4);
         var easy = new RadioButton { GroupName = "how", Tag = "recommended", Content = Ui.Stack(Ui.T("Recommended", 18, "Text", true), why) };
         var own = new RadioButton { GroupName = "how", Tag = "custom", Margin = new Thickness(0, 14, 0, 0), Content = Ui.Stack(Ui.T("Let me choose", 18, "Text", true), Ui.T("Pick the parts and free models yourself.").At(0, 4)) };
         AutomationProperties.SetName(easy, "Recommended"); AutomationProperties.SetName(own, "Let me choose");
@@ -547,11 +602,13 @@ partial class Wizard
         {
             chosen = true;
             partsOff.Clear(); wantTools = true; wantFree = true;     // Recommended shows the free key page too; it has a Skip
+            memPicked = null;
             if (custom)
             {
                 foreach (var x in Parts) if (boxes.ContainsKey(x[0]) && boxes[x[0]].IsChecked != true) partsOff.Add(x[0]);
                 wantTools = boxes["tools"].IsChecked == true;
                 wantFree = boxes.ContainsKey("free") && boxes["free"].IsChecked == true;
+                if (wantTools && pc != null) memPicked = Picked(tiers);
             }
             Ask(ask.S("id"), ask.M("data"), ask);          // the question that opened this page gets its answer now
         });
@@ -632,17 +689,26 @@ partial class Wizard
     void StopWatch() { if (watch != null) watch.Stop(); watch = null; }
 
     /// Relay is already on this PC and only the tools question is left.
-    void ShowTools(List<string> missing)
+    void ShowTools(List<string> missing, bool memory)
     {
+        var tiers = new Dictionary<string, RadioButton>();
+        bool pick = memory && pc != null;
+        if (pick) missing = missing.Where(s => !s.StartsWith("claude-mem ")).ToList();   // the three choices speak for it
+        bool some = missing.Count > 0;
+        Func<string> tier = () => pick && Picked(tiers) != null ? " " + Picked(tiers) : "";
         var p = new Page { Name = "tools", Rail = "install" };
-        p.Primary = new Btn("primary", "Install them", () => Answer("y", "One moment..."));
-        p.Right.Add(new Btn("no", "Not now", () => Answer("n", "One moment...")));
-        p.Body = Head("Install the free extra tools?", "Relay works well with them. All of them are free.");
-        var list = Ui.Stack(Ui.T("Not on this PC yet", 16, "Text", true));
-        foreach (string s in missing) list.Children.Add(Ui.Columns("a 1", new Ellipse { Width = 7, Height = 7, Fill = Ui.Colour("BlueLight"), Margin = new Thickness(2, 2, 0, 0) }, Ui.T(s).At(12, 0)).At(0, 7));
-        p.Body.Add(Ui.Card(list));
-        if (missing.Any(s => s.ToLowerInvariant().Contains("claude-mem"))) p.Body.Add(Ui.Panel("info", "", "claude-mem uses a little of your Claude plan to write its notes.").At(0, 16));
-        p.Body.Add(Ui.Panel("warn", "", "**If Windows asks to allow an install, click Yes.**").At(0, 16));
+        p.Primary = new Btn("primary", some ? "Install them" : "Continue", () => { triedTools = true; Answer("y" + tier(), "One moment..."); });
+        if (some) p.Right.Add(new Btn("no", "Not now", () => Answer("n" + tier(), "One moment...")));
+        p.Body = some ? Head("Install the free extra tools?", "Relay works well with them. All of them are free.") : Head("Memory for Claude", "The other free extra tools are already on this PC.");
+        if (some)
+        {
+            var list = Ui.Stack(Ui.T("Not on this PC yet", 16, "Text", true));
+            foreach (string s in missing) list.Children.Add(Ui.Columns("a 1", new Ellipse { Width = 7, Height = 7, Fill = Ui.Colour("BlueLight"), Margin = new Thickness(2, 2, 0, 0) }, Ui.T(s).At(12, 0)).At(0, 7));
+            p.Body.Add(Ui.Card(list));
+        }
+        if (pick) p.Body.Add(MemoryBlock(tiers).At(0, 16));
+        else if (missing.Any(s => s.ToLowerInvariant().Contains("claude-mem"))) p.Body.Add(Ui.Panel("info", "", "claude-mem uses a little of your Claude plan to write its notes.").At(0, 16));
+        if (some) p.Body.Add(Ui.Panel("warn", "", "**If Windows asks to allow an install, click Yes.**").At(0, 16));
         Show(p);
     }
 
@@ -967,6 +1033,8 @@ partial class Wizard
         }
         var tick = Ui.Drawing("BigTick", 116, 116);
         var body = Ui.Stack(Ui.Columns("a 1", tick, head), ((FrameworkElement)cards)).At(56, 44, 56, 10);
+        var wrong = m.Items("checks").Where(WentWrong).ToList();           // installed, but a part the setup tried failed
+        if (wrong.Count > 0) head.Children.Add(Report(string.Join("; ", wrong.Select(c => c.S("label") + ": " + c.S("note"))), wrong[0].S("id"), true, target));
         if (left.Count > 0) ((FrameworkElement)cards).Margin = new Thickness(0, 34, 0, 0); else ((FrameworkElement)cards).At(0, 34);
         // the tour is for a first install with a part that shows Relay's box; Relay itself serves the page, so it must be running
         bool tour = !update && !(partsOff.Contains("browser") && partsOff.Contains("desk")) && !m.Items("checks").Any(c => c.S("id") == "server" && c.S("status") != "OK");
@@ -1025,6 +1093,12 @@ partial class Wizard
         string nothing = update ? "Nothing was changed." : "Nothing was installed.";
         if (update) { title = Copying() ? "The update is not finished" : "Relay is not updated yet"; under = Copying() ? "Relay may not work until it is. You can try again." : "Your Relay works as before. You can try again."; }
         string pinError = lastWord;                            // the activation's own last sentence, before the next line is logged
+        // for the report: the reason as it was given. The window's own failures have logged their detail just before.
+        string reason = m.S("t") == "" ? why + (log.Count > 0 ? " " + log[log.Count - 1] : "")
+            : step == "activate" && pinError != "" ? pinError
+            : why != "" ? why : string.Join("; ", block.Select(c => c.S("label") + ": " + c.S("note")));
+        // not a fault: the person stopped (at the key or the parts too), or the PIN was refused
+        bool theirs = stopping || why.StartsWith("The setup was stopped ") || (m.S("t") != "" && step == "activate" && PinRefused(pinError));
         if (why != "") Log(why);                               // word for word in the details, plain here
         if (why.StartsWith("The setup hit an error", StringComparison.OrdinalIgnoreCase)) why = "One step of the setup did not work.";
         string what = why == "" ? "The setup stopped before it was finished." : char.ToUpper(why[0]) + why.Substring(1);
@@ -1055,6 +1129,7 @@ partial class Wizard
         }
         var head = Ui.Stack(Ui.T(title, 38, "Text", true), Ui.T(under, 19, "RedSoft").At(0, 4)).At(30, 0);
         head.VerticalAlignment = VerticalAlignment.Center;
+        if (!theirs) head.Children.Add(Report(reason.Trim() == "" ? what : reason, step, false, m.S("target")));
         var body = Ui.Stack(Ui.Columns("a 1", Ui.Drawing("BigCross", 108, 108), head),
             Ui.Card(Ui.Stack(Ui.T("What happened", 18, "Text", true), Ui.T(what, 17, "RedSoft").At(0, 6)), "RedCard", "RedLine", 24).At(0, 34),
             Ui.Card(Ui.Stack(Ui.T("What to do", 18, "Text", true), Ui.T(todo, 17, "RedSoft").At(0, 6)), "RedCard", "RedLine", 24).At(0, 16)).At(56, 44, 56, 10);

@@ -6,6 +6,18 @@ run without a PIN.
 
 ## Unreleased
 
+## v0.4.20 - 2026-12-31 (Relay 6.8)
+- Lighter on slower laptops. The desk helper searches the Claude window far less often, and a model switch needs fewer searches.
+- The browser add-on reads the page only when it changed: on a long chat at rest it now takes 16 to 58 ms of processor time a
+  minute, before it was 770 to 2,510.
+- The daily look at past chats for the savings figures reads only what changed and no longer runs right after a start.
+- Code tab: with Relay's box on, a message no longer waits for a second model question whose answer nobody saw.
+- Setup offers claude-mem (memory across sessions) in three levels: Full, Light or none. It suggests the one that fits the PC's
+  memory. An update never adds it and never changes one that is there.
+- Setup now shows a step that failed in its result list, instead of only in the details.
+- Relay Kit: when an install fails, setup sends what went wrong to the person who sent the invite, without keys or PIN. The
+  public installers send nothing.
+
 ## v0.4.19 - 2026-12-30 (Relay 6.7)
 - Setup now shows, while it happens, which tool it is installing and which environment variables and settings it changes.
   A key's value is never shown, only the variable's name.

@@ -231,7 +231,14 @@ function Update-Capture([string]$d) {
     }
     $cap = $script:cap
     if (-not $cap -or $now -lt $cap.checkAt) { return }
-    $cap.checkAt = $now.AddMilliseconds($RatingPollMs)
+    # paced by its own cost, as Get-FileSig: a look at a long chat on a slow PC is not repeated every 1.5 s
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    Read-CaptureTurn $cap $now
+    $cap.checkAt = [DateTime]::Now.AddMilliseconds([Math]::Max($RatingPollMs, 20 * $sw.ElapsedMilliseconds))
+}
+
+# One look for the end of the reply; posts it when it is there.
+function Read-CaptureTurn($cap, [DateTime]$now) {
     if (($now - $cap.at).TotalMinutes -gt 10) { Skip-Capture 'took too long'; return }
 
     # the same chat as at the send, at an address that is exactly a chat

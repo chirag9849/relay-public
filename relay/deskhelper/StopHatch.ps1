@@ -357,7 +357,8 @@ public class StopHatch
     }
 
     // Claude answers though there is no Stop: a draft waits, he dictates, or he has just sent. The page is searched for the sign at a slow
-    // pace (50 ms each 5 s), more often just after Stop or a draft went; once found, only its name is read again.
+    // pace (50 ms each 5 s), more often just after Stop or a draft went, and each 30 s once nothing changed for 15 s: every way he starts
+    // an answer is such a change, and on a slow PC one search holds Claude for 0.2 s. Once found, only its name is read again.
     bool Busy(AutomationElement p)
     {
         for (int i = 0; i < 2; i++)      // twice: the app may only have replaced it
@@ -370,7 +371,7 @@ public class StopHatch
                     Stopwatch sw = Stopwatch.StartNew();
                     signAt = After(0, 0, 0, 1500, 5000);      // should the search fail
                     sign = p.FindFirst(TreeScope.Descendants, new AndCondition(new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text), new PropertyCondition(AutomationElement.NameProperty, Sign)));
-                    signAt = After(sw.ElapsedMilliseconds, 8, 100, 1500, 5000);
+                    signAt = unchecked(Environment.TickCount - stirred) < 15000 ? After(sw.ElapsedMilliseconds, 8, 100, 1500, 5000) : After(0, 0, 0, 30000, 30000);
                 }
                 if (sign == null) return false;
                 if (sign.Current.Name == Sign) return true;
@@ -406,7 +407,7 @@ public class StopHatch
     }
 
     // The message box's own card, a few elements of the page's thousands: a look there takes 1 to 3 ms (the page: 45). null: none.
-    static AutomationElement CardOf(AutomationElement b, Rect r)
+    public static AutomationElement CardOf(AutomationElement b, Rect r)
     {
         AutomationElement card = null, e = b;
         if (r.IsEmpty) return null;

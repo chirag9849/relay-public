@@ -664,6 +664,10 @@ class TestSavings(Base):
 
     def test_a_missing_or_old_file_is_made_first_a_fresh_one_is_not(self):
         c = self.mk(runner=self.runner([self.day(1)]))
+        c.replay_ok = False                                  # the first round after a server start
+        self.assertEqual((c.sync_savings()["status"], self.runs), ("nothing", []))
+        c.replay_ok = True
+        self.clock.t += 26 * MIN
         self.assertEqual(c.sync_savings()["status"], "sent")
         self.assertEqual(self.runs, [("daily_savings.py", "daily_savings.json")])
         self.clock.t += 26 * MIN

@@ -230,6 +230,7 @@ def replay(convs, on, base, factors, growth, full_reread=False):
             days[day] += usd
 
     for c in convs:
+        SR.breathe()
         if "helpers" in on and c.get("_relay_extra"):
             continue          # a RELAY CHECK / SONNET REDO helper: not in the base, its cost stays on Relay's side
         c2 = reprice(c, on, base, factors, growth)
@@ -502,8 +503,13 @@ def score_block(days, convs, root, db, start, base=None):
 
 def run(root=None, db=None, out=None, base=None, window_now_k=None, details=None):
     """Replays, merges with the stored days, writes the file atomically and returns what it wrote."""
-    base = base or BASE
     out = Path(out or budget.data_dir() / "daily_savings.json")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with SR.remember(out.with_name(SR.CACHE_NAME)):
+        return _run(root, db, out, base or BASE, window_now_k, details)
+
+
+def _run(root, db, out, base, window_now_k, details):
     stored = stored_days(out)
     convs = load(root)
     mark_helper_types(convs, root, base["haiku_helper_types"])
@@ -535,7 +541,6 @@ def run(root=None, db=None, out=None, base=None, window_now_k=None, details=None
     sc = score_block(days, convs, root, db, start, base) if score_on() else None   # sprint: only with "score" on
     if sc:
         payload["score"] = sc
-    out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_name("%s.%d.tmp" % (out.name, os.getpid()))
     tmp.write_text(json.dumps(payload, indent=1), encoding="utf-8")
     os.replace(tmp, out)
@@ -561,10 +566,31 @@ def summary(row, name):
                 row["relay_usd"]))
 
 
+def low_priority():
+    """Windows background mode for this thread (processor, disk and memory come after everything else; thread, not
+    process: the process kind caps memory and makes a large run swap). Elsewhere: nice 10."""
+    try:
+        if os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+            k = ctypes.WinDLL("kernel32")
+            k.GetCurrentThread.restype = wintypes.HANDLE
+            k.SetThreadPriority.argtypes = [wintypes.HANDLE, ctypes.c_int]
+            k.SetThreadPriority(k.GetCurrentThread(), 0x00010000)       # THREAD_MODE_BACKGROUND_BEGIN
+        else:
+            os.nice(10)
+    except (OSError, AttributeError):
+        pass
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Saving of this setup against default Claude Code (replay estimate).")
     ap.add_argument("--out", help="where to write (default: data/daily_savings.json)")
+    ap.add_argument("--light", action="store_true", help="slow and at the lowest priority (Relay's own background run)")
     args = ap.parse_args(argv)
+    if args.light:
+        SR.LIGHT = True
+        low_priority()
     res = run(out=args.out)
     print("Default Claude = %s; compaction window now %dk. Replay estimate at model prices." % (res["base"], res["window_now_k"]))
     print(summary(res["total"], "TOTAL"))

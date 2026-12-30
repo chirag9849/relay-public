@@ -975,7 +975,10 @@ def _handle(payload: dict, now: float | None = None) -> str | None:
     elif mode not in MODES and switching:
         turn_model, ask, why_ask = decide_ask_mode(text, first, nc, usage, sess, plan_rec, options, learning_mod,
                                                     category)
-        if (not is_test and not sensitive and config.get("smart_router", {}).get("enabled", False)
+        # With the chip on he picked before he sent: nothing below is shown, so no model is asked (each question held his
+        # message up, 5 s at worst; a friend's laptop lagged, 30 Dec 2026).
+        chip = code_chip_active(config)
+        if (not chip and not is_test and not sensitive and config.get("smart_router", {}).get("enabled", False)
                 and wants_haiku(text, first, plan_rec, options, ask, turn_model)):
             rules_conf = options.get(plan_rec, {}).get("conf")
             answer = haiku_pick(text, {"first": first, "current": usage.get("last_model") or sess.get("last_model"),
@@ -985,7 +988,7 @@ def _handle(payload: dict, now: float | None = None) -> str | None:
                 options, turn_model, why_h = apply_haiku(answer, options)
                 ask, why_ask, router, haiku = True, why_h or why_ask, "haiku", answer
                 log_haiku_answer(task, answer, plan_rec, rules_conf, first, "code")
-        if not is_test and plan_rec and options:
+        if not chip and not is_test and plan_rec and options:
             v5 = apply_v5(text, {"first": first, "current": usage.get("last_model") or sess.get("last_model"),
                                  "chat_tokens": usage.get("context") or 0, "attachments": 0, "surface": "code"},
                           turn_model or plan_rec, options, config, bool(sensitive))

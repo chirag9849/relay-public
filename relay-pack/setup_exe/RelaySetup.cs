@@ -62,7 +62,7 @@ static class Program
         wizard.Show();
         app.Run();
         pack.Clean();
-        GC.KeepAlive(one);
+        if (one != null) one.Close();          // a problem report may still be going: it does not keep the next run out
         return code;
     }
 }
@@ -72,6 +72,7 @@ static class Native
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int how);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("kernel32.dll")] public static extern bool GetPhysicallyInstalledSystemMemory(out long kilobytes);
     [DllImport("dwmapi.dll")] public static extern int DwmSetWindowAttribute(IntPtr h, int what, ref int value, int size);
 }
 
@@ -100,8 +101,7 @@ class Package
         if (File.Exists(Path.Combine(dir, "Install-Relay.ps1")))
         {
             p.Dir = dir;
-            string edition = Path.Combine(dir, "Relay", "edition.json");
-            p.IsPublic = File.Exists(edition) && SaysPublic(File.ReadAllText(edition));
+            p.IsPublic = SaysPublic(p.Text("Relay/edition.json"));
         }
         else p.Problem = "alone";
         return p;
@@ -125,12 +125,34 @@ class Package
         using (var sha = SHA256.Create())
             if (!sha.ComputeHash(zip).SequenceEqual(t.Skip(8).Take(32))) throw new InvalidDataException();
         using (var z = new ZipArchive(new MemoryStream(zip), ZipArchiveMode.Read))
-        {
             if (z.GetEntry("RelayPack/Install-Relay.ps1") == null) throw new InvalidDataException();
-            var e = z.GetEntry("RelayPack/Relay/edition.json");
-            if (e != null) using (var r = new StreamReader(e.Open())) IsPublic = SaysPublic(r.ReadToEnd());
-        }
+        IsPublic = SaysPublic(Text("Relay/edition.json"));
         return true;
+    }
+
+    /// A small file of the pack, from the zip inside the program (so also when unpacking failed) or the folder beside it.
+    /// "" when there is none.
+    public string Text(string name)
+    {
+        try
+        {
+            if (zip == null) return File.ReadAllText(Path.Combine(Dir, name));
+            using (var z = new ZipArchive(new MemoryStream(zip), ZipArchiveMode.Read))
+            using (var r = new StreamReader(z.GetEntry("RelayPack/" + name).Open())) return r.ReadToEnd();
+        }
+        catch (Exception) { return ""; }
+    }
+
+    /// Where a failed setup is reported: beside the activation address, which only a friend pack has.
+    public string ReportUrl()
+    {
+        const string activate = "/activate";
+        try
+        {
+            string url = Msg.Parse(Text("Relay/activation_policy.json")).S("url");
+            return !IsPublic && url.EndsWith(activate) ? url.Substring(0, url.Length - activate.Length) + "/problem" : null;
+        }
+        catch (Exception) { return null; }
     }
 
     static void ReadAll(Stream s, byte[] into)
