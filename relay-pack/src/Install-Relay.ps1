@@ -283,7 +283,7 @@ function Show-LaterCommands($Tools, [bool]$MarkItDown, $PluginList) {
 }
 
 function Install-Tool($Tool) {
-    Say ('Installing ' + $Tool.About + ' (its own messages are hidden unless it fails)')
+    Now ('Installing ' + $Tool.About)
     $worked = $false
     $winget = Find-Tool 'winget'
     if ($winget) {
@@ -296,11 +296,12 @@ function Install-Tool($Tool) {
 }
 
 function Install-MarkItDown {
-    Say 'Installing MarkItDown (its own messages are hidden unless it fails)'
+    Now 'Installing MarkItDown (lets Claude read Word, PowerPoint, Excel and PDF files)'
     $uv = Find-Tool 'uv'
     if ($uv -and (Invoke-Tool $uv @('tool', 'install', 'markitdown[all]'))) {
         # puts uv's tool folder on your PATH, so Claude can run markitdown. Its "restart your shell" line is hidden.
         $null = Invoke-Tool $uv @('tool', 'update-shell')
+        Update-ToolPath
         $script:InstalledTools = $true
     } else { Warn ('MarkItDown: not installed. Run this later in a new PowerShell window: ' + $MarkItDownCommand) }
 }
@@ -317,6 +318,7 @@ function Install-Plugins($List) {
     foreach ($pl in $List) {
         if ($have -contains $pl.Install) { continue }
         $marketName = ($pl.Install -split '@')[1]
+        Now ('Installing the ' + $pl.Label)
         if (-not @($markets | Where-Object { $_.name -eq $marketName -or $_.repo -eq $pl.Market }).Count) {
             Say ('claude plugin marketplace add ' + $pl.Market)
             if (-not (Invoke-Tool $claude @('plugin', 'marketplace', 'add', $pl.Market))) { Warn 'The marketplace was not added; trying the install anyway.' }
@@ -337,13 +339,13 @@ function Set-ClaudeMemChoices([string]$Folder) {
         New-Item -ItemType Directory -Force -Path $Folder | Out-Null
         $utf8 = New-Object System.Text.UTF8Encoding($false)
         [IO.File]::WriteAllText($settingsFile, '{"CLAUDE_MEM_MODEL": "haiku"}', $utf8)
-        Say 'claude-mem: set its memory model to Haiku.'
+        Now 'claude-mem: set its memory model to Haiku.'
         $sharingFile = Join-Path $Folder 'telemetry.json'
         if (-not (Test-Path -LiteralPath $sharingFile)) {
             $choice = [ordered]@{ enabled = $false; installId = [guid]::NewGuid().ToString()
                                   decidedAt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') }
             [IO.File]::WriteAllText($sharingFile, ($choice | ConvertTo-Json), $utf8)
-            Say 'claude-mem: turned its usage sharing off.'
+            Now 'claude-mem: turned its usage sharing off.'
         }
     } catch { Warn ('Could not write the claude-mem settings in ' + $Folder + '. It still works with its own defaults.') }
 }
@@ -435,7 +437,8 @@ try {
         $py = Find-Python
         $winget = Find-Tool 'winget'
         if (-not $py -and $winget) {
-            Say 'Python 3.11 or newer was not found. Installing it with winget (a minute or two; its own messages are hidden unless it fails).'
+            Say 'Python 3.11 or newer was not found.'
+            Now 'Installing Python 3.14 (a minute or two)'
             $null = Invoke-Tool $winget (Get-WingetArgs 'Python.Python.3.14')
             Update-ToolPath
             $usual = @()
@@ -572,7 +575,7 @@ try {
         Copy-Item -LiteralPath $extrasSrc -Destination $extrasDest -Recurse -Force
     }
     $script:FilesCopied = $true
-    Say ("Copied $copied files" + $(if ($kept -gt 0) { " (kept your own settings in $kept file(s))" } else { '' }) + '. Your data folder is never touched.')
+    Now ("Copied $copied files" + $(if ($kept -gt 0) { " (kept your own settings in $kept file(s))" } else { '' }) + '. Your data folder is never touched.')
     if (-not $freshConfig) {
         # An update keeps your config.json: add the settings this version needs and yours lacks, change nothing else.
         $out = & $py.Exe -I $helper config-upgrade --config (Join-Path $Target 'config.json') --defaults (Join-Path $source 'config.json')
@@ -625,13 +628,14 @@ try {
     New-StartupShortcut (Join-Path $StartupDir 'Relay Server.lnk') 'server' 'Relay server (hidden)'
     if ($RelayPartsNow['desk']) {
         New-StartupShortcut (Join-Path $StartupDir 'Relay Desk Helper.lnk') 'desk' 'Relay desk helper (click only, hidden)'
-        Say 'Created "Relay Server" and "Relay Desk Helper" in your Startup folder. The desk helper only suggests; it never switches a model without your click.'
-    } else { Say 'Created "Relay Server" in your Startup folder.' }
+        Now 'Created "Relay Server" and "Relay Desk Helper" in your Startup folder.'
+        Say 'The desk helper only suggests; it never switches a model without your click.'
+    } else { Now 'Created "Relay Server" in your Startup folder.' }
     if (Get-RelayLaunch 'watch') { New-StartupShortcut (Join-Path $StartupDir 'Relay Game Watch.lnk') 'watch' 'Relay game watcher (hidden)' }      # not in the pack: only where gamewatch.py is installed
     # the Startup shortcuts stay as the backup: a second copy stops at once (the server's port, the desk helper's and the
     # watcher's single-instance mutex)
     foreach ($spec in @(Get-RelayTaskSpecs)) {
-        try { Register-RelayStartTask $spec.Name $spec.Role $spec.Description; Say ($spec.Label.Replace(' starts at sign-in', '') + ' now starts as soon as you sign in to Windows.') }
+        try { Register-RelayStartTask $spec.Name $spec.Role $spec.Description; Now ($spec.Label.Replace(' starts at sign-in', '') + ' now starts as soon as you sign in to Windows.') }
         catch { Warn ('Could not add the sign-in task "' + $spec.Name + '" (' + $_.Exception.Message + '). ' + $spec.Label.Replace(' starts at sign-in', '') + ' still starts from the Startup folder, a minute or two later.') }
     }
     # One icon, "Relay", opens the window: status, Pause or Start, Update (no new PIN) and the setup checks.
@@ -640,12 +644,13 @@ try {
         New-Item -ItemType Directory -Force -Path $DesktopDir | Out-Null
         New-RelayShortcut (Join-Path $DesktopDir 'Relay.lnk')
         $desktopLinkMade = $true
-        Say 'Created "Relay" on your Desktop. Open it to see how Relay is doing, to pause or start it, and to update it when an update is available.'
+        Now 'Created "Relay" on your Desktop.'
+        Say 'Open it to see how Relay is doing, to pause or start it, and to update it when an update is available.'
     } catch { Warn ('Could not make the "Relay" shortcut on your Desktop. Double-click Update-Relay.cmd in ' + $Target + ' to update instead.') }
     try {
         New-Item -ItemType Directory -Force -Path $StartMenuDir | Out-Null
         New-RelayShortcut (Join-Path $StartMenuDir 'Relay.lnk')
-        Say 'Created "Relay" in your Start menu.'
+        Now 'Created "Relay" in your Start menu.'
     } catch { Warn ('Could not make the "Relay" shortcut in your Start menu. Double-click Update-Relay.cmd in ' + $Target + ' to update instead.') }
     # 13 Dec 2026: Windows keeps the old picture of a shortcut whose icon file keeps its name (an update replaced relay.ico and
     # the Desktop kept the old logo). app\Refresh-Icons.ps1 points the "Relay" shortcuts at a copy named by the icon's content
@@ -665,7 +670,7 @@ try {
             try {
                 if ((Test-Path -LiteralPath $oldPath) -and (Test-OwnShortcut $oldPath $Target)) {
                     Remove-Item -LiteralPath $oldPath -Force
-                    Say ('Removed the old "' + $old.Replace('.lnk', '') + '" icon from your Desktop. "Relay" does the same.')
+                    Now ('Removed the old "' + $old.Replace('.lnk', '') + '" icon from your Desktop. "Relay" does the same.')
                 }
             } catch { Warn ('Could not remove the old "' + $old.Replace('.lnk', '') + '" icon from your Desktop. You can delete it yourself.') }
         }
@@ -679,7 +684,8 @@ try {
         $ico = Join-Path $Target 'app\relay.ico'
         if (Test-Path -LiteralPath $ico) { $lnk.IconLocation = $ico }
         $lnk.Save()
-        Say 'Created "Check Relay" in your Start menu. It shows this list again any time and finishes what is left.'
+        Now 'Created "Check Relay" in your Start menu.'
+        Say 'It shows this list again any time and finishes what is left.'
     } catch { Warn ('Could not make the "Check Relay" shortcut in your Start menu. Double-click Check-Relay.cmd in ' + $Target + ' instead.') }
     Result 'shortcuts made.'
 
@@ -691,7 +697,7 @@ try {
     if ($MayInstall -and -not $FakeBin) {
         $ccUpdate = Join-Path $Target 'claude_code_update.py'
         if (Test-Path -LiteralPath $ccUpdate) {
-            try { foreach ($l in @(& $py.Exe -I $ccUpdate)) { Say ([string]$l).Trim() } } catch { Warn 'Could not check the Claude Code version.' }
+            try { foreach ($l in @(& $py.Exe -I $ccUpdate)) { Now ([string]$l).Trim() } } catch { Warn 'Could not check the Claude Code version.' }
         }
     }
     }

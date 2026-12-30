@@ -15,6 +15,8 @@ if (-not (Get-Command Get-RelayLink -ErrorAction SilentlyContinue)) {
 
 function Say([string]$text)  { Write-Host ('  ' + $text) }
 function Warn([string]$text) { Write-Host ('  NOTE: ' + $text) -ForegroundColor Yellow }
+# What is being installed or changed right now: the setup window shows these lines live, under the step they belong to.
+function Now([string]$text)  { Say $text; if ($SetupUi) { Send-Relay ([ordered]@{ t = 'now'; text = $text }) } }
 
 # ---- Public edition: a pack with Relay\edition.json saying public and no activation_policy.json needs no PIN activation
 function Test-PublicEdition([string]$RelayDir) {
@@ -195,12 +197,15 @@ function Find-Python([string[]]$Also = @()) {
 
 function Update-ToolPath {
     # A new install changes PATH in the registry, not in this window: add what is new there.
-    if ($FakeBin) { $more = [string]$env:RELAY_TEST_REGISTRY_PATH }
-    else {
-        $more = @([Environment]::GetEnvironmentVariable('Path', 'Machine'), [Environment]::GetEnvironmentVariable('Path', 'User'),
-                  (Join-Path $env:USERPROFILE '.local\bin'), (Join-Path $env:USERPROFILE '.bun\bin')) -join ';'
+    if ($FakeBin) { $saved = @(([string]$env:RELAY_TEST_REGISTRY_PATH).Split(';')) }
+    else { $saved = @((@([Environment]::GetEnvironmentVariable('Path', 'Machine'), [Environment]::GetEnvironmentVariable('Path', 'User')) -join ';').Split(';')) }
+    foreach ($d in $saved) {
+        if ($null -ne $script:SeenPath -and $d -and $script:SeenPath -notcontains $d) { Now ('Added to your PATH (environment variable): ' + $d) }
     }
-    foreach ($d in $more.Split(';')) {
+    $script:SeenPath = $saved
+    # uv and Bun use these two folders: looked in here even before they are on the saved PATH
+    if (-not $FakeBin) { $saved += (Join-Path $env:USERPROFILE '.local\bin'), (Join-Path $env:USERPROFILE '.bun\bin') }
+    foreach ($d in $saved) {
         if ($d -and (($env:Path -split ';') -notcontains $d)) { $env:Path = $env:Path.TrimEnd(';') + ';' + $d }
     }
 }
@@ -273,7 +278,9 @@ function Get-SavedVar([string]$Name) {
     if (-not $v) { $v = [Environment]::GetEnvironmentVariable($Name, 'Process') }
     return $v
 }
-function Set-UserVar([string]$Name, $Value) { Write-Action ('SETVAR ' + $Name); [Environment]::SetEnvironmentVariable($Name, $Value, $(if ($FakeBin -or $IsThrowaway) { 'Process' } else { 'User' })) }
+function Set-UserVar([string]$Name, $Value) { Write-Action ('SETVAR ' + $Name); [Environment]::SetEnvironmentVariable($Name, $Value, $(if ($FakeBin -or $IsThrowaway) { 'Process' } else { 'User' }))
+    Now ('Set the environment variable ' + $Name + ' (only for your Windows user)')
+}
 
 function Show-KeyLine {
     Say 'Relay uses the key only to pick models for your Code tab, terminal and claude.ai messages.'
@@ -786,15 +793,15 @@ function Add-RelayCode($Py) {
     $settings = Join-Path $ClaudeDir 'settings.json'
     $out = & $Py.Exe -I $helper settings-add --settings $settings --python $Py.Exe --relay $Target --backup
     $rc = $LASTEXITCODE
-    foreach ($l in @($out)) { Say $l }
+    foreach ($l in @($out)) { Now $l }
     if ($rc -ne 0) { Warn 'settings.json was not changed. Fix the problem above and run this installer again.' }
     $out = & $Py.Exe -I $helper mcp-add --file (Join-Path $ProfileDir '.claude.json') --python $Py.Exe --relay $Target
     $rc2 = $LASTEXITCODE
-    foreach ($l in @($out)) { Say $l }
+    foreach ($l in @($out)) { Now $l }
     if ($rc2 -ne 0) { Warn '.claude.json was not changed. Fix the problem above and run this installer again.' }
     # Terminal (4 Dec 2026): Relay's status line for the `claude` command, only where there is none (yours is kept).
     if ($env:RELAY_NO_STATUSLINE -ne '1') {
-        foreach ($l in @(& $Py.Exe -I $helper statusline-add --settings $settings --python $Py.Exe --relay $Target)) { Say $l }
+        foreach ($l in @(& $Py.Exe -I $helper statusline-add --settings $settings --python $Py.Exe --relay $Target)) { Now ($l -replace '^STATUSLINE:', 'Status line:') }
     }
     return ($rc -eq 0 -and $rc2 -eq 0)
 }
@@ -824,7 +831,7 @@ function Add-RelayAgents {
         $key = 'agents/' + $a
         if ((Test-Path -LiteralPath $d) -and $rec.ContainsKey($key) -and $rec[$key] -eq (Get-FileSha $d)) { Say "$a : already installed" }
         elseif (Test-Path -LiteralPath $d) { Say "$a : you already have one, kept yours" }
-        else { Copy-Item -LiteralPath (Join-Path $src ('agents\' + $a)) -Destination $d; $rec[$key] = Get-FileSha $d; Say "$a : installed" }
+        else { Copy-Item -LiteralPath (Join-Path $src ('agents\' + $a)) -Destination $d; $rec[$key] = Get-FileSha $d; Now "$a : installed" }
     }
     Write-ExtrasRecord $rec
     Say 'Explore and quick-edit run on Haiku, builder on Sonnet, architect on Opus.'
@@ -835,7 +842,7 @@ function Add-RelayClaudeMd($Py) {
     if (-not $src) { Warn 'Relay''s rules text was not found next to the setup, so CLAUDE.md was not changed.'; return $false }
     $out = & $Py.Exe -I (Get-RelayHelper) claude-md-add --file (Join-Path $ClaudeDir 'CLAUDE.md') --section (Join-Path $src 'claude-md-section.md')
     $rc = $LASTEXITCODE
-    foreach ($l in @($out)) { Say $l }
+    foreach ($l in @($out)) { Now $l }
     return ($rc -eq 0)
 }
 function Add-RelaySkills {
@@ -859,7 +866,7 @@ function Add-RelaySkills {
         foreach ($f in @(Get-ChildItem -LiteralPath $skillDest -Recurse -File -Force)) {
             $rec['skills/' + $name + '/' + $f.FullName.Substring($root.Length + 1).Replace('\', '/')] = Get-FileSha $f.FullName
         }
-        Say ($name + ': installed. ' + $about[$name])
+        Now ($name + ': installed. ' + $about[$name])
     }
     Write-ExtrasRecord $rec
     return $true

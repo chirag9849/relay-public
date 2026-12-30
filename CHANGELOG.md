@@ -6,6 +6,10 @@ run without a PIN.
 
 ## Unreleased
 
+## v0.4.19 - 2026-12-30 (Relay 6.7)
+- Setup now shows, while it happens, which tool it is installing and which environment variables and settings it changes.
+  A key's value is never shown, only the variable's name.
+
 ## v0.4.18 - 2026-12-30 (Relay 6.6)
 - Better picks: old ratings no longer change which Claude model Relay picks. Measured on 243 messages with a known right answer,
   picks were right 163 times without them and 153 times with them.

@@ -299,7 +299,7 @@ partial class Wizard
         p.Body = Head("Getting your PC ready", "This takes a moment.");
         p.Body.Add(Ui.Card(Ui.Stack(Ui.T("Relay needs a free program called Python", 17, "Text", true),
             Ui.T("If your PC does not have it yet, it is installed now. That takes about 2 minutes.").At(0, 6),
-            Ui.T("**If Windows asks to allow an install, click Yes.**").At(0, 10))));
+            Ui.T("**If Windows asks to allow an install, click Yes.**").At(0, 10), NowLines("python", true))));
         Show(p);
     }
 
@@ -650,6 +650,7 @@ partial class Wizard
 
     static readonly Dictionary<string, string> Plain = new Dictionary<string, string>
     {
+        { "python", "Get Python" }, { "key", "Save your key" }, { "freemodels", "Turn on free models" },
         { "copy", "Copy Relay to this PC" }, { "shortcuts", "Make the Relay icon" }, { "settings", "Connect Relay to Claude Code" }, { "agents", "Add four small helpers" },
         { "claudemd", "Add Relay's working rules" }, { "skills", "Add two skills" }, { "tools", "Get the free extra tools" }, { "start", "Start Relay" }
     };
@@ -695,20 +696,33 @@ partial class Wizard
         if (rows == null) return;
         Ui.Root = Root;
         rows.Children.Clear();
-        var mine = (plan ?? new List<Msg>()).Where(s => !OwnPage.Contains(s.S("id"))).ToList();
+        var mine = (plan ?? new List<Msg>()).Where(s => !OwnPage.Contains(s.S("id")) || now.ContainsKey(s.S("id"))).ToList();
+        FrameworkElement working = null;
         int ready = mine.Count(s => done.Contains(s.S("id")));
         bar.Child = Ui.MovingBar(10, mine.Count == 0 ? 0 : (double)ready / mine.Count);
         foreach (var s in mine)
         {
             string id = s.S("id"), name;
             if (!Plain.TryGetValue(id, out name)) name = s.S("title");
-            bool ok = done.Contains(id), now = !ok && id == step;
+            bool ok = done.Contains(id), active = !ok && id == step;
             var mark = new Grid { Width = 24, Height = 24 };
             if (ok) mark.Children.Add(Ui.Tick("Mint", 16));
-            else mark.Children.Add(new Ellipse { Width = now ? 14 : 10, Height = now ? 14 : 10, Fill = now ? Ui.Colour("BlueLight") : null, Stroke = Ui.Colour(now ? "BlueLight" : "LineStrong"), StrokeThickness = 2 });
-            var t = Ui.T(name + (now ? (id == "tools" && wantTools ? "... this is the longest step" : "...") : ""), 16, now ? "Text" : ok ? "Soft" : "Dim", now).At(12, 0);
-            rows.Children.Add(Ui.Columns("a 1", mark, t).At(0, rows.Children.Count == 0 ? 0 : 9));
+            else mark.Children.Add(new Ellipse { Width = active ? 14 : 10, Height = active ? 14 : 10, Fill = active ? Ui.Colour("BlueLight") : null, Stroke = Ui.Colour(active ? "BlueLight" : "LineStrong"), StrokeThickness = 2 });
+            var t = Ui.T(name + (active ? (id == "tools" && wantTools ? "... the longest step. If Windows asks, click Yes." : "...") : ""), 16, active ? "Text" : ok ? "Soft" : "Dim", active).At(12, 0);
+            var row = Ui.Stack(Ui.Columns("a 1", mark, t), NowLines(id, active)).At(0, rows.Children.Count == 0 ? 0 : 9);
+            rows.Children.Add(row);
+            if (active) working = row;
         }
+        if (working != null && details.Visibility != Visibility.Visible) { Root.UpdateLayout(); working.BringIntoView(); }
+    }
+    /// What the installer said it installed or changed in this step. The line it is busy with is the bright one.
+    StackPanel NowLines(string id, bool active)
+    {
+        var box = Ui.Stack();
+        List<string> lines;
+        if (!now.TryGetValue(id, out lines)) return box;
+        for (int i = 0; i < lines.Count; i++) box.Children.Add(Ui.T(lines[i], 15, active && i == lines.Count - 1 ? "Text" : "Dim").At(36, 4));
+        return box;
     }
     void ShowLastCheck()
     {

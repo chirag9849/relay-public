@@ -63,9 +63,10 @@ bar() { printf '%s============================================================%s
 DONE_LIST=""; SKIP_LIST=""; LATER=""
 later() { LATER="${LATER}  - $1
 "; }
-did()  { DONE_LIST="${DONE_LIST}  [done]    $1
+# each line shows at the moment it happens, and once more in the list at the end
+did()  { say "  [done]    $1"; DONE_LIST="${DONE_LIST}  [done]    $1
 "; }
-skip() { SKIP_LIST="${SKIP_LIST}  [skipped] $1
+skip() { say "  [skipped] $1"; SKIP_LIST="${SKIP_LIST}  [skipped] $1
 "; }
 say()  { printf '%s\n' "$*"; }
 step() { printf '\n== %s\n' "$*"; }

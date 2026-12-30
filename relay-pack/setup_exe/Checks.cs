@@ -35,6 +35,7 @@ static class Checks
     static string Final(bool ok, string why, bool open, string checks) { return "{\"t\":\"final\",\"code\":" + (ok ? 0 : 1) + ",\"installed\":" + (ok ? "true" : "false") + ",\"line\":\"\",\"why\":\"" + why + "\",\"claude_open\":" + (open ? "true" : "false") + ",\"target\":\"x\",\"checks\":[" + checks + "]}"; }
     static string Check(string id, string label, string status) { return "{\"id\":\"" + id + "\",\"label\":\"" + label + "\",\"status\":\"" + status + "\",\"note\":\"made up for the picture\",\"fix\":\"\",\"blocking\":false}"; }
     static string Step(string id) { return "{\"t\":\"step\",\"id\":\"" + id + "\"}"; }
+    static string Now(string text) { return Json.Write(new Dictionary<string, object> { { "t", "now" }, { "text", text } }); }
     static string Result(string id) { return "{\"t\":\"result\",\"id\":\"" + id + "\",\"text\":\"\"}"; }
 
     class Shot { public string Name; public bool Public; public string Problem = ""; public List<string> Feed = new List<string>(); public Action<Wizard> Then; }
@@ -77,7 +78,9 @@ static class Checks
         ask("08_tools", Ask("tools", "{\"missing\":[\"Git (keeps versions of your files)\",\"Node.js\",\"Plugin claude-mem (memory for Claude)\"]}"));
         var go = add("09_installing");
         foreach (string s in new[] { "copy", "shortcuts", "settings", "agents", "claudemd", "skills" }) { go.Feed.Add(Step(s)); go.Feed.Add(Result(s)); }
+        go.Feed.Insert(1, Step("key")); go.Feed.Insert(2, Now("Set the environment variable RELAY_ANTHROPIC_API_KEY (only for your Windows user)")); go.Feed.Insert(3, Result("key"));
         go.Feed.Add(Step("tools"));
+        foreach (string s in new[] { "Installing Git (downloads the plugins)", @"Added to your PATH (environment variable): C:\Program Files\Git\cmd", "Installing Node.js 20.12 or newer (runs plugin code)" }) go.Feed.Add(Now(s));
         var more = add("09_installing_details");
         more.Feed.AddRange(go.Feed.Skip(1));
         more.Then = w => { for (int i = 1; i < 14; i++) w.ForPicture("log"); w.Press("details"); };

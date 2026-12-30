@@ -62,6 +62,7 @@ partial class Wizard
     bool isPublic;
     List<Msg> plan;                                   // null until the installer sent it
     readonly HashSet<string> done = new HashSet<string>();
+    readonly Dictionary<string, List<string>> now = new Dictionary<string, List<string>>();      // step: what it installed or changed
     readonly List<string> log = new List<string>();
     readonly List<string> secrets = new List<string>();
     string lastPin = "";                                        // kept for a second try without internet, only here
@@ -223,7 +224,7 @@ partial class Wizard
 
     void StartSetup()
     {
-        plan = null; ask = null; step = lastPin = lastWord = ""; newKey = newFreeKey = pendingKey = null; sentKey = ""; done.Clear();
+        plan = null; ask = null; step = lastPin = lastWord = ""; newKey = newFreeKey = pendingKey = null; sentKey = ""; done.Clear(); now.Clear();
         asking = stopping = skipBrowser = skipProfile = update = activationOver = false;
         exitCode = 2;
         running = true;
@@ -313,6 +314,14 @@ partial class Wizard
                 if (stopping) break;
                 if (pageName == "install") DrawRows();
                 else if (plan != null && plan.Count > 0 && plan[plan.Count - 1].S("id") == m.S("id")) ShowLastCheck();
+                break;
+            case "now":                               // what is being installed or changed, shown under its step
+                if (!now.ContainsKey(step)) now[step] = new List<string>();
+                now[step].Add(m.S("text"));
+                if (stopping) break;
+                if (pageName == "prepare") ShowPrepare();
+                else if (pageName == "install") DrawRows();
+                else if (!OwnPage.Contains(step)) ShowInstall();
                 break;
             case "ask":
                 ask = m; asking = true;
