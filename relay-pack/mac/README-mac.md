@@ -121,6 +121,13 @@ opens without any of this. Nothing in Relay is signed or notarized.
   `extras`, `browser`). It takes out only what Relay added for that part. Add a part back by running `install.sh`
   again: it shows your parts with the current ones ticked.
 
+## If an install goes wrong (a copy from an invite)
+
+What goes to the person who invited you, only when an install goes wrong: the step, the error, the last part of the
+setup's log, your macOS version, free disk space and memory. Keys, PIN, your user name and email addresses are
+taken out first. They can see that it came from you. An install that works sends nothing. The public edition sends
+nothing, ever.
+
 ## Updates
 
 A copy from an invite: open the Relay app and choose **Update Relay**, or run `relay update` in Terminal. It

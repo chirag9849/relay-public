@@ -1,5 +1,6 @@
 #!/bin/bash
-# Relay installer for macOS (bash 3.2 compatible). No sudo, no admin, nothing is sent to anyone.
+# Relay installer for macOS (bash 3.2 compatible). No sudo, no admin. Only a copy from an invite sends anything: why an
+# install went wrong, to the person who invited you (see "failure report" below).
 #   bash install.sh [--source DIR] [--target DIR] [--no-key] [--key-from-env] [--skip-key-test] [--no-start] [--no-link] [--pin XXXX-XXXX] [--parts LIST] [--free yes|no] [--yes]
 # --source DIR       folder holding Relay's files (default: ../../relay in the repo, or ./Relay inside a built pack)
 # --target DIR       install folder (default "$HOME/Library/Application Support/Relay")
@@ -60,7 +61,7 @@ if [ -t 1 ] && [ -t 2 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]
 fi
 bar() { printf '%s============================================================%s\n' "$1" "$PLAIN"; }
 
-DONE_LIST=""; SKIP_LIST=""; LATER=""
+DONE_LIST=""; SKIP_LIST=""; LATER=""; STEP=""; WRONG=""; THEIRS=0; SAID=""; REASON=""
 later() { LATER="${LATER}  - $1
 "; }
 # each line shows at the moment it happens, and once more in the list at the end
@@ -69,7 +70,79 @@ did()  { say "  [done]    $1"; DONE_LIST="${DONE_LIST}  [done]    $1
 skip() { say "  [skipped] $1"; SKIP_LIST="${SKIP_LIST}  [skipped] $1
 "; }
 say()  { printf '%s\n' "$*"; }
-step() { printf '\n== %s\n' "$*"; }
+step() { STEP="$*"; printf '\n== %s\n' "$*"; }
+# a step the installer tried and could not do, in an install that still finishes: reported at the end, as on Windows
+wrong() { skip "$1"; WRONG="${WRONG:+$WRONG; }$1"; }
+
+# ---- failure report (relay-pack/tests/test_mac_report.py runs this block on its own)
+# A copy from an invite tells the person who invited you what went wrong: one POST beside the activation address, by the
+# rules of relay-pack/setup_exe/Report.cs. The public edition has no activation file and sends nothing. A fault in here
+# is silent and never changes the install's result. perl and curl are part of macOS, so this works without Python too.
+IFS= read -r -d '' REPORT_PL <<'PLEOF' || true
+use strict; use warnings; use Encode qw(decode); use JSON::PP;
+sub env { my $v = $ENV{$_[0]}; decode("UTF-8", defined $v ? $v : "") }
+sub clean {
+    my $t = shift;
+    for (split /\n/, env("R_SECRETS")) {        # the PIN and the key of this run, however they are written
+        my $p = join "[\\s-]*", map { quotemeta } grep { !/[\s-]/ } split //;
+        $t =~ s/$p/(hidden)/gi if length $p;
+    }
+    $t =~ s/(?:sk-ant|sk-or|sk-proj|csk-|nvapi-|ghp_|gsk_|AIza)[\w-]{6,}/(hidden)/g;
+    my $home = env("HOME");
+    $t =~ s/\Q$home\E(?!\w)/~/gi if length($home) > 3;
+    $t =~ s{/Users/[^/\s"']+}{~}g;
+    $t =~ s/[\w.%+-]+\@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}/(hidden)/g;
+    for (split /\n/, env("R_NAMES")) { $t =~ s/(?<!\w)\Q$_\E(?!\w)/(name)/gi if length >= 3 }
+    $t =~ s{(?<![A-Za-z0-9-])([2-9A-HJKMNP-Z]{4}-[2-9A-HJKMNP-Z]{4})(?![A-Za-z0-9-])}
+           { my $m = $1; $m eq uc($m) || $m =~ /\d/ ? "(hidden)" : $m }gie;
+    $t =~ s/(?<![\w.])\+?(?:\d[ ()-]{0,2}){9,14}\d(?![\w.])/(hidden)/g;      # phone numbers
+    $t =~ s{OneDrive(?: - |-)[^/\\\n"']+}{OneDrive - (name)}g;
+    return $t;
+}
+(my $error = env("R_ERROR")) =~ s/\s+/ /g;
+my $log = clean(join "\n", grep { !/Browser: |Add Relay to |Relay (already saw|saw|did not hear)|in profile "/ } split /\n/, env("R_LOG"));
+$log = substr($log, -8000) if length($log) > 8000;
+my %body = (platform => "mac", version => substr(env("R_VERSION"), 0, 40), step => substr(clean(env("R_STEP")), 0, 60),
+    error => substr(clean($error), 0, 500), system => substr(env("R_SYSTEM"), 0, 200), log => $log,
+    installed => env("R_INSTALLED") eq "1" ? JSON::PP::true : JSON::PP::false);
+$body{invite} = env("R_INVITE") if env("R_INVITE") =~ /^[0-9a-f]{32}$/;
+my $json = JSON::PP->new->utf8->canonical;
+my $out = $json->encode(\%body);
+while (length($out) > 12000 && length($body{log})) {     # the service refuses more: the log gives way from the front
+    my $n = int((length($out) - 12000 + 5) / 6);
+    substr($body{log}, 0, $n < length($body{log}) ? $n : length($body{log})) = "";
+    $out = $json->encode(\%body);
+}
+print $out;
+PLEOF
+report() { # report ERROR LOG INSTALLED(0|1)
+  [ -f "$SOURCE/activation_policy.json" ] && [ ! -f "$SOURCE/edition.json" ] || return 0
+  local url ver label system disk mem host names body
+  url="$(sed -n 's|.*"url": *"\([^"]*\)/activate".*|\1/problem|p' "$SOURCE/activation_policy.json" 2>/dev/null)"
+  [ -n "$url" ] || return 0
+  ver="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$SOURCE/pack_version.json" 2>/dev/null)"
+  label="$(sed -n 's/.*"label": *"\([^"]*\)".*/\1/p' "$SOURCE/pack_version.json" 2>/dev/null)"
+  system="macOS $(sw_vers -productVersion 2>/dev/null)"
+  disk="$(df -k "$HOME" 2>/dev/null | awk 'NR==2 { print int($4 / 1048576) }')"; [ -n "$disk" ] && system="$system, $disk GB free"
+  mem="$(sysctl -n hw.memsize 2>/dev/null | awk '{ print int($1 / 1073741824) }')"; [ -n "$mem" ] && system="$system, $mem GB memory"
+  host="$(hostname 2>/dev/null)"
+  names="$(id -un 2>/dev/null)
+$(basename "$HOME")
+$host
+${host%%.*}
+$(scutil --get ComputerName 2>/dev/null)
+$(scutil --get LocalHostName 2>/dev/null)"
+  body="$(R_ERROR="$1" R_LOG="$2" R_INSTALLED="$3" R_STEP="$STEP" R_VERSION="${label:+$label ($ver)}" R_SYSTEM="$system" \
+    R_INVITE="$(sed -n 's/.*invite[\\": ]*\([0-9a-f]\{32\}\).*/\1/p' "$TARGET/data/activation.json" 2>/dev/null)" \
+    R_SECRETS="$PIN
+${KEY:-}" R_NAMES="$names" perl -e "$REPORT_PL" 2>/dev/null)"
+  [ -n "$body" ] || return 0
+  printf '%s' "$body" | curl -fs -m 10 -A Relay-Setup -H 'Content-Type: application/json; charset=utf-8' -H 'Expect:' \
+    --data-binary @- "$url" 2>/dev/null | grep -q '"ok": *true' &&
+    say "What went wrong was sent to the person who invited you, without your keys or PIN."
+  return 0
+}
+# ---- end failure report
 die()  {
   if [ "$UPDATE" = 1 ]; then printf '\nSTOPPED: %s\n' "$1" >&2; [ -n "${2:-}" ] && printf '%s\n' "$2" >&2; exit 1; fi
   { printf '\n'; bar "$RED"
@@ -78,6 +151,10 @@ die()  {
     printf 'What to do:\n%s\n' "${2:-Read the line above, then run this installer again.}"
     printf 'Running the installer again is safe: what is already done is kept.\n'
     bar "$RED"; } >&2
+  # a stop by the person and a refused PIN are not faults
+  [ "$THEIRS" = 1 ] || report "${REASON:-$1}" "$DONE_LIST$SKIP_LIST$SAID
+STOPPED: $1
+${2:-}" 0
   exit 1
 }
 IS_MAC=0; [ "$(uname -s)" = "Darwin" ] && IS_MAC=1
@@ -298,11 +375,17 @@ if [ -f "$SOURCE/activation_policy.json" ]; then
   if [ "$STATE" = "ok" ]; then
     did "already activated on this Mac (no PIN needed)"
   else
-    if [ -n "$PIN" ]; then printf '%s\n' "$PIN" | "$PY" -I "$SOURCE/activation.py" --data "$TARGET/data"
-    elif [ "$YES" = 0 ] && [ -t 0 ]; then "$PY" -I "$SOURCE/activation.py" --data "$TARGET/data"
+    SAIDF="$(mktemp "${TMPDIR:-/tmp}/relaypin.XXXXXX")"   # what activation says, for the failure report
+    if [ -n "$PIN" ]; then printf '%s\n' "$PIN" | "$PY" -I "$SOURCE/activation.py" --data "$TARGET/data" 2>&1 | tee "$SAIDF"
+    elif [ "$YES" = 0 ] && [ -t 0 ]; then "$PY" -I "$SOURCE/activation.py" --data "$TARGET/data" 2>&1 | tee "$SAIDF"
     else say "No PIN was given (--pin XXXX-XXXX) and there is no one to type it."; fi
-    if [ "$(act_state)" = "ok" ]; then did "activated on this Mac with your PIN"
-    else die "Relay was not activated, so I stopped. Nothing else was installed or changed." \
+    SAID="$(cat "$SAIDF" 2>/dev/null)"; rm -f "$SAIDF"
+    if [ "$(act_state)" = "ok" ]; then did "activated on this Mac with your PIN"; SAID=""
+    else
+      REASON="$(printf '%s\n' "$SAID" | tail -n 1)"
+      # nothing typed, or a PIN the service refused (PinProblem in setup_exe/Pages.cs)
+      case "$REASON" in ""|*"not accepted"*|*"never uses"*|*"oo many"*|*paused*|*"ype the 8 characters"*|*"No PIN was typed"*) THEIRS=1 ;; esac
+      die "Relay was not activated, so I stopped. Nothing else was installed or changed." \
 "Check the PIN (8 characters like ABCD-2345, from the person who invited you)
 and run the installer again:
   bash install.sh --pin XXXX-XXXX"; fi
@@ -343,7 +426,7 @@ say "Parts: $PARTS_NOW"
 
 # ---- 3. Install folder
 step "3. Copying Relay to $TARGET"
-ask_yes "Install Relay into '$TARGET'?" || die "Cancelled. Nothing was changed."
+ask_yes "Install Relay into '$TARGET'?" || { THEIRS=1; die "Cancelled. Nothing was changed."; }
 mkdir -p "$TARGET/data/logs" "$TARGET/bin" || die "Cannot create $TARGET."
 # ---- update notice
 # On an update, before the new files go in: the build being replaced, so the new one can say "Relay is updated" once.
@@ -444,7 +527,7 @@ if [ "$IS_MAC" = 1 ] && command -v security >/dev/null 2>&1; then
     mv "$TARGET/macos_ca.pem.tmp" "$TARGET/macos_ca.pem"
     did "Apple's root certificates exported to macos_ca.pem (so python.org Python can check HTTPS)"
   else
-    rm -f "$TARGET/macos_ca.pem.tmp"; skip "certificate export failed; if HTTPS errors appear, run Python's 'Install Certificates.command'"
+    rm -f "$TARGET/macos_ca.pem.tmp"; wrong "certificate export failed; if HTTPS errors appear, run Python's 'Install Certificates.command'"
   fi
 else
   skip "certificate export (not macOS)"
@@ -636,7 +719,7 @@ elif [ "$IS_MAC" = 1 ] && command -v launchctl >/dev/null 2>&1; then
   else
     launchctl unload "$PLIST" >/dev/null 2>&1
     if launchctl load -w "$PLIST" >/dev/null 2>&1; then did "server loaded with launchctl load (older macOS)"
-    else skip "server could not be loaded; sign out and in again, or run: launchctl bootstrap gui/$UIDN \"$PLIST\""; fi
+    else wrong "server could not be loaded; sign out and in again, or run: launchctl bootstrap gui/$UIDN \"$PLIST\""; fi
   fi
 else
   skip "server not started (no launchctl: not macOS)"
@@ -673,7 +756,7 @@ if [ "$IS_MAC" = 1 ] && command -v osacompile >/dev/null 2>&1 && [ -f "$APPSRC" 
     did "Relay app built on this Mac: $APP (open it from Finder or Launchpad)"
   else
     OSAERR="$(printf '%s\n' "$OSAERR" | head -n 1)"   # its first line names the place in the script
-    skip "the Relay app could not be built (osacompile: $OSAERR)"
+    wrong "the Relay app could not be built (osacompile: $OSAERR)"
     later "The Relay app could not be built. Run this installer again later."
   fi
   rm -f "$TMPAS"
@@ -686,7 +769,7 @@ if [ "$NO_START" = 0 ] && [ "$IS_MAC" = 1 ]; then
   n=0; while [ $n -lt 20 ]; do curl -s -m 2 -o /dev/null http://127.0.0.1:8765/ && break; n=$((n+1)); sleep 1; done
   if [ $n -lt 20 ]; then did "the chat server answers at http://127.0.0.1:8765"
   else
-    skip "the server did not answer yet; see $TARGET/data/logs/server.err.log"
+    wrong "the server did not answer yet; see $TARGET/data/logs/server.err.log"
     later "Relay's server has not answered yet. Sign out of your Mac and sign in again, then open Relay."
   fi
 fi
@@ -776,4 +859,5 @@ if has_part browser && [ "$NO_START" = 0 ]; then
   offer_page http://127.0.0.1:8765/tour
 fi
 bar "$GREEN"
+[ -z "$WRONG" ] || report "$WRONG" "$DONE_LIST$SKIP_LIST" 1
 exit 0
