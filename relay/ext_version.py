@@ -136,15 +136,24 @@ def clear_reserved(ext_dir: Path) -> list[str]:
     return gone
 
 
+def ext_folder(folder: Path) -> Path:
+    """Where the browser loads the extension from: Relay's own ext, or "extension": {"folder": ...} in config.local.json."""
+    try:        # read here, not through config_file: the installers run this file with python -I, which finds no neighbours
+        return Path(json.loads((folder / "config.local.json").read_text(encoding="utf-8-sig"))["extension"]["folder"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return folder / "ext"
+
+
 def after_update(folder: Path | str, data_dir: Path | str | None = None, *, wait_s: float = WAIT_S,
                  sleep=time.sleep, clock=time.time, running=browser_running, say=lambda text: None) -> str:
     """One of the states in the module text."""
     folder = Path(folder)
     data_dir = Path(data_dir) if data_dir else folder / "data"
-    want = disk_version(folder / "ext")
+    ext = ext_folder(folder)
+    want = disk_version(ext)
     if not want:
         return "unknown"
-    clear_reserved(folder / "ext")    # before the extension's own reload, which waits at least 10 seconds
+    clear_reserved(ext)               # before the extension's own reload, which waits at least 10 seconds
     if not extension_used(data_dir, clock()):
         return "not_used"
     row = read(data_dir)

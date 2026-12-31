@@ -51,13 +51,12 @@ class Clock:
 
 
 class FakeService:
-    """A tiny stand-in for the Worker's /v1/sync. mode: ok | down | junk | refuse (401, a cancelled invite)."""
+    """A tiny stand-in for the Worker. mode: ok | down | refuse (401, a cancelled invite)."""
 
-    def __init__(self, table=None):
+    def __init__(self):
         self.posts, self.mode = [], "ok"
         self.agents = []
         self.auths = []
-        self.table = table if table is not None else {}
         outer = self
 
         class H(BaseHTTPRequestHandler):
@@ -71,8 +70,7 @@ class FakeService:
                 outer.posts.append((self.path, json.loads(body)))
                 self.send_response(503 if outer.mode == "down" else 401 if outer.mode == "refuse" else 200)
                 self.end_headers()
-                self.wfile.write(b"<html>not json" if outer.mode == "junk"
-                                 else json.dumps({"table": outer.table}).encode())
+                self.wfile.write(b"{}")
 
         self.httpd = HTTPServer(("127.0.0.1", 0), H)
         self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
@@ -95,38 +93,6 @@ def make_db(path: Path, extra_cols=False) -> None:
     con.close()
 
 
-def add(path, verdict="good", category="debugging", source="claude-code", model="sonnet", effort="medium",
-        words=50, attach=0, session="s1", sensitive=0, judge="user", ts=T0 - DAY, excerpt="SECRET-PROMPT-TEXT here",
-        note="NOTE-TEXT", weight=1):
-    con = sqlite3.connect(path)
-    cur = con.execute(
-        "INSERT INTO tasks (ts, source, session, category, suggested, model, mode, sensitive, shadow, prompt_excerpt, "
-        "prompt_hash, effort, words, has_attachment) VALUES (?,?,?,?,?,?,?,?,0,?,?,?,?,?)",
-        (ts, source, session, category, model, model, "ask", sensitive, excerpt, "HASHVALUE", effort, words, attach))
-    con.execute("INSERT INTO outcomes (task_id, ts, judge, verdict, candidate, weight, note) VALUES (?,?,?,?,?,?,?)",
-                (cur.lastrowid, ts, judge, verdict, model, weight, note))
-    con.commit()
-    con.close()
-    return cur.lastrowid
-
-
-def verdict(path, task, value, judge="user", model="sonnet", ts=T0 - DAY + 60, note="", weight=1):
-    con = sqlite3.connect(path)
-    con.execute("INSERT INTO outcomes (task_id, ts, judge, verdict, candidate, weight, note) VALUES (?,?,?,?,?,?,?)",
-                (task, ts, judge, value, model, weight, note))
-    con.commit()
-    con.close()
-
-
-def counts(rows):
-    """{model: (good, ok, bad)} summed over rows."""
-    out = {}
-    for r in rows:
-        g, o, b = out.get(r["model"], (0, 0, 0))
-        out[r["model"]] = (g + r["good"], o + r["ok"], b + r["bad"])
-    return out
-
-
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -136,176 +102,24 @@ class Base(unittest.TestCase):
         self.clock = Clock()
 
 
-class TestBatch(Base):
-    def test_rows_have_only_counts_and_buckets(self):
-        add(self.db, "good", words=10)
-        add(self.db, "ok", words=10)
-        add(self.db, "bad", words=10)
-        add(self.db, "good", words=150, attach=1, source="claude-chat")
-        rows = sl.build_batch(self.db)
-        self.assertEqual(len(rows), 2)
-        for r in rows:
-            self.assertEqual(tuple(r), sl.ROW_FIELDS)
-            self.assertEqual(r["good"] + r["ok"] + r["bad"], r["n"])
-        small = next(r for r in rows if r["size"] == "<20")
-        self.assertEqual((small["good"], small["ok"], small["bad"], small["n"], small["surface"]), (1, 1, 1, 3, "code"))
-        big = next(r for r in rows if r["size"] == "100-400")
-        self.assertEqual((big["has_attachment"], big["surface"]), (True, "chat"))
-        blob = json.dumps(rows)
-        for leak in ("SECRET-PROMPT-TEXT", "HASHVALUE", "NOTE-TEXT", "s1"):
-            self.assertNotIn(leak, blob)
+class TestWho(Base):
+    """Who may send, and where: a friend's activation token, to the configured service only."""
 
-    def test_chat_tab_verdicts_are_pooled_with_their_stored_size(self):
-        # claude.ai and desktop Chat turns keep no prompt text: their size comes from the words column (rule 126)
-        add(self.db, "good", source="chat-web", words=150, excerpt="")
-        add(self.db, "bad", source="chat-desktop", words=5, excerpt="", model="haiku")
-        con = sqlite3.connect(self.db)               # an old chat row, logged before the size was kept
-        cur = con.execute("INSERT INTO tasks (ts, source, category, model, sensitive, effort, has_attachment) "
-                          "VALUES (?, 'chat-web', 'debugging', 'sonnet', 0, 'medium', 0)", (T0 - DAY,))
-        con.execute("INSERT INTO outcomes (task_id, ts, judge, verdict, candidate, weight) "
-                    "VALUES (?,?,'user','good','sonnet',2)", (cur.lastrowid, T0 - DAY))
-        con.commit()
-        con.close()
-        rows = sl.build_batch(self.db)
-        self.assertEqual(sorted((r["surface"], r["size"], r["model"]) for r in rows),
-                         [("chat", "100-400", "sonnet"), ("chat", "<20", "haiku")])
-
-    def test_size_buckets(self):
-        self.assertEqual([sl.size_bucket(w) for w in (0, 19, 20, 99, 100, 399, 400, 5000)],
-                         ["<20", "<20", "20-100", "20-100", "100-400", "100-400", "400+", "400+"])
-
-    def test_private_sensitive_excluded_test_and_eval_rows_are_dropped(self):
-        add(self.db, category="private")
-        add(self.db, sensitive=1)
-        add(self.db, session="bad-session")
-        add(self.db, source="claude-code-test")
-        add(self.db, source="eval-lean")
-        add(self.db, source="mcp")
-        add(self.db, judge="claude")
-        add(self.db, verdict="not_delegable")
-        add(self.db, model="local")
-        add(self.db, effort="ultra", words=5)       # unknown effort and no fallback: dropped
-        add(self.db, category="Bad Category!")
-        add(self.db, verdict="good")                # the only keeper
-        rows = sl.build_batch(self.db, excluded_sessions={"bad-session"}, effort_fn=None)
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]["n"], 1)
-
-    def test_since_filters_by_rating_time(self):
-        add(self.db, ts=T0 - 3 * DAY)
-        add(self.db, ts=T0 - 1 * DAY)
-        rows = sl.build_batch(self.db, since=T0 - 2 * DAY)
-        self.assertEqual(sum(r["n"] for r in rows), 1)
-
-    def test_big_bucket_is_split_to_n_200(self):
-        con = sqlite3.connect(self.db)
-        for i in range(1, 451):
-            con.execute("INSERT INTO tasks (ts, source, category, model, sensitive, words, effort, has_attachment) "
-                        "VALUES (?, 'claude-code', 'debugging', 'sonnet', 0, 50, 'medium', 0)", (T0,))
-            con.execute("INSERT INTO outcomes (task_id, ts, judge, verdict, candidate, weight) "
-                        "VALUES (?,?,'user','good','sonnet',2)", (i, T0 - DAY))
-        con.commit()
-        con.close()
-        rows = sl.build_batch(self.db)
-        self.assertEqual([r["n"] for r in rows], [200, 200, 50])
-        self.assertTrue(all(r["n"] <= sl.MAX_N for r in rows))
-
-    def test_the_auto_judge_counts_only_where_the_model_really_ran(self):
-        for note in ("judge rubric: fine", "judge pair: fine", "msg_stats rubric: fine", "msg_stats pair: fine"):
-            add(self.db, "same", judge="auto", note=note)
-        add(self.db, "claude_better", judge="auto", note="judge pair: weaker", model="haiku")
-        add(self.db, "same", judge="evidence", note="judge evidence: replay", model="haiku", weight=0.5)
-        add(self.db, "bad", judge="outcome", note="msg_stats outcome: failed", weight=0.5)
-        add(self.db, "good", judge="evidence", note="no kind named", weight=0.5)
-        # never run, or a kind nobody has said ran: not evidence
-        for note in ("judge rubric_pick: guess", "msg_stats rubric_pick: guess", "judge new_kind: x", "", None):
-            add(self.db, "same", judge="auto", note=note)
-        add(self.db, "same", judge="estimate", note="msg_stats rubric_pick: guess", weight=0)
-        add(self.db, "same", judge="auto", note="judge pair: weighs nothing", weight=0)
-        add(self.db, "declined")                                  # he said no: that model never ran
-        self.assertEqual(counts(sl.build_batch(self.db)), {"sonnet": (4, 0, 1), "haiku": (1, 0, 1)})
-
-    def test_a_verdict_must_name_the_model_it_is_about(self):
-        t = add(self.db, "good", model="sonnet")
-        con = sqlite3.connect(self.db)
-        con.execute("UPDATE outcomes SET candidate=NULL WHERE task_id=?", (t,))   # only the task's pick is known
-        con.commit()
-        con.close()
-        self.assertEqual(sl.build_batch(self.db), [])
-        verdict(self.db, t, "bad", model="claude-haiku-5-5")
-        self.assertEqual(counts(sl.build_batch(self.db)), {"haiku": (0, 0, 1)})
-
-    def test_one_answer_counts_once_and_the_latest_word_stands(self):
-        a = add(self.db, "same", judge="auto", note="judge pair: x")
-        verdict(self.db, a, "bad")                                       # he disliked it: his word, not the judge's
-        verdict(self.db, a, "same", judge="auto", note="msg_stats pair: x", ts=T0 - 10)
-        b = add(self.db, "good")
-        verdict(self.db, b, "good")                                      # rated twice
-        verdict(self.db, b, "bad", ts=T0 - 10)                           # then changed his mind
-        self.assertEqual(counts(sl.build_batch(self.db)), {"sonnet": (0, 0, 2)})
-        # the same job also replayed on a weaker model: that is a second, different run
-        verdict(self.db, a, "same", judge="auto", model="haiku", note="judge pair: replay")
-        self.assertEqual(counts(sl.build_batch(self.db)), {"sonnet": (0, 0, 2), "haiku": (1, 0, 0)})
-
-    def test_the_row_limit_drops_the_rarest_rows(self):
-        add(self.db, category="writing_long")
-        add(self.db, category="writing_long")
-        add(self.db, category="chat")
-        with mock.patch.object(sl, "MAX_ROWS", 1):
-            self.assertEqual([r["category"] for r in sl.build_batch(self.db)], ["writing_long"])
-
-    def test_works_with_the_real_learning_db_and_derives_effort(self):
-        real = self.tmp / "real.db"
-        lr = learning.Learning(real, clock=self.clock)
-        t = lr.log_task("claude-code", "debugging", "sonnet", "ask", "why does this crash on start " * 3)
-        lr.update_task(t, model="sonnet")
-        lr.record_outcome(t, "user", "good", candidate="sonnet")
-        t2 = lr.log_task("claude-code-test", "debugging", "sonnet", "ask", "x")
-        lr.record_outcome(t2, "user", "good", candidate="sonnet")
-        rows = sl.build_batch(real)
-        self.assertEqual(len(rows), 1)
-        self.assertIn(rows[0]["effort"], sl.EFFORTS)
-        self.assertEqual(rows[0]["model"], "sonnet")
-
-    def test_excluded_sessions_read_from_hook_state(self):
-        p = self.tmp / "hook_state.json"
-        p.write_text(json.dumps({"sessions": {"a": {"excluded": True}, "b": {}}}), encoding="utf-8")
-        self.assertEqual(sl.excluded_sessions_from_state(p), {"a"})
-        self.assertEqual(sl.excluded_sessions_from_state(self.tmp / "missing.json"), set())
-
-
-class TestClient(Base):
     def setUp(self):
         super().setUp()
-        self.svc = FakeService({"debugging|sonnet": {"good": 6, "n": 8, "installs": 2}})
+        self.svc = FakeService()
         self.addCleanup(self.svc.close)
         self.data = self.tmp / "data"
-        add(self.db)
+        self.data.mkdir()
+        today = _dt.datetime.fromtimestamp(T0, _dt.timezone.utc).date().isoformat()
+        (self.data / "daily_savings.json").write_text(json.dumps({"days": [
+            {"date": today, "requests": 1, "base_usd": 2.0, "actual_usd": 1.0, "relay_usd": 0.1, "chat_usd": 1.0,
+             "helpers_usd": 0.0, "window_usd": 0.0, "effort_usd": 0.0}]}), encoding="utf-8")
 
-    def mk(self, enabled=True, endpoint=None):
-        cfg = {"shared": {"enabled": enabled, "endpoint": self.svc.url if endpoint is None else endpoint}}
-        return sl.SharedLearning(cfg, data_dir=self.data, db_path=self.db, clock=self.clock, proof_fn=proof)
-
-    def saved(self):
-        return json.loads((self.data / "shared_ratings.json").read_text("utf-8"))
-
-    def test_disabled_by_default_sends_nothing_and_stops_using_the_table(self):
-        c = sl.SharedLearning({}, data_dir=self.data, db_path=self.db, clock=self.clock)
-        self.assertEqual(c.sync()["status"], "disabled")
-        self.mk().sync()
-        self.assertTrue((self.data / "shared_ratings.json").exists())
-        self.assertEqual(self.mk(enabled=False).sync()["status"], "disabled")
-        self.assertFalse((self.data / "shared_ratings.json").exists())
-        self.assertEqual(len(self.svc.posts), 1)
-
-    def test_learning_switched_off_sends_nothing_and_keeps_the_table_routing_reads(self):
-        self.mk().sync()
-        (self.data / "learning_switch.json").write_text(json.dumps({"state": "off"}), encoding="utf-8")
-        self.clock.t += DAY
-        self.assertEqual(self.mk().sync()["status"], "learning_off")
-        self.assertEqual(self.mk().tick(), {"sync": "learning_off"})
-        self.assertEqual(len(self.svc.posts), 1)
-        self.assertTrue((self.data / "shared_ratings.json").exists())
+    def mk(self, endpoint=None, **kw):
+        cfg = {"shared": {"enabled": True, "endpoint": self.svc.url if endpoint is None else endpoint}}
+        kw.setdefault("savings_runner", lambda *a: None)
+        return sl.SharedLearning(cfg, data_dir=self.data, db_path=self.db, clock=self.clock, **kw)
 
     def test_only_https_or_local_endpoints(self):
         self.assertFalse(self.mk(endpoint="http://example.com").enabled)
@@ -313,196 +127,24 @@ class TestClient(Base):
         self.assertTrue(self.mk(endpoint="https://relay.example.workers.dev").enabled)
         self.assertFalse(self.mk(endpoint="").enabled)
 
-    def test_install_id_is_random_uuid_saved_and_stable(self):
-        a = self.mk().install_id()
-        self.assertRegex(a, r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
-        self.assertEqual(self.mk().install_id(), a)
-        other = sl.SharedLearning({"shared": {}}, data_dir=self.tmp / "d2", db_path=self.db).install_id()
-        self.assertNotEqual(other, a)
-
-    def test_every_sync_sends_the_whole_snapshot_every_half_hour(self):
-        c = self.mk()
-        self.assertEqual(c.sync(), {"status": "synced", "rows": 1, "cells": 1})
-        path, body = self.svc.posts[0]
-        self.assertEqual(path, "/v1/sync")
-        self.assertEqual(set(body), {"install_id", "version", "day", "rows", "proof"})
-        self.assertEqual(body["proof"], PROOF)
-        self.assertIsNone(self.svc.auths[0])                     # a friend's PC sends the token, never a key
-        self.assertEqual(body["install_id"], c.install_id())
-        self.assertEqual(tuple(body["rows"][0]), sl.ROW_FIELDS)
-        for leak in ("SECRET-PROMPT-TEXT", "HASHVALUE", "NOTE-TEXT", "s1"):
-            self.assertNotIn(leak, json.dumps(body))
-        self.clock.t += 24 * MIN
-        self.assertEqual(c.sync()["status"], "gated")
-        add(self.db, ts=self.clock.t - 10)
-        self.clock.t += 6 * MIN                                  # 30 minutes after the first
-        self.assertEqual(c.sync()["status"], "synced")
-        # a snapshot, not what is new: the service replaces the old one, so nothing can count twice
-        self.assertEqual(sum(r["n"] for r in self.svc.posts[1][1]["rows"]), 2)
-        self.clock.t += (sl.WINDOW_DAYS + 1) * DAY               # old outcomes leave the snapshot
-        self.assertEqual(c.sync(), {"status": "synced", "rows": 0, "cells": 1})
-        self.assertEqual(self.svc.posts[2][1]["rows"], [])
-
-    def test_a_new_pc_with_no_store_still_gets_the_table(self):
-        c = sl.SharedLearning({"shared": {"enabled": True, "endpoint": self.svc.url}}, data_dir=self.tmp / "new",
-                              clock=self.clock, proof_fn=proof)
-        self.assertEqual(c.sync(), {"status": "synced", "rows": 0, "cells": 1})
-        self.assertFalse((self.tmp / "new" / "learning.db").exists())
-
-    def test_failures_are_silent_keep_the_old_table_and_retry(self):
-        c = self.mk()
-        c.sync()
-        before = self.saved()
-        for mode in ("down", "junk"):
-            self.svc.mode = mode
-            self.clock.t += 30 * MIN
-            self.assertEqual(c.sync()["status"], "failed")        # no exception
-            self.assertEqual(c.sync()["status"], "gated")         # no hammering
-            self.assertEqual(self.saved(), before)
-        self.svc.mode, self.svc.table = "ok", {}
-        self.clock.t += 30 * MIN
-        self.assertEqual(c.sync()["status"], "synced")
-        self.assertEqual(self.saved(), {})                        # the others took theirs back: so is the table
-
-    def test_unreachable_server_is_silent(self):
-        dead = FakeService()
-        url = dead.url
-        dead.close()
-        c = self.mk(endpoint=url)
-        self.assertEqual(c.sync()["status"], "failed")
-        self.assertEqual(c.tick(), {"sync": "gated"})
-
-    def test_a_redirect_never_carries_the_owner_key_to_another_address(self):
-        other, seen = FakeService(), []
-
-        class Redirect(BaseHTTPRequestHandler):
-            def log_message(self, *a):
-                pass
-
-            def do_POST(self):
-                self.rfile.read(int(self.headers.get("Content-Length", 0)))
-                seen.append(self.headers.get("Authorization"))
-                self.send_response(302)
-                self.send_header("Location", other.url + "/v1/sync")
-                self.end_headers()
-
-        class Other(other.httpd.RequestHandlerClass):
-            def do_GET(self):                                    # urllib turns a redirected POST into a GET
-                other.auths.append(self.headers.get("Authorization"))
-                self.send_response(404)
-                self.end_headers()
-
-        other.httpd.RequestHandlerClass = Other
-        self.addCleanup(other.close)
-        first = HTTPServer(("127.0.0.1", 0), Redirect)
-        threading.Thread(target=first.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
-        self.addCleanup(first.server_close)
-        self.addCleanup(first.shutdown)
-        self.data.mkdir(exist_ok=True)
-        key = "k" * 43
-        (self.data / "learning_owner.key").write_text(key, encoding="ascii")
-        c = sl.SharedLearning({"shared": {"enabled": True, "endpoint": f"http://127.0.0.1:{first.server_address[1]}"}},
-                              data_dir=self.data, db_path=self.db, clock=self.clock, proof_fn=lambda *a, **k: None)
-        self.assertEqual(c.sync()["status"], "failed")
-        self.assertEqual(seen, ["Bearer " + key])                # the real address gets it
-        self.assertEqual(other.auths, [None])                    # the address it redirects to does not
-
-    def test_timeout_is_five_seconds(self):
-        seen = []
-
-        def fake_open(req, timeout=None):
-            seen.append(timeout)
-            raise OSError("offline")
-        c = sl.SharedLearning({"shared": {"enabled": True, "endpoint": "https://x.example.com"}},
-                              data_dir=self.data, db_path=self.db, clock=self.clock, urlopen=fake_open, proof_fn=proof)
-        c.sync()
-        self.assertEqual(seen, [5])
-
-    def test_state_file_with_a_bom_keeps_the_install_id(self):
-        c = self.mk()
-        iid = c.install_id()
-        raw = (self.data / "shared_state.json").read_text("utf-8")
-        (self.data / "shared_state.json").write_bytes(bytes([0xEF, 0xBB, 0xBF]) + raw.encode("utf-8"))
-        self.assertEqual(self.mk().install_id(), iid)
-
-    def test_every_call_names_its_user_agent(self):
-        # Cloudflare answers the default "Python-urllib/3.x" agent with 403 error 1010 (found live 28 Nov).
-        self.assertEqual(self.mk().sync()["status"], "synced")
-        self.assertEqual(self.svc.agents, [sl.USER_AGENT])
-        self.assertNotIn("Python-urllib", sl.USER_AGENT)
-
-    # ---- who may share (28 Nov 2026): a friend's activation token, or the owner's key, else nothing
-
-    def test_without_proof_or_key_nothing_is_sent_and_the_old_table_goes(self):
-        self.mk().sync()
-        self.assertTrue((self.data / "shared_ratings.json").exists())
-        sent = len(self.svc.posts)
-        c = sl.SharedLearning({"shared": {"enabled": True, "endpoint": self.svc.url}}, data_dir=self.data,
-                              db_path=self.db, clock=self.clock, proof_fn=lambda: None)
-        self.assertEqual(c.sync(), {"status": "no_proof"})
-        self.assertEqual(c.tick(), {"sync": "no_proof"})
-        self.assertEqual(len(self.svc.posts), sent)
-        self.assertFalse((self.data / "shared_ratings.json").exists())
-
     def test_a_broken_proof_counts_as_none(self):
-        for bad in ({"payload": 1, "sig": "x"}, {"payload": "x"}, "token", [], {}):
-            c = sl.SharedLearning({"shared": {"enabled": True, "endpoint": self.svc.url}}, data_dir=self.data,
-                                  db_path=self.db, clock=self.clock, proof_fn=lambda bad=bad: bad)
-            self.assertEqual(c.sync()["status"], "no_proof")
-
         def boom():
             raise RuntimeError("no registry")
-        c = sl.SharedLearning({"shared": {"enabled": True, "endpoint": self.svc.url}}, data_dir=self.data,
-                              db_path=self.db, clock=self.clock, proof_fn=boom)
-        self.assertEqual(c.sync()["status"], "no_proof")
+        bad = [lambda got=got: got for got in ({"payload": 1, "sig": "x"}, {"payload": "x"}, "token", [], {}, None)]
+        for proof_fn in (*bad, boom):
+            self.assertEqual(self.mk(proof_fn=proof_fn).sync_savings()["status"], "no_proof")
         self.assertEqual(self.svc.posts, [])
 
-    def test_the_owner_pc_sends_its_key_as_a_bearer_token_and_no_proof(self):
-        key = "k" * 43
-        self.data.mkdir(parents=True)
-        (self.data / sl.OWNER_KEY_FILE).write_bytes(bytes([0xEF, 0xBB, 0xBF]) + (key + "\r\n").encode())
-        c = sl.SharedLearning({"shared": {"enabled": True, "endpoint": self.svc.url}}, data_dir=self.data,
-                              db_path=self.db, clock=self.clock, proof_fn=lambda: None)
-        self.assertEqual(c.sync()["status"], "synced")
-        self.assertEqual(self.svc.auths, ["Bearer " + key])
-        self.assertEqual(set(self.svc.posts[0][1]), {"install_id", "version", "day", "rows"})
-        self.assertNotIn(key, json.dumps(self.svc.posts[0][1]))
-
-    def test_a_bad_key_file_is_no_key(self):
-        self.data.mkdir(parents=True)
-        for text in ("", "short", "has space " + "k" * 40, "k" * 200, "k" * 40 + "\n" + "k" * 40):
-            (self.data / sl.OWNER_KEY_FILE).write_text(text, encoding="utf-8")
-            c = sl.SharedLearning({"shared": {"enabled": True, "endpoint": self.svc.url}}, data_dir=self.data,
-                                  db_path=self.db, clock=self.clock, proof_fn=lambda: None)
-            self.assertEqual(c.sync()["status"], "no_proof", text[:20])
-        self.assertEqual(self.svc.posts, [])
-
-    def test_a_friend_sends_the_token_never_the_owner_key(self):
-        self.data.mkdir(parents=True)
-        (self.data / sl.OWNER_KEY_FILE).write_text("k" * 43, encoding="utf-8")
-        self.assertEqual(self.mk().sync()["status"], "synced")
-        self.assertEqual(self.svc.auths, [None])
-        self.assertNotIn("k" * 43, json.dumps(self.svc.posts[0][1]))
-
-    def test_the_token_goes_only_to_the_configured_service(self):
+    def test_timeout_and_the_token_goes_only_to_the_configured_service(self):
         seen = []
 
         def fake_open(req, timeout=None):
-            seen.append(req.full_url)
+            seen.append((req.full_url, timeout))
             raise OSError("offline")
-        c = sl.SharedLearning({"shared": {"enabled": True, "endpoint": "https://learn.example.com/"}},
-                              data_dir=self.data, db_path=self.db, clock=self.clock, urlopen=fake_open, proof_fn=proof)
-        c.sync()
-        self.assertEqual(seen, ["https://learn.example.com/v1/sync"])
-
-    def test_a_refusal_stops_the_pool_on_this_pc_and_is_not_hammered(self):
-        self.mk().sync()
-        self.assertTrue((self.data / "shared_ratings.json").exists())
-        self.svc.mode = "refuse"
-        self.clock.t += 30 * MIN
-        self.assertEqual(self.mk().sync()["status"], "refused")        # the invite was cancelled
-        self.assertFalse((self.data / "shared_ratings.json").exists())
-        self.assertEqual(self.mk().sync()["status"], "gated")
+        c = self.mk(endpoint="https://learn.example.com/", urlopen=fake_open, proof_fn=proof)
+        self.assertEqual(c.sync_savings()["status"], "failed")
+        self.assertEqual(seen, [("https://learn.example.com/v1/savings", 5)])
+        self.assertNotIn("Python-urllib", sl.USER_AGENT)    # Cloudflare answers the default agent with 403 (28 Nov)
 
     def test_the_default_proof_is_this_pcs_activation_token(self):
         import activation
@@ -511,18 +153,38 @@ class TestClient(Base):
         def fake(folder=None, data=None):
             calls.append(data)
             return PROOF
-        c = sl.SharedLearning({"shared": {"enabled": True, "endpoint": self.svc.url}}, data_dir=self.data,
-                              db_path=self.db, clock=self.clock)
         with mock.patch.object(activation, "proof", fake):
-            self.assertEqual(c.sync()["status"], "synced")
+            self.assertEqual(self.mk().sync_savings()["status"], "sent")
         self.assertEqual(calls, [self.data])
         self.assertEqual(self.svc.posts[0][1]["proof"], PROOF)
 
-    def test_the_owner_copy_has_no_activation_so_without_a_key_it_shares_nothing(self):
-        c = sl.SharedLearning({"shared": {"enabled": True, "endpoint": self.svc.url}}, data_dir=self.data,
-                              db_path=self.db, clock=self.clock)
-        self.assertEqual(c.sync()["status"], "no_proof")
+    def test_the_owner_copy_has_no_activation_so_it_sends_nothing(self):
+        self.assertEqual(self.mk().sync_savings()["status"], "no_proof")
         self.assertEqual(self.svc.posts, [])
+
+    def test_a_state_file_with_a_bom_is_still_read(self):
+        c = self.mk(proof_fn=proof)
+        self.assertEqual(c.sync_savings()["status"], "sent")
+        state = self.data / "shared_state.json"
+        state.write_bytes(bytes([0xEF, 0xBB, 0xBF]) + state.read_bytes())
+        self.clock.t += 26 * MIN
+        self.assertEqual(c.sync_savings()["status"], "unchanged")
+
+    def test_tick_sends_counts_only_and_removes_what_older_versions_left(self):
+        old = ("share_queue.jsonl", "share_queue.tmp", "shared_ratings.json", "effort_ratings_blended.json")
+        for name in (*old, "effort_ratings.json"):
+            (self.data / name).write_text("{}", encoding="utf-8")
+        self.mk(proof_fn=proof).tick()
+        self.assertEqual([p for p, _ in self.svc.posts], ["/v1/savings"])     # no ratings, no messages
+        for name in old:
+            self.assertFalse((self.data / name).exists(), name)
+        self.assertTrue((self.data / "effort_ratings.json").exists())         # this PC's own ratings stay
+
+    def test_excluded_sessions_read_from_hook_state(self):
+        p = self.tmp / "hook_state.json"
+        p.write_text(json.dumps({"sessions": {"a": {"excluded": True}, "b": {}}}), encoding="utf-8")
+        self.assertEqual(sl.excluded_sessions_from_state(p), {"a"})
+        self.assertEqual(sl.excluded_sessions_from_state(self.tmp / "missing.json"), set())
 
     def test_wrangler_vars_hold_the_invite_services_public_key_and_database(self):
         pack = ROOT.parent / "relay-pack"
@@ -546,26 +208,6 @@ class TestClient(Base):
         pack = ROOT.parent / "relay-pack" / "build_pack.py"
         if pack.is_file():
             self.assertIn("learning_owner", pack.read_text(encoding="utf-8"))
-
-    def test_malformed_cells_are_dropped_and_each_pc_counts_at_most_8(self):
-        self.svc.table = {"debugging|sonnet": {"good": 300, "n": 400, "installs": 2},     # 75% good
-                          "debugging|sonnet|medium": {"good": 4, "n": 10, "installs": 7},  # the old table's key
-                          "bad key": {"good": 1, "n": 2, "installs": 9},
-                          "chat|haiku": {"good": "x", "n": 10, "installs": 9},
-                          "chat|sonnet": {"good": 1, "n": 2, "installs": 0},
-                          "chat|opus": "nope"}
-        self.assertEqual(self.mk().sync()["cells"], 1)
-        self.assertEqual(self.saved(), {"debugging|sonnet": {"good": 12.0, "n": 16, "installs": 2}})
-
-    def test_tick_removes_the_old_blend_so_nothing_counts_twice(self):
-        self.data.mkdir(parents=True)
-        old = self.data / "effort_ratings_blended.json"
-        old.write_text(json.dumps({"debugging|sonnet|medium": {"good": 20, "n": 25}}), encoding="utf-8")
-        own = self.data / "effort_ratings.json"
-        own.write_text(json.dumps({"debugging|sonnet|medium": {"good": 3, "n": 4}}), encoding="utf-8")
-        self.assertEqual(self.mk().tick(), {"sync": "synced"})
-        self.assertFalse(old.exists())
-        self.assertEqual(choices.load_ratings(own)["debugging|sonnet|medium"]["n"], 4)   # his own: untouched
 
 
 class TestSavings(Base):
@@ -649,7 +291,6 @@ class TestSavings(Base):
 
     def test_the_owner_pc_never_sends(self):
         self.write([self.day(1)])
-        (self.data / sl.OWNER_KEY_FILE).write_text("k" * 40, encoding="utf-8")
         self.assertEqual(self.mk(proof_fn=lambda: None).sync_savings()["status"], "no_proof")
         self.assertEqual(self.svc.posts, [])
 
@@ -687,11 +328,6 @@ class TestSavings(Base):
         self.assertEqual(self.mk(runner=boom).sync_savings()["status"], "failed")
         self.assertEqual(self.svc.posts, [])
 
-    def test_tick_does_both_and_keeps_its_old_answer(self):
-        self.write([self.day(1)])
-        self.assertEqual(self.mk().tick(), {"sync": "synced"})
-        self.assertEqual([p for p, _ in self.svc.posts], ["/v1/sync", "/v1/savings"])
-
     def test_the_script_run_is_hidden_low_priority_and_timed(self):
         script = self.tmp / "daily_savings.py"
         script.write_text("", encoding="utf-8")
@@ -710,33 +346,24 @@ class TestSavings(Base):
         run.assert_not_called()
 
 
-class TestThePoolLeavesThePickAlone(Base):
-    """Until 6.6 what other PCs learned moved the pick; it made the picks worse (learning.CONF_PRIOR)."""
+class TestRatingsLeaveThePickAlone(Base):
+    """Until 6.6 ratings, his own and other PCs', moved the pick; it made the picks worse (learning.CONF_PRIOR)."""
 
-    def setUp(self):
-        super().setUp()
-        self.data = self.tmp / "pc"
-        self.data.mkdir()
-        self.learn = learning.Learning(self.data / "learning.db", clock=self.clock)
-        self.svc = FakeService()
-        self.addCleanup(self.svc.close)
-        self.shared = sl.SharedLearning({"shared": {"enabled": True, "endpoint": self.svc.url}}, data_dir=self.data,
-                                        clock=self.clock, proof_fn=proof)
+    def test_neither_an_old_pooled_table_nor_own_ratings_move_the_pick(self):
+        data = self.tmp / "pc"
+        data.mkdir()
+        learn = learning.Learning(data / "learning.db", clock=self.clock)
 
-    def plan(self):
-        usage = {"context": 0, "warm": {}, "last_model": None}
-        return route_hook.plan_options("debugging", "why does it crash on start", usage, False, self.learn,
-                                       learning, {})
-
-    def test_neither_a_synced_table_nor_own_ratings_move_the_pick(self):
-        before = self.plan()
+        def plan():
+            usage = {"context": 0, "warm": {}, "last_model": None}
+            return route_hook.plan_options("debugging", "why does it crash on start", usage, False, learn, learning, {})
+        before = plan()
         self.assertEqual((before[0], before[1]["sonnet"]["conf"]), ("sonnet", 0.93))
-        t = self.learn.log_task("claude-code", "debugging", "sonnet", "ask", "x")
-        self.learn.record_outcome(t, "user", "bad", candidate="sonnet")
-        self.svc.table = {"debugging|sonnet": {"good": 2, "n": 16, "installs": 3}}
-        self.assertEqual(self.shared.tick(), {"sync": "synced"})
-        self.assertTrue((self.data / "shared_ratings.json").is_file())
-        self.assertEqual(self.plan(), before)
+        t = learn.log_task("claude-code", "debugging", "sonnet", "ask", "x")
+        learn.record_outcome(t, "user", "bad", candidate="sonnet")
+        (data / "shared_ratings.json").write_text(json.dumps({"debugging|sonnet": {"good": 2, "n": 16, "installs": 3}}),
+                                                  encoding="utf-8")
+        self.assertEqual(plan(), before)
 
 
 @unittest.skipUnless(_sh.which("node"), "node not installed")

@@ -20,8 +20,8 @@ has none in a Sonnet or Haiku chat, for a named model, a sensitive message, with
 timeout, or with helpers.handoff off. The free local checks (local_risk) catch little on their own (0 of 7 plainly
 risky messages in the check of 4 Dec 2026), so they are only a second check on top of a reading, never a stand-in.
 
-The author's PC only. A friend copy and the public edition ignore the setting, whatever their config says (current()), and
-build_pack.py leaves the key out of every pack's config.
+The author's PC only (owners_copy). A friend copy and the public edition ignore the setting, whatever their config says
+(current()), and build_pack.py leaves the key out of every pack's config.
 """
 from __future__ import annotations
 
@@ -55,13 +55,20 @@ def valid(value) -> str:
 
 
 def owners_copy(folder=None) -> bool:
-    """True only on the author's own Relay folder: not a friend copy, not the public edition, not any pack. Every pack
-    has pack_version.json (the public one edition.json too); that folder has neither. Any doubt is False."""
+    """True on the author's own Relay folder: not a friend copy, not the public edition, not any pack. Every pack has
+    pack_version.json (the public one edition.json too); that folder has neither. An installed friend pack is his only
+    with admin mode on and the service's signed owner mark, checked with the key built into the pack (PACKED_POLICY), so
+    no file a friend can edit switches it on. Any doubt is False."""
     try:
         if not OWNER_BUILD:
             return False
         import activation
         folder = Path(folder or ROOT)
+        if activation.PACKED_POLICY is not None:
+            if not (activation.default_data_dir(folder) / "admin.json").exists():
+                return False            # every friend: no need to load admin.py for each message
+            import admin
+            return admin.mode_on(folder)
         if activation.is_friend_copy(folder):
             return False
         return not ((folder / activation.PACK_VERSION_NAME).exists() or (folder / activation.EDITION_NAME).exists())

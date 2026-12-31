@@ -225,8 +225,7 @@ def settings_merge_lines() -> list[str]:
 
 
 def setup_script() -> str:
-    """A bash setup script for the claude.ai cloud environment (Settings, root setup script), plus the env line to paste.
-    Only a placeholder for the key; the real value is typed into the environment's variables in the claude.ai UI."""
+    """A bash setup script for the claude.ai cloud environment (Settings, root setup script)."""
     md = CLOUD_MD.read_text(encoding="utf-8").rstrip(NL)
     return NL.join([
         "#!/bin/bash",
@@ -238,10 +237,6 @@ def setup_script() -> str:
         "",
         "# Helpers with no model named run on Sonnet, and chats compact at 300k on every model (only added when missing).",
         *settings_merge_lines(),
-        "",
-        "# Environment variables to add in the same environment (optional; the Haiku check in the kit):",
-        "#   RELAY_ANTHROPIC_API_KEY=<your key>",
-        "# Anyone who can use that environment can read its variables, so use a key with a spend limit.",
         ""])
 
 

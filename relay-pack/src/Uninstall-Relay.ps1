@@ -94,14 +94,26 @@ function Stop-RelayProcesses([string]$Folder) {
         $parent = @($all | Where-Object { [string]$_.ProcessId -eq $id })
         $id = if ($parent.Count -gt 0) { [string]$parent[0].ParentProcessId } else { '' }
     }
-    $found = 0
-    foreach ($p in $all) {
-        if ($mine.ContainsKey([string]$p.ProcessId)) { continue }
-        $hit = ($p.CommandLine -and $p.CommandLine.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0) -or
-               ($p.ExecutablePath -and $p.ExecutablePath.StartsWith($needle, [StringComparison]::OrdinalIgnoreCase))
-        if ($hit) { try { Stop-Process -Id $p.ProcessId -Force -ErrorAction Stop; $found++ } catch { } }
-    }
-    return $found
+    # The server goes before the hidden Claude Code it runs (its command line names mod\relay-plan in this folder), so
+    # that is not started again. Waits until they are gone, up to 10 s. No other claude process matches.
+    $found = @{}
+    $until = (Get-Date).AddSeconds(10)
+    do {
+        $hits = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+            -not $mine.ContainsKey([string]$_.ProcessId) -and
+            (($_.CommandLine -and $_.CommandLine.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0) -or
+             ($_.ExecutablePath -and $_.ExecutablePath.StartsWith($needle, [StringComparison]::OrdinalIgnoreCase))) })
+        if (-not $hits.Count) { break }
+        # Their Python children too: through a folder link a child names the real path, not this folder.
+        $kids = @(foreach ($h in $hits) { Get-CimInstance Win32_Process -Filter ('ParentProcessId=' + $h.ProcessId) -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^pythonw?\.exe$' -and $_.CreationDate -ge $h.CreationDate -and -not $mine.ContainsKey([string]$_.ProcessId) } })
+        $hits += $kids
+        foreach ($p in @($hits | Sort-Object { [int]($_.CommandLine -like '*relay-plan*') })) {
+            try { Stop-Process -Id $p.ProcessId -Force -ErrorAction Stop; $found[[string]$p.ProcessId] = $true } catch { }
+        }
+        Start-Sleep -Milliseconds 300
+    } while ((Get-Date) -lt $until)
+    return $found.Count
 }
 
 # Shortcuts are written and read through the Unicode shell interface (Relay\app\ShellLink.ps1, 14 Dec 2026): the
@@ -128,8 +140,9 @@ function Test-OwnShortcut([string]$Path, [string]$Folder) {
 # ---- the API key
 # Only RELAY_ANTHROPIC_API_KEY is Relay's own. ANTHROPIC_API_KEY is never removed: older setups saved Relay's key
 # under it without noting whether it was already there, and other tools may use it.
-function Get-SavedVar([string]$Name) { return [Environment]::GetEnvironmentVariable($Name, 'User') }
-function Set-UserVar([string]$Name, $Value) { [Environment]::SetEnvironmentVariable($Name, $Value, 'User') }
+# A test run or a throwaway profile never reads or writes the real user variables (the guard of Relay-Common.ps1).
+function Get-SavedVar([string]$Name) { return [Environment]::GetEnvironmentVariable($Name, $(if ($env:RELAY_TEST_FAKE_BIN -or -not $isOwn) { 'Process' } else { 'User' })) }
+function Set-UserVar([string]$Name, $Value) { [Environment]::SetEnvironmentVariable($Name, $Value, $(if ($env:RELAY_TEST_FAKE_BIN -or -not $isOwn) { 'Process' } else { 'User' })) }
 
 function Invoke-UninstallKeyStep([bool]$Keep, [bool]$Remove) {
     if (-not (Get-SavedVar 'RELAY_ANTHROPIC_API_KEY')) { Say 'No RELAY_ANTHROPIC_API_KEY is saved.' }
@@ -173,7 +186,16 @@ Write-Host ('Removing Relay from: ' + $Target)
 # A safety check so a wrong -Target can never delete an unrelated folder.
 $isRelay = (Test-Path -LiteralPath (Join-Path $Target 'server.py')) -and (Test-Path -LiteralPath (Join-Path $Target 'hooks\route_hook.py'))
 
-Step 'Stopping everything that runs from the Relay folder (server, desk helper, Relay tools)'
+if ($isRelay -and (Test-Path -LiteralPath (Join-Path $Target 'startup_app.py'))) {   # takes back only what "startup on" added
+    $startPy = Find-Python
+    if ($startPy) { try { foreach ($l in @(& $startPy.Exe (Join-Path $Target 'relay.py') startup off)) { Say $l } } catch { } }
+}
+Step 'Closing Relay and everything it started'
+$tray = Join-Path $Target 'tray.py'     # the icon beside the clock goes first, so no dead one stays
+if ($isRelay -and (Test-Path -LiteralPath $tray)) {
+    $trayPy = Find-Python
+    if ($trayPy) { try { & $trayPy.Exe $tray --close | Out-Null } catch { } }
+}
 $n = if ($isRelay) { Stop-RelayProcesses $Target } else { 0 }   # never by a folder that is not Relay's
 Say ("Stopped $n process(es) that ran from " + $Target + '.')
 
@@ -218,15 +240,15 @@ $helper = Join-Path $Here 'relay_setup.py'
 $py = Find-Python
 $settingsOk = $false   # the folder is deleted only once the hooks that run files in it are gone from settings.json
 if (-not $py -or -not (Test-Path -LiteralPath $helper)) {
-    Warn 'Python or relay_setup.py was not found, so I could not edit your Claude files. Remove by hand: the three Relay hook entries and the relay-router folder in CLAUDE_CODE_PLUGIN_DIRS (settings.json), "relay" under mcpServers (.claude.json), and the block between the relay-pack markers (CLAUDE.md).'
+    Warn 'I could not take Relay out of your Claude files, because Python or a setup file is missing. To do it by hand, remove: the three Relay hook entries and the relay-router folder in CLAUDE_CODE_PLUGIN_DIRS (settings.json), "relay" under mcpServers (.claude.json), and the block between the relay-pack markers (CLAUDE.md).'
 } else {
     Step 'Removing what Relay added to your Claude Code settings (everything else stays)'
     foreach ($l in @(& $py.Exe -I $helper statusline-remove --settings (Join-Path $ClaudeDir 'settings.json') --relay $Target)) { Write-Host ('  ' + $l) }
     $out = & $py.Exe -I $helper settings-remove --settings (Join-Path $ClaudeDir 'settings.json') --relay $Target
     $settingsOk = ($LASTEXITCODE -eq 0)
     foreach ($l in @($out)) { Say $l }
-    if (-not $settingsOk) { Warn 'Remove the three Relay hook entries in settings.json by hand.' }
-    else { $script:Removed += 'Relay in Claude Code (hooks, status line, tools)' }
+    if (-not $settingsOk) { Warn 'Claude Code''s settings were not changed. Open settings.json and remove the three lines that run Relay (hooks).' }
+    else { $script:Removed += 'Relay inside Claude Code' }
     Step 'Removing the Relay tools from Claude Code (only the entry Relay added)'
     $out = & $py.Exe -I $helper mcp-remove --file (Join-Path $ProfileDir '.claude.json') --relay $Target
     foreach ($l in @($out)) { Say $l }
@@ -258,7 +280,7 @@ Invoke-UninstallFreeKeys ([bool]$KeepKey) ([bool]$RemoveKey)
 
 Step 'Deleting the install folder'
 if ($isRelay -and -not $settingsOk) {
-    Warn ('Kept ' + $Target + ' because your Claude Code settings could not be changed. Remove the Relay hooks as said above, then run this uninstaller again or delete the folder by hand.')
+    Warn ('Kept ' + $Target + ' because your Claude Code settings could not be changed. Remove Relay from those settings as said above, then run this uninstaller again or delete the folder by hand.')
 } elseif ($isRelay) {
     $n = Stop-RelayProcesses $Target   # again: Claude Code may have started the Relay tools since the first step
     if ($n) { Say ("Stopped $n more process(es) that ran from " + $Target + '.') }
@@ -285,9 +307,10 @@ if (-not $script:ExtrasDone) {
     Say ('Agents: Remove-Item "' + (Join-Path $ClaudeDir 'agents') + '\Explore.md", ...\quick-edit.md, ...\builder.md, ...\architect.md')
     Say ('Skills: Remove-Item -Recurse "' + (Join-Path $ClaudeDir 'skills\app-build-rules') + '", "' + (Join-Path $ClaudeDir 'skills\refresh-chats') + '"')
 }
-Say 'Plugins: claude plugin uninstall claude-mem@thedotmack   (and superpowers@claude-plugins-official, andrej-karpathy-skills@karpathy-skills)'
-Say 'The browser chip (extension): brave://extensions (or chrome://extensions), then Remove on the "Relay model picker" card.'
+Say 'Extra add-ons for Claude: claude plugin uninstall claude-mem@thedotmack   (and superpowers@claude-plugins-official, andrej-karpathy-skills@karpathy-skills)'
+Say 'Relay in your browser: open brave://extensions (or chrome://extensions), then Remove on the "Relay model picker" card.'
 Say 'The Chat tab text: delete the Relay paragraph in Claude, Settings, Your Claude, Instructions.'
 Write-Host ''
+if ($isRelay -and -not $settingsOk) { Write-Host 'NOT FINISHED. Relay is still on this PC: see the note above.' -ForegroundColor Yellow; exit 1 }
 Write-Host 'Done.' -ForegroundColor Green
 exit 0

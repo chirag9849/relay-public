@@ -8,7 +8,11 @@ the login Keychain (service "Relay", account RELAY_ANTHROPIC_API_KEY). relay.get
 so the server and the hooks use the new key from the next message, with no restart.
 
 The key is never printed, logged or put on a command line: it goes to `security -i` on standard input.
-On Windows the Relay window's Change button does the same through Check-Relay.ps1 -Only key.
+On Windows there is nothing to change here: Relay uses the person's Claude plan.
+
+While smart_router.plan is on (Relay's picks run on the person's own Claude plan) no key is used: `relay key` saves
+one and asks before switching to it, and `relay key plan` goes back to the plan. `relay key remove` (Mac and Windows)
+deletes Relay's own saved key after one question.
 """
 from __future__ import annotations
 
@@ -19,7 +23,11 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
+from pathlib import Path
 
+import config_file
+
+HERE = Path(__file__).resolve().parent
 ACCOUNT = "RELAY_ANTHROPIC_API_KEY"
 SERVICE = "Relay"
 TEST_URL = "https://api.anthropic.com/v1/messages"
@@ -29,6 +37,10 @@ BILL_PAGE = "https://platform.claude.com/spending/billing"
 PREFIX = "sk-" + "ant-"     # joined at run time: the pack's secret scan refuses the plain prefix in any file
 SHAPE = re.compile(re.escape(PREFIX) + r"[A-Za-z0-9_-]{20,}")   # also keeps quotes and spaces out of the security command
 TRIES = 3
+PLAN_PROBLEMS = {
+    "not_found": "But Claude Code was not found on this computer. Install it and sign in with your Claude plan.",
+    "signed_out": "But Claude Code does not show you as signed in. Run: claude auth login",
+}
 
 
 def looks_like_key(key: str) -> bool:
@@ -74,13 +86,108 @@ def store(key: str, run=subprocess.run) -> bool:
     return (back.stdout or "").strip() == key
 
 
+def plan_on(folder=HERE) -> bool:
+    try:
+        return (config_file.load(folder, strict=False).get("smart_router") or {}).get("plan") is True
+    except (OSError, ValueError):
+        return False
+
+
+def _setup():
+    """relay_setup.py: beside this file in an installed Relay, in relay-pack/src in the repo."""
+    sys.path += [str(HERE), str(HERE.parent / "relay-pack" / "src")]
+    import relay_setup
+    return relay_setup
+
+
+def _set_plan(on: bool, say, folder) -> bool:
+    setup = _setup()
+    try:
+        setup.set_plan_switch(str(folder), on)
+    except (setup.SetupError, OSError) as e:
+        say(f"The setting could not be saved: {e}")
+        return False
+    return True
+
+
+def _yes(answer, prompt: str) -> bool:
+    try:
+        return (answer(prompt) or "").strip().lower() in ("y", "yes")
+    except (EOFError, KeyboardInterrupt):
+        return False
+
+
+def run_plan(say=print, state=None, folder=HERE) -> int:
+    """`relay key plan`: back to the person's own Claude plan. A saved key stays saved. 0 when the switch is on."""
+    got = (state or _setup().plan_state)()
+    if got == "not_plan":            # switching would bill API credit through Claude Code, or do nothing on Free
+        say("Claude Code is signed in without a paid Claude plan (a Free account or API billing). Nothing changed.")
+        say("Sign in with your paid Claude plan (claude auth login), then run: relay key plan")
+        return 1
+    if not _set_plan(True, say, folder):
+        return 1
+    say("Done. Relay is set to use your own Claude plan. No key is needed; a saved key is kept but not used.")
+    if got in PLAN_PROBLEMS:
+        say(PLAN_PROBLEMS[got])
+        say("Until then Relay picks models with its own rules.")
+    return 0
+
+
+def _key_commands(platform: str):
+    """(look, delete) for Relay's own saved key; look exits 0 when saved and 44 when not (as `security` does). The
+    value is never read out, and ANTHROPIC_API_KEY is never touched."""
+    if platform == "darwin":
+        return tuple(["security", verb, "-s", SERVICE, "-a", ACCOUNT]
+                     for verb in ("find-generic-password", "delete-generic-password"))
+    ps = ["powershell", "-NoProfile", "-NonInteractive", "-Command"]
+    return (ps + [f"if (-not [Environment]::GetEnvironmentVariable('{ACCOUNT}', 'User')) {{ exit 44 }}"],
+            ps + [f"[Environment]::SetEnvironmentVariable('{ACCOUNT}', $null, 'User')"])
+
+
+def run_remove(answer=input, say=print, run=subprocess.run, platform: str = sys.platform, folder=HERE) -> int:
+    """`relay key remove`. 0 when no key of Relay's is saved afterwards."""
+    if platform not in ("darwin", "win32"):
+        say(f"On this system, delete the line that sets {ACCOUNT} in your shell profile.")
+        return 1
+    look, delete = _key_commands(platform)
+
+    def code(command):
+        try:
+            return run(command, capture_output=True, text=True, timeout=90, check=False).returncode
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+    found = code(look)
+    if found == 44:
+        say("Relay has no saved key on this computer. Nothing to remove.")
+        return 0
+    if found != 0:
+        say("Could not check for a saved key. Nothing was changed.")
+        return 1
+    if not _yes(answer, "Remove the Anthropic key Relay saved on this computer? (y/N) "):
+        say("Kept the key. Nothing was changed.")
+        return 1
+    code(delete)
+    if code(look) != 44:
+        say("The key could not be removed. Try again.")
+        return 1
+    say("Removed Relay's saved key.")
+    if platform == "win32":
+        say("Restart your computer so that programs already open forget it.")
+    if not plan_on(folder):
+        say("To have Relay pick models on your own Claude plan, run: relay key plan")
+    return 0
+
+
 def run_change(ask=getpass.getpass, answer=input, say=print, tester=test_key, saver=store,
-               platform: str = sys.platform) -> int:
+               platform: str = sys.platform, folder=HERE) -> int:
     """0 when a new key was saved, 1 when nothing was changed."""
     if platform != "darwin":
-        say("On Windows, open Relay from the Desktop and press Change next to Anthropic key.")
+        say("Relay uses your own Claude plan, so it needs no key.")
         return 1
-    say("Change the Anthropic key Relay uses. Your current key stays until the new one passes the test.")
+    on_plan = plan_on(folder)
+    say("Relay uses your own Claude plan, so it needs no key. Paste one only if you want to use a key instead, or "
+        "press Return to keep things as they are." if on_plan else
+        "Change the Anthropic key Relay uses. Your current key stays until the new one passes the test.")
     for _ in range(TRIES):
         try:
             key = (ask("Paste your new Anthropic key (nothing shows while you paste), then press Return: ") or "").strip()
@@ -101,30 +208,28 @@ def run_change(ask=getpass.getpass, answer=input, say=print, tester=test_key, sa
         if result == "nocredit":
             say("The key is real, but your Anthropic account has no credit, so Anthropic will not answer.")
             say(f"Next: open {BILL_PAGE} and press Buy credits (at least 5 US dollars).")
-            try:
-                keep = (answer("Save the key now and buy the credit later? (y/N) ") or "").strip().lower()
-            except (EOFError, KeyboardInterrupt):
-                keep = ""
-            if keep not in ("y", "yes"):
+            if not _yes(answer, "Save the key now and buy the credit later? (y/N) "):
                 say("Nothing was stored. When you have credit, paste the key here again.")
                 continue
         elif result != "ok":
             why = {"busy": "Anthropic is busy right now", "offline": "Could not reach Anthropic"}.get(
                 result, "Anthropic gave an answer Relay does not understand")
-            try:
-                keep = (answer(f"{why}, so the key was not tested. Save it anyway? (y/N) ") or "").strip().lower()
-            except (EOFError, KeyboardInterrupt):
-                keep = ""
-            if keep not in ("y", "yes"):
+            if not _yes(answer, f"{why}, so the key was not tested. Save it anyway? (y/N) "):
                 say("No change to the key.")
                 return 1
         say("Saving it in your login Keychain (if macOS asks for your Mac password to unlock it, type it)...")
         if not saver(key):
             say("The Keychain would not store the key. No change. Unlock the Keychain (Keychain Access) and try again.")
             return 1
-        say("Saved. Relay uses the new key from your next message; nothing needs a restart."
-            + {"ok": "", "nocredit": " It works as soon as your Anthropic account has credit."}.get(
-                result, " It is NOT TESTED yet: run Check Relay when you are online."))
+        note = {"ok": "", "nocredit": " It works as soon as your Anthropic account has credit."}.get(
+            result, " It is NOT TESTED yet: run Check Relay when you are online.")
+        if on_plan:
+            say("The key is saved. Relay still uses your Claude plan, not this key." + note)
+            if not (_yes(answer, "Use the key from now on instead of your Claude plan? (y/N) ")
+                    and _set_plan(False, say, folder)):
+                say("Relay stays on your Claude plan. The saved key is not used.")
+                return 0
+        say("Saved. Relay uses the new key from your next message; nothing needs a restart." + note)
         return 0
     say("No change to the key.")
     return 1

@@ -3,8 +3,8 @@
  *
  * It does nothing unless the service worker has a job for this very tab (the person pressed "Humanize" on a Claude
  * answer) or the chat on show is one it sent a text to before. Then it types the ready-made message, presses send once
- * (the worker gives that leave only once per job), and puts "Use in Claude" and "Copy" under each finished answer. An
- * answer is read only when one of those is pressed.
+ * (the worker gives that leave only once per job), and puts "Use in Claude" and "Copy" under each finished answer. The
+ * answer to a text of Relay's is copied by itself, once, when it has finished (rule 297).
  *
  * Rule 259: the address picks ChatGPT's cheap "Instant" setting (background.js). A model the person picks is theirs: it
  * is not read here.
@@ -45,6 +45,8 @@
   var CHAT = /^\/c\/[\w-]{20,64}$/;           // a chat's lasting address; for a moment it may have another
 
   var job = null, line = null, hideTimer = null;
+  var writing = false, waits = '', clip = '';  // an answer is on its way; its text until it is copied; what Relay copied last
+  var using = false;                           // "Use in Claude" was pressed and the worker has not answered yet
   var shown = '';                              // the chat the job was asked for; '' while a text is on its way to one
 
   function all(list, root) {
@@ -84,7 +86,7 @@
   function btn(label, fn, cls) {
     var b = el('button', label, cls);
     b.type = 'button';
-    b.addEventListener('click', function (e) { e.stopPropagation(); fn(b); });
+    b.addEventListener('click', function (e) { e.stopPropagation(); fn(b, e); });
     return b;
   }
 
@@ -107,7 +109,10 @@
   function keepLine() { if (line && !line.isConnected && document.body) document.body.appendChild(line); }   // the page may redraw itself
 
   async function copy(text) {
-    try { await navigator.clipboard.writeText(text); return true; } catch (e) { return false; }
+    try { await navigator.clipboard.writeText(text); } catch (e) { return false; }
+    clip = text;
+    all(['.relay-gpt']).forEach(mark);
+    return true;
   }
 
   // ------------------------------------------------------------------ typing and sending
@@ -226,10 +231,10 @@
   }
 
   function sent() {
-    shown = '';
+    shown = ''; writing = true;
     var saved = setState('sent');
     job.message = '';
-    say('Sent. "Use in Claude" comes under the answer. You can ask for changes here first: every new answer gets the button too.', { hide: true });
+    say('Sent. The answer is copied when it is finished, and "Use in Claude" under it sends it to your Claude chat. You can ask for changes here first.', { hide: true });
     waitFor(function () { return CHAT.test(path()); }, SENT_MS).then(async function (there) {
       if (!there) return;
       shown = path();
@@ -242,6 +247,25 @@
 
   function answerText(turn) {
     return all(SEL.body, turn).map(function (b) { return L.domText(b, SEL.notBody[0]); }).filter(Boolean).join('\n\n');
+  }
+
+  function mark(bar) {
+    var turn = bar.closest(SEL.turn.join());
+    bar.lastChild.textContent = clip && turn && answerText(turn) === clip ? 'Copied' : 'Copy';
+  }
+
+  // The page takes a copy only while it is in front, so a refused one is tried again until then.
+  function copyFinished(turns) {
+    var last = turns[turns.length - 1];
+    if (all(SEL.coming).length) { writing = true; waits = ''; }
+    else if (writing && last && isNew(last)) { writing = false; waits = answerText(last); }
+    var text = waits;
+    if (!text || !document.hasFocus()) return;
+    waits = '';
+    copy(text).then(function (ok) {
+      if (ok) say('The answer is copied.', { hide: true });         // maybe over something he copied since he left this tab
+      else if (!waits && !writing) waits = text;
+    });
   }
 
   function sweep() {
@@ -260,27 +284,34 @@
         return (body.compareDocumentPosition(e) & 4) && !body.contains(e) && !e.parentElement.closest(SEL.notBody[0]);
       }).pop();
       var bar = el('div', null, 'relay-gpt');
-      bar.appendChild(btn('Use in Claude', function () { use(turn); }, 'relay-gpt-main'));
+      bar.appendChild(btn('Use in Claude', function (b, e) { if (e.isTrusted || (T && !T.strict)) use(turn); }, 'relay-gpt-main'));
       bar.appendChild(btn('Copy', function (b) {
-        copy(answerText(turn)).then(function (ok) { b.textContent = ok ? 'Copied' : 'Could not copy'; });
+        waits = '';                                    // his own choice counts
+        copy(answerText(turn)).then(function (ok) { if (!ok) b.textContent = 'Could not copy'; });
       }));
       (row || body).insertAdjacentElement('afterend', bar);
+      mark(bar);
     });
+    copyFinished(turns);
   }
 
   async function use(turn) {
+    if (using) return;
     var text = answerText(turn);
     if (!text) { say('There is no text in this answer.', { hide: true }); return; }
+    using = true; waits = '';
     var copied = await copy(text);
+    say('Relay is taking it to your Claude chat...');
     var r = await send('humanize_result', { text: text, n: owner(turn) });
+    using = false;
     var key = /Mac/.test(navigator.platform) ? 'Cmd+V' : 'Ctrl+V';
-    if (r.ok) say(r.data.where === 'server' ? 'Done. Go back to the Claude app.' : 'Shown in your Claude tab.', { hide: true });
-    else say(copied ? 'Relay could not reach the Claude tab. The text is on the clipboard: press ' + key + ' in your Claude chat.'
-      : 'Relay could not reach the Claude tab. Press Copy under the answer and paste it into your Claude chat.', { hide: true });
+    if (r.ok) say(r.data.where === 'server' ? 'Done. Go back to the Claude app.' : 'Relay sends it in your Claude chat now.', { hide: true });
+    else say(copied ? 'Relay could not reach your Claude chat. The text is on the clipboard: press ' + key + ' there.'
+      : 'Relay could not reach your Claude chat. Press Copy under the answer and paste it there.', { hide: true });
   }
 
   async function ask(id) {
-    shown = path();
+    shown = path(); writing = false; waits = '';
     var r = await send('humanize_job', { id: id, path: shown });
     job = r.ok ? r.data : null;
     if (!job) { all(['.relay-gpt']).forEach(function (b) { b.remove(); }); return; }     // nothing happens in this chat
@@ -301,7 +332,7 @@
     if (!job) return;
     if (job.state === 'waiting') deliver();
     // Reloaded right after the click: never a second send.
-    else if (job.state === 'sending') { if (await waitFor(arrived, SENT_MS)) sent(); else fail('Relay sends a text only once.'); }
+    else if (job.state === 'sending') { if (await waitFor(arrived, SENT_MS)) sent(); else fail('Relay could not see your text arrive. It will not send it again.'); }
   }
   start();
 })();

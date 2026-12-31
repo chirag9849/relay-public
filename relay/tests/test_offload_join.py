@@ -250,21 +250,22 @@ NET_NAMES = {"urlopen", "HTTPSConnection", "HTTPConnection", "create_connection"
 KNOWN_NET = {
     "activation.py": {"_post"},
     "chatsearch_bridge.py": {"<module>", "_timed_out"},   # J22: GETs to Chat Search's own page on 127.0.0.1 only
-    "cloud_kit/route.py": {"haiku_pick"},
+    "hooks/route_hook.py": {"_server_answers"},   # opens and closes a port of this PC to see if Relay is there; sends nothing
     "hooks/turn_done_hook.py": {"post"},
-    "judge.py": {"default_post.post.opener"},
     "key_change.py": {"test_key"},          # one fixed "hi", 1 token out, tests a new key before saving it (as the installers)
     "free_keys.py": {"test_key"},           # rule 235: one free key check per new Groq key (no text, no tokens)
     "learning_switch.py": {"refresh"},
     "message_share.py": {"_post"},
     "offload.py": {"_http", "_http.cut"},
     "pc_load.py": {"is_running"},           # rule 269: tries to take a port of this PC to see if it is in use; sends nothing
+    "plan_calls.py": {"alive"},             # peeks at a poll this server already accepted; it sends nothing
     "relay.py": {"_open", "_ask_once"},     # _ask_once: this PC only, a closed-port look before _open; it sends nothing
     "server.py": {"RelayHTTPServer.server_bind", "RelayHTTPServer6"},
     "shared_learning.py": {"SharedLearning.__init__", "SharedLearning.sync", "SharedLearning.sync_savings",
                            "SharedLearning.sync_friend_stats"},     # counts only, friends' PCs, 4 Dec 2026 (rule 117)
-    "smart_route.py": {"_post.work"},
+    "smart_route.py": {"_post.work", "_ask_plan.work"},   # _ask_plan: this server on 127.0.0.1 only (rule 280)
     "update_notice.py": {"check_public"},   # rule 253: one GET a day to GitHub's releases page, nothing about the person
+    "tools/move_pc.py": {"Move.answers"},   # rule 306: asks the Relay on 127.0.0.1 whether it is up; sends nothing
     "updater.py": {"fetch"},
 }
 

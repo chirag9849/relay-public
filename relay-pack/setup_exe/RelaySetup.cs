@@ -179,10 +179,24 @@ class Package
     /// Unpacks the inner zip once (runs on a worker thread). "Try again" uses the same folder.
     public void Extract()
     {
-        if (Dir != null) return;
-        temp = Path.Combine(Path.GetTempPath(), "relay-setup-" + Guid.NewGuid().ToString("N"));
-        using (var z = new ZipArchive(new MemoryStream(zip), ZipArchiveMode.Read)) z.ExtractToDirectory(temp);
-        Dir = Path.Combine(temp, "RelayPack");
+        if (Dir != null && temp == null) return;       // a folder given from outside is used as it is
+        using (var z = new ZipArchive(new MemoryStream(zip), ZipArchiveMode.Read))
+        {
+            if (Dir == null)
+            {
+                temp = Path.Combine(Path.GetTempPath(), "relay-setup-" + Guid.NewGuid().ToString("N"));
+                z.ExtractToDirectory(temp);
+                Dir = Path.Combine(temp, "RelayPack");
+                return;
+            }
+            foreach (var e in z.Entries)      // Try again: puts back a file an antivirus removed
+            {
+                var to = Path.Combine(temp, e.FullName);
+                if (e.Name == "" || File.Exists(to)) continue;
+                Directory.CreateDirectory(Path.GetDirectoryName(to));
+                e.ExtractToFile(to);
+            }
+        }
     }
 
     public void Clean()

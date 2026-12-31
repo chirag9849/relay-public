@@ -85,7 +85,7 @@ class FilesChangedReload(unittest.TestCase):
 
     def test_the_label_check_is_still_there(self):
         bg = (EXT / "background.js").read_text(encoding="utf-8")
-        self.assertIn("seen.version === disk && now - seen.at >= SETTLE_MS", bg)
+        self.assertIn("seen.version === disk && now - seen.at >= RELOAD_WAIT_MS", bg)
         self.assertEqual(bg.count("chrome.runtime.reload()"), 1)
 
 

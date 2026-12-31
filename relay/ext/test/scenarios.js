@@ -58,7 +58,8 @@
   var LEARN = name.indexOf('learn_') === 0;
   if (name === 'learn_new_chat') PATHS[name] = '/new';
   var QUICK = { quick_first_paint: 300, timing_probe: 600, late_full_answer_keeps_table: 300, tour_stays: 100 };
-  window.RELAY_TEST = { armMs: 250, longStableMs: 900, anchorMs: 300, search: '', auto: !LEARN && name.indexOf('code_web_') !== 0 && name !== 'click_only_new_chat' && name !== 'incognito_no_picker', path: PATHS[name] || CHAT, openTab: function (u) { TEST.tabs = (TEST.tabs || []).concat([u]); }, quick: QUICK[name] != null ? QUICK[name] : 1e9, debounce: NO_SETTLE[name] ? undefined : 50, settle: SETTLE[name], stepWait: 400, attPoll: ATT_POLL[name], lateMs: 300, selfWait: 300, navigate: function (u) { TEST.nav = u; },
+  var POLL = { relay_closed: 100, relay_closed_at_open: 100 };      // the others: Relay's state is asked at load and on focus
+  window.RELAY_TEST = { hzWait: name === 'hz_send_limit' ? 500 : 0, pausePoll: POLL[name] || 1e9, armMs: 250, longStableMs: 900, anchorMs: 300, search: '', auto: !LEARN && name.indexOf('code_web_') !== 0 && name !== 'click_only_new_chat' && name !== 'incognito_no_picker', path: PATHS[name] || CHAT, openTab: function (u) { TEST.tabs = (TEST.tabs || []).concat([u]); }, quick: QUICK[name] != null ? QUICK[name] : 1e9, debounce: NO_SETTLE[name] ? undefined : 50, settle: SETTLE[name], stepWait: 400, attPoll: ATT_POLL[name], lateMs: 300, warmMs: 900, selfWait: 300, navigate: function (u) { TEST.nav = u; },
                         stableMs: 150, replyPoll: 40,
                         routeLimit: ['server_down_spinner_ends', 'server_hang_local', 'late_full_answer_keeps_table'].indexOf(name) >= 0 ? 1500 : undefined };
 
@@ -72,14 +73,9 @@
           TEST.routeCalls.push(msg.body);
           if (TEST.routeMode === 'hang') return;
           if (TEST.routeMode === 'down') { setTimeout(function () { cb({ ok: false }); }, 5); return; }
+          if (TEST.routeMode === 'closed') { setTimeout(function () { cb({ ok: false, error: 'TypeError' }); }, 5); return; }
           var pl = msg.body && msg.body.fast && TEST.fastPlan ? TEST.fastPlan : TEST.routePlan;
           setTimeout(function () { cb({ ok: true, data: JSON.parse(JSON.stringify(pl)) }); }, msg.body && msg.body.fast ? 10 : (TEST.slowFull || 10));
-        } else if (msg.type === 'picker') {
-          TEST.pickerCalls = (TEST.pickerCalls || []).concat([msg.body]);
-          setTimeout(function () {
-            if (TEST.pickerFail) cb({ ok: false, status: 500 });
-            else { TEST.routePlan.picker = msg.body.picker; cb({ ok: true, data: { picker: msg.body.picker, choices: ['7p', '10p', '17p'] } }); }
-          }, 5);
         } else if (msg.type === 'tour') {
           TEST.tourCalls = (TEST.tourCalls || 0) + 1; setTimeout(function () { cb({ ok: false }); }, 5);   // a failure shows nothing
         } else if (msg.type === 'pause') {
@@ -345,8 +341,66 @@
     check('never sent', stats().sends === 0);
   };
 
+  // Close Relay: nothing listens on the port. A slow answer or an error is not that (server_down_*, server_hang_local).
+  var CLOSED = { ok: false, error: 'TypeError' }, SLOW = { ok: false, error: 'AbortError' };
+  var UP = { ok: true, data: { paused: false, until: null } };
+
+  S.relay_closed = async function () {
+    type(LONG_DRAFT);
+    check('chip while Relay runs', await until(chipShown), chipText());
+    TEST.pauseStatus = SLOW;
+    await sleep(350);
+    check('a slow answer keeps the chip', chipShown(), chipText());
+    TEST.pauseStatus = CLOSED; TEST.routeMode = 'closed';
+    check('closed: the chip goes by itself', await until(function () { return !chipShown(); }), chipText());
+    type(LONG_DRAFT + ' and also this');
+    await sleep(500);
+    check('typing brings no pick from the built-in rules', !chipShown() && !spinning(), chipText());
+    check('picker untouched', label() === 'Model: Opus 5.5 High', label());
+    window.RELAY_TEST.search = '?incognito';
+    type(LONG_DRAFT + ' in a temporary chat');
+    await sleep(500);
+    check('none in a temporary chat either', !chipShown(), chipText());
+    window.RELAY_TEST.search = '';
+    TEST.pauseStatus = SLOW;
+    await sleep(350);
+    check('a slow answer while closed changes nothing', !chipShown(), chipText());
+    TEST.pauseStatus = UP; TEST.routeMode = 'ok';
+    var before = TEST.routeCalls.length;
+    await sleep(600);
+    check('Relay again: words from the temporary chat are still never sent', TEST.routeCalls.length === before, TEST.routeCalls.length - before);
+    TEST.pauseStatus = CLOSED; TEST.routeMode = 'closed';
+    type(LONG_DRAFT + ' in an ordinary chat');
+    await sleep(500);
+    check('closed again', !chipShown(), chipText());
+    before = TEST.routeCalls.length;
+    TEST.pauseStatus = UP; TEST.routeMode = 'ok';
+    check('Relay again: the chip is back, nothing typed, no reload', await until(function () { return chipShown() && TEST.routeCalls.length > before; }), chipText());
+    check('never sent', stats().sends === 0);
+  };
+
+  S.relay_closed_at_open = async function () {
+    // A page opened while Relay is closed: no long-chat note, no chip. The first /route alone is enough to know.
+    await sleep(500);
+    check('no long-chat note', !chipShown(), chipText());
+    type(LONG_DRAFT);
+    await sleep(500);
+    check('no chip', !chipShown(), chipText());
+    TEST.pauseStatus = UP; TEST.routeMode = 'ok';
+    check('it all comes when Relay runs', await until(function () { return !!chipButton('Continue in a fresh chat with a summary'); }, 4000), chipText());
+  };
+
+  S.relay_closed_route = async function () {
+    TEST.routeMode = 'closed';                 // closed since the last look: the pick's own call finds out
+    type(LONG_DRAFT);
+    check('asked', await until(function () { return TEST.routeCalls.length > 0; }));
+    await sleep(300);
+    check('no chip, no built-in pick', !chipShown() && !spinning(), chipText());
+    check('picker untouched', label() === 'Model: Opus 5.5 High', label());
+  };
+
   S.server_down_local = async function () {
-    // Server unreachable: the in-page engine answers; a new chat with a sure pick still switches before sending.
+    // The server answers with an error: the in-page engine answers; a new chat with a sure pick still switches before sending.
     type('refactor the login code and add tests');      // the pick must not hang on learned figures
     check('switched by the local engine', await until(function () { return label().indexOf('Sonnet 5.5') >= 0; }), label());
     check('source is local', window.__relay.state.lastSource === 'local', window.__relay.state.lastSource);
@@ -580,6 +634,25 @@
     check('and its draft is posted', await until(function () { return TEST.drafts.length === 1; }), TEST.drafts.length);
   };
 
+  // 31 Dec 2026: a later message goes to /route with the last exchange, so "yes, do it" is not read on its own.
+  S.route_history = async function () {
+    clearThread();
+    oldTurn('An older question', 'An older answer');
+    oldTurn('Q'.repeat(900) + ' end of question', 'Start of answer ' + 'a'.repeat(4000) + ' shall I rebuild the model?');
+    type(LONG_DRAFT);
+    var full = function () { return TEST.routeCalls.filter(function (c) { return !c.fast; }); };
+    check('asked', await until(function () { return full().length === 1; }), TEST.routeCalls.length);
+    var h = full()[0].history || [];
+    check('the last answer and the message before it, oldest first', h.length === 2 && h[0].role === 'user' && h[1].role === 'assistant', JSON.stringify(h));
+    check('start and end of both, cut to size', h.length === 2 && h[0].text.length < 620 && /end of question$/.test(h[0].text) &&
+      h[1].text.length < 1520 && h[1].text.indexOf('Start of answer') === 0 && /rebuild the model\?$/.test(h[1].text), JSON.stringify(h));
+    window.RELAY_TEST.search = '?incognito';
+    var n = TEST.routeCalls.length;
+    type(LONG_DRAFT + ' in a temporary chat');
+    await until(function () { return window.__relay.state.lastSource === 'local'; });
+    check('a temporary chat sends nothing', TEST.routeCalls.length === n, JSON.stringify(TEST.routeCalls.slice(n)));
+  };
+
   // Owner, 28 Dec 2026: the "Didn't like this answer?" line is gone.
   S.no_dislike_line = async function () {
     var old = document.createElement('div');             // one an older copy of the extension left on the page
@@ -639,30 +712,27 @@
     check('and back above the box when it was reset there', chipRect().bottom <= document.getElementById('box').getBoundingClientRect().top + 0.5, JSON.stringify(chipRect()));
   };
 
-  // ---- v4.1 and v4.2: settle wait, quick picks and grid, pasted blocks and files, split card
+  // ---- v4.1 and v4.2: settle wait, grid, pasted blocks and files, split card
 
   var MODS = ['haiku', 'sonnet', 'opus', 'fable'], EFFS = ['low', 'medium', 'high', 'xhigh', 'max'];
   var LAB = { low: 'low', medium: 'medium', high: 'high', xhigh: 'extra', max: 'max' };
   var BASE_CONF = { haiku: 0.6, sonnet: 0.9, opus: 0.95, fable: 0.97 };
   var BASE_COST = { haiku: 0.05, sonnet: 0.4, opus: 2.1, fable: 3 };
   var MULT = { low: 0.5, medium: 1, high: 2, xhigh: 3, max: 4 };
-  // A server answer shaped like route_plan's: options, choices (5 quick picks), grid (20 cells, one rec), split.
+  // A server answer shaped like route_plan's: options, grid (20 cells, one rec), split.
   function gridPlan(recModel, recEffort, extra) {
     var grid = [];
     MODS.forEach(function (m) {
       EFFS.forEach(function (e, i) {
         var inr = BASE_COST[m] * MULT[e];
         grid.push({ model: m, effort: e, effort_label: LAB[e], conf: Math.min(0.98, Math.round((BASE_CONF[m] + (i - 1) * 0.02) * 100) / 100),
-                    basis: 'your ratings', cost_inr: inr, idx: Math.round(inr / (BASE_COST.opus * MULT.high) * 100),
+                    cost_inr: inr, idx: Math.round(inr / (BASE_COST.opus * MULT.high) * 100),
                     own: (m === 'haiku' && e === 'low') || (m === 'sonnet' && e === 'medium') || (m === 'opus' && e === 'high') || (m === 'fable' && e === 'high'),
                     rec: m === recModel && e === recEffort });
       });
     });
-    function at(m, e) { return grid.filter(function (c) { return c.model === m && c.effort === e; })[0]; }
-    var picks = [at('haiku', 'low'), at('sonnet', 'medium'), at('sonnet', 'high'), at('opus', 'high'), at('fable', 'high')];
-    if (!picks.some(function (c) { return c.rec; })) picks.push(at(recModel, recEffort));
     var p = plan(MODS.indexOf(recModel) < 3 ? recModel : 'opus', 0.9);
-    return Object.assign(p, { grid: grid, choices: picks.map(function (c) { return Object.assign({}, c); }), extra_tokens: 0, split: null }, extra || {});
+    return Object.assign(p, { grid: grid, extra_tokens: 0, split: null }, extra || {});
   }
   var SPLIT = { parts: 3, orchestrator: 'sonnet', helper: 'haiku', text: '3 independent parts: Sonnet plans and checks, Haiku helpers do the parts at once, about 40% cheaper and 2.1 times faster.',
                 how: 'Split this into 3 independent parts. Run them at the same time with Agent calls.', where: 'code_tab', basis: 'estimate',
@@ -693,7 +763,7 @@
   function infoButton() { return q1('button.relay-info-btn'); }
   // Info's last rows: Pause (rule 202, 30 Nov) and Humanize (rule 247), each the button's label, then its words.
   var PAUSE_ROW = 'Pause Relay' + 'Start it again from Relay on the desktop.';
-  var HUMAN_ROW = 'Hide Humanize' + 'The button under Claude\'s answers.' + 'Uncover Stop' + 'The glass over the Stop button.';      // and the glass (rule 262)
+  var HUMAN_ROW = 'Hide Humanize' + 'The button under Claude\'s answers.' + 'Uncover Stop' + 'Stops you pressing Stop by mistake.';      // and the glass (rule 262)
   function infoBox() { return q1('.relay-info'); }
   function infoText() { var b = infoBox(); return b ? b.textContent : ''; }
   function footText() { var f = q1('.relay-foot'); return f ? f.textContent : ''; }
@@ -1307,7 +1377,7 @@
     TEST.storage.relayHumanize = { seen: true };
     TEST.storageListeners.forEach(function (fn) { fn({ relayHumanize: { newValue: { seen: true } } }, 'local'); });
     await sleep(50);
-    hzButtons()[1].click();
+    hzPick(1);
     check('the answer goes without the button\'s own word', await until(function () { return (TEST.humanCalls || []).length === 1; }) && TEST.humanCalls[0].text === 'Second answer.', JSON.stringify(TEST.humanCalls));
   };
   // Claude Code keeps the newest answer's action row below the list, outside that answer (read live 29 Dec 2026).
@@ -1322,7 +1392,8 @@
     tail.appendChild(row);
     check('one on every finished answer, the newest too', await until(function () { return hzButtons().length === 2 && !!tail.querySelector('.relay-hz-btn'); }), hzButtons().length);
     tail.querySelector('.relay-hz-btn').click();
-    check('it takes the newest answer', await until(function () { return hzEl() && hzReplies().pop().parentNode.contains(hzEl()); }), hzEl() && hzEl().parentNode.className);
+    hzBtn('Continue').click(); hzBtn('All of it').click();
+    check('it takes the newest answer', await until(function () { return (TEST.humanCalls || []).length === 1; }) && TEST.humanCalls[0].text === 'Second answer.', JSON.stringify(TEST.humanCalls));
     check('never sent', stats().sends === 0);
   };
   S.code_web_stop = async function () {
@@ -1744,7 +1815,7 @@
     check('old three buttons', !!chipButton('Haiku') && !!chipButton('Sonnet') && !!chipButton('Opus'));
     check('no More control, no grid, no split card', !chipButton('More') && gridButtons().length === 0 && !document.querySelector('#relay-chip .relay-split'));
     check('the pick line stays when there is no table', !!q1('.relay-pick') && chipText().indexOf('Relay: Opus') >= 0, chipText());
-    check('the footer says the built-in rules answered, in a few words', footText() === 'Built-in rules: the Relay server did not answer', footText());
+    check('the footer says the built-in rules answered, in a few words', footText() === 'Relay did not answer, so this is a simpler guess', footText());
     check('nothing to put in Info, so no Info button', !infoButton() && !infoBox());
     check('no draft posted without the server', TEST.drafts.length === 0, TEST.drafts.length);
     check('asked once', TEST.routeCalls.length === 1, TEST.routeCalls.length);
@@ -1767,7 +1838,7 @@
   var SHORT = 'Relay cost: Rs 0.015 this message (Rs 61.4 total)';
   var COST = { router: 'haiku', name: 'Haiku 5.5', called_api: true, cached: false, inr: 0.0152, tokens_in_est: 6286, tokens_out_est: 40,
                month_inr: 4.2, cap_inr: 300, total_inr: 61.4, text: 'Router: Haiku 5.5, about 6286 tokens in (mostly cached) and 40 out, Rs 0.015 for this call', short: SHORT };
-  var ROUTER_DETAIL = 'Router: Haiku 5.5, about 6286 tokens in (mostly cached) and 40 out, Rs 0.015 for this call';
+  var ROUTER_DETAIL = 'Chosen by: Haiku 5.5, about 6286 tokens read (mostly stored already) and 40 written, Rs 0.015 for this call';
 
   function routerPlan(extra) {
     return Object.assign(priced('sonnet', 0.95), { router: 'haiku', router_cost: COST,
@@ -1813,35 +1884,6 @@
     check('never sent', stats().sends === 0);
   };
 
-  S.picker_row = async function () {
-    TEST.routePlan = gridPlan('sonnet', 'medium', { picker: '7p' });
-    type(LONG_DRAFT);
-    check('table shown', await until(function () { return tableShown() && !spinning(); }), chipText());
-    check('the Info button shows and Info is closed', !!infoButton() && !infoBox() && chipText().indexOf('Picker:') < 0, chipText());
-    openInfo();
-    var row = q1('.relay-picker'), bs = row ? Array.prototype.slice.call(row.querySelectorAll('button')) : [];
-    check('Picker: and three buttons', !!row && row.textContent.indexOf('Picker:') === 0 && bs.map(function (b) { return b.textContent; }).join() === '7p,10p,17p', row && row.textContent);
-    check('7p is marked', bs[0].getAttribute('aria-pressed') === 'true' && bs[1].getAttribute('aria-pressed') === 'false' && !bs[0].disabled);
-    check('the explaining line', infoText().indexOf('7p is the default. 10p asks Opus when Haiku is unsure. 17p asks Opus unless Haiku finds it easy. New chats only.') >= 0, infoText());
-    var before = TEST.routeCalls.length;
-    bs[1].click();
-    check('a click posts only the picker', await until(function () { return (TEST.pickerCalls || []).length === 1; }) && JSON.stringify(TEST.pickerCalls[0]) === '{"picker":"10p"}', JSON.stringify(TEST.pickerCalls));
-    check('the route is asked again', await until(function () { return TEST.routeCalls.length > before; }), String(TEST.routeCalls.length));
-    check('table shown again', await until(function () { return tableShown() && !spinning(); }), chipText());
-    var b2 = [];
-    function pickerButtons() {                    // the new answer may redraw the table a moment after it shows
-      if (!infoBox()) openInfo();
-      var r = q1('.relay-picker');
-      b2 = r ? Array.prototype.slice.call(r.querySelectorAll('button')) : [];
-      return b2.length === 3 && b2[1].getAttribute('aria-pressed') === 'true' && b2[0].getAttribute('aria-pressed') === 'false';
-    }
-    check('10p is marked now', await until(pickerButtons), chipText());
-    TEST.pickerFail = true;
-    b2[2].click();
-    check('a failed save says so', await until(function () { return infoText().indexOf('Could not change the picker') >= 0; }), infoText());
-    check('never sent', stats().sends === 0);
-  };
-
   S.pause_button = async function () {
     TEST.routePlan = gridPlan('sonnet', 'medium', {});
     type(LONG_DRAFT);
@@ -1865,14 +1907,6 @@
     check('never sent', stats().sends === 0);
   };
 
-  S.picker_row_absent = async function () {
-    TEST.routePlan = gridPlan('sonnet', 'medium', {});
-    type(LONG_DRAFT);
-    check('table shown', await until(function () { return tableShown() && !spinning(); }), chipText());
-    openInfo();
-    check('no picker row without plan.picker', !q1('.relay-picker') && chipText().indexOf('Picker:') < 0, chipText());
-  };
-
   S.footer_without_short = async function () {
     // A server that sends no `short`: the footer is the Info button alone.
     var p = gridPlan('sonnet', 'medium', { router_cost: { router: 'rules', called_api: false, month_inr: 4.2, cap_inr: 300 } });
@@ -1891,7 +1925,7 @@
     check('chip shown', await until(chipShown));
     check('footer shows the short line', footText().indexOf('Relay cost: Rs 0 this message (Rs 61.4 total)') === 0, footText());
     openInfo();
-    check('rules answered, no API call, no cost', infoText().indexOf('Router: rules, no API call, no cost') >= 0 && infoText().indexOf('for this call') < 0, infoText());
+    check('rules answered, no API call, no cost', infoText().indexOf('Chosen by: simple rules, no cost') >= 0 && infoText().indexOf('for this call') < 0, infoText());
     check('no month, limit or score', banned() === '', banned());
   };
 
@@ -1972,6 +2006,41 @@
     check('Opus high is now', currentCells().length === 1 && currentCells()[0].title.indexOf('Opus, high') === 0, currentCells().map(function (b) { return b.title; }).join('|'));
     window.pageApi.setModel('Sonnet');
     check('now follows the page picker', await until(function () { var c = currentCells(); return c.length === 1 && c[0].title.indexOf('Sonnet, high') === 0; }, 3000), currentCells().map(function (b) { return b.title; }).join('|'));
+  };
+
+  // smart_router.plan: just after Relay starts the plan is not ready. One more ask when it can be, never a raw code.
+  S.plan_starting_asks_once_more = async function () {
+    var starting = { router: 'rules', reason: 'plan_not_ready', note: 'plan_not_ready' };
+    TEST.routePlan = gridPlan('sonnet', 'medium', starting);
+    type(LONG_DRAFT);
+    check('first ask', await until(function () { return TEST.routeCalls.length === 1; }), TEST.routeCalls.length);
+    await sleep(100);
+    check('loading, the guess not shown', spinning() && !tableShown(), chipText());
+    TEST.routePlan = gridPlan('opus', 'high', { haiku: { opus: 'ok' } });     // the plan is ready now
+    check('asked again by itself', await until(function () { return tableShown() && !spinning(); }, 4000), chipText());
+    check('the plan\'s pick, after two asks', TEST.routeCalls.length === 2 && window.__relay.state.pick.plan.rec === 'opus', TEST.routeCalls.length);
+    // It never gets ready: one wait, then the rules' pick stands and later drafts do not wait
+    TEST.routePlan = gridPlan('sonnet', 'medium', starting);
+    type(LONG_DRAFT + ' and more words here');
+    check('the rules pick shows in the end', await until(function () { return tableShown() && !spinning(); }, 6000), chipText());
+    check('after one more ask', TEST.routeCalls.length === 4, TEST.routeCalls.length);
+    check('no reason code on the chip', chipText().indexOf('plan_not_ready') < 0, chipText());
+    type(LONG_DRAFT + ' and something else again');
+    check('the next draft shows at once', await until(function () { return TEST.routeCalls.length === 5 && tableShown() && !spinning(); }, 3000), chipText());
+    await sleep(1400);
+    check('and nothing polls', TEST.routeCalls.length === 5, TEST.routeCalls.length);
+  };
+
+  // A full, signed out or slow plan: the rules' pick, never the code as a note.
+  S.plan_reasons_show_a_rules_pick = async function () {
+    var codes = ['plan_full', 'plan_signed_out', 'timeout'];
+    for (var i = 0; i < codes.length; i++) {
+      TEST.routePlan = gridPlan('sonnet', 'medium', { router: 'rules', reason: codes[i], note: codes[i] });
+      type(LONG_DRAFT + ' number ' + i);
+      check(codes[i] + ': the table', await until(function () { return tableShown() && !spinning(); }, 6000), chipText());
+      await sleep(200);
+      check(codes[i] + ': no code', chipText().indexOf(codes[i]) < 0, chipText());
+    }
   };
 
   // Rule 244: Opus is still reading ("late"): the chip keeps loading, asks again, and shows only the final pick.
@@ -2163,9 +2232,9 @@
       return Object.assign({ asked: 'opus', chatTokens: 5000, rec: 'sonnet', recCell: t, grid: [t, { model: 'haiku', effort: 'low', conf: 0.6, own: true }] }, over || {});
     }
     var note = window.RelayLogic.countedNote;
-    check('cheapest sure box on another model: the switch', note(plan_()) === 'even counting the switch', note(plan_()));
-    check('cheapest sure box on the model he is on: the cache', note(plan_({ asked: 'sonnet' })) === 'even counting the cache');
-    check('another model than the router named, its own box: the switch', note(plan_({ rec: 'opus' }, { own: true })) === 'even counting the switch');
+    check('cheapest sure box on another model: the switch', note(plan_()) === 'even after the cost of switching', note(plan_()));
+    check('cheapest sure box on the model he is on: the cache', note(plan_({ asked: 'sonnet' })) === 'counting what staying saves');
+    check('another model than the router named, its own box: the switch', note(plan_({ rec: 'opus' }, { own: true })) === 'even after the cost of switching');
     check('the router\'s own box taken without a cost comparison: no claim', note(plan_(null, { own: true })) === '');
     check('no box sure enough, so cost did not decide: no claim', note(plan_(null, { conf: 0.84 })) === '');
     check('a chat with no history: no claim', note(plan_({ chatTokens: 0 })) === '');
@@ -2178,8 +2247,8 @@
     TEST.routePlan = gridPlan('sonnet', 'high');
     type('please refactor this module');
     check('table shown', await until(function () { return tableShown() && !spinning(); }), chipText());
-    check('a chat with history, from Opus to a cheaper sure box: it says the switch was counted', await until(function () { return bestText() === 'Best pick: Sonnet, high, even counting the switch'; }), bestText() + ' ' + JSON.stringify(TEST.routeCalls[TEST.routeCalls.length - 1]));
-    check('Info says the cache is assumed', openInfo() && infoText().indexOf('The costs compared assume this chat is still cached on the model you were on.') >= 0, infoText());
+    check('a chat with history, from Opus to a cheaper sure box: it says the switch was counted', await until(function () { return bestText() === 'Best pick: Sonnet, high, even after the cost of switching'; }), bestText() + ' ' + JSON.stringify(TEST.routeCalls[TEST.routeCalls.length - 1]));
+    check('Info says the cache is assumed', openInfo() && infoText().indexOf('The costs assume your current model still has this chat stored.') >= 0, infoText());
     check('never sent', stats().sends === 0);
   };
 
@@ -2189,7 +2258,7 @@
     function line() { var n = chipEl() && chipEl().querySelector('.relay-should'); return n ? n.textContent : ''; }
     type('please refactor this module');
     check('table shown', await until(function () { return tableShown() && !spinning(); }), chipText());
-    check('it asks and answers, with the switch counted', await until(function () { return line() === "Should you switch? This chat's context is on Opus. Yes, switch. Re-reading the chat is counted: won back in about 2 messages."; }), line());
+    check('it asks and answers, with the switch counted', await until(function () { return line() === 'Should you switch? This chat is on Opus now. Yes, switch. The new model must first re-read this chat. You earn that back in about 2 messages.'; }), line());
     check('the best pick words do not say it twice', bestText() === 'Best pick: Sonnet, high', bestText());
     check('nothing is cut off', clipped().length === 0, clipped().join(' | '));
     var L = window.RelayLogic;
@@ -2261,7 +2330,7 @@
     switched: function () { return { msg: { text: 'Switched from Sonnet to Haiku. Could not set the effort level. ', undo: true }, prev: { model: 'sonnet', effort: 'xhigh' } }; },
     failed: function () { return { msg: { text: 'Could not switch, pick it yourself', bad: true } }; },
     handover_msg: function () { return { msg: { text: 'This chat is on Haiku and the summary request is in the box. Press send yourself, then click Use this summary.' } }; },
-    notice_files: function () { return { notice: 'Handover added to the box, read it and send. Files in the old chat, re-attach what you need: ' + LONG_FILE + ', ' + LONG_FILE + '.' }; },
+    notice_files: function () { return { notice: 'The summary is in the message box. Read it, then send it. Files in the old chat, re-attach what you need: ' + LONG_FILE + ', ' + LONG_FILE + '.' }; },
     long_chat: function () { return { long: { tokens: 12345000, files: [LONG_FILE, LONG_FILE] } }; },
     awaiting: function () { return { awaiting: { files: [] } }; },
     busy: function () { return { busy: true, notice: 'Asking for a summary...' }; },
@@ -2895,7 +2964,17 @@
     stuck_midchat_local: function () { TEST.routeMode = 'down'; TEST.routePlan = null; },
     follow_up_quiet_local: function () { TEST.routeMode = 'down'; TEST.routePlan = null; },
     server_hang_local: function () { TEST.routeMode = 'hang'; },
+    relay_closed_at_open: function () { TEST.pauseStatus = CLOSED; TEST.routeMode = 'closed'; TEST.convo = bigConvo(false); },
     long_chat_server: function () { TEST.convo = bigConvo(false); },
+    cancel_gives_back: function () { TEST.convo = bigConvo(false); },
+    closed_keeps_summary: function () { TEST.convo = bigConvo(false); },
+    cancel_empty_box: function () { TEST.convo = bigConvo(false); },
+    temporary_summary_in_memory: function () { TEST.convo = bigConvo(false); window.RELAY_TEST.search = '?incognito'; },
+    temporary_summary_stays_private: function () { TEST.convo = bigConvo(false); window.RELAY_TEST.search = '?incognito'; },
+    temporary_summary_left_while_read: function () { TEST.convo = bigConvo(false); window.RELAY_TEST.search = '?incognito'; },
+    temporary_cancel_stays_cancelled: function () { TEST.convo = bigConvo(false); window.RELAY_TEST.search = '?incognito'; },
+    cancel_unknown_model_keeps_message: function () { TEST.convo = bigConvo(false); },
+    temporary_footer: function () { window.RELAY_TEST.auto = false; },
     long_chat_quiet: function () { TEST.convo = bigConvo(false); },
     long_chat_quiet_remembered: function () { TEST.convo = bigConvo(false); TEST.storage.relayQuiet = { 'fcd0af9c440f1e9c79c8c05f596f64b4715704498ea061449e16174fe95d0aaf': true }; },
     long_chat_other_still_shows: function () { TEST.convo = bigConvo(false); TEST.storage.relayQuiet = { '0000000000000000000000000000000000000000000000000000000000000000': true }; },
@@ -3338,6 +3417,25 @@
   function hzButtons() { return Array.prototype.slice.call(document.querySelectorAll('.relay-hz-btn')); }
   function hzEl() { return document.getElementById('relay-human'); }
   function hzBtn(label) { return hzEl() && Array.prototype.slice.call(hzEl().querySelectorAll('button')).filter(function (b) { return b.textContent === label; })[0]; }
+  function hzPick(i, label) { hzButtons()[i].click(); hzBtn(label || 'All of it').click(); }
+  function select(from, to) {         // [node, offset] each, as his mouse does
+    var r = document.createRange(), s = window.getSelection(); r.setStart(from[0], from[1]); r.setEnd(to[0], to[1]); s.removeAllRanges(); s.addRange(r);
+  }
+  async function realClick(b) {           // with the mouse, through the browser itself
+    b.scrollIntoView({ block: 'center' });
+    var r = b.getBoundingClientRect();
+    window.__mouse = [r.left + r.width / 2, r.top + r.height / 2, 'click'];
+    await until(function () { return !window.__mouse; });
+  }
+  function hzPartBtn() { return Array.prototype.slice.call(hzEl().querySelectorAll('button')).filter(function (b) { return b.textContent.indexOf('Only the selected part') === 0; })[0]; }
+  // The page's own Send: the box is emptied and the message stands in the chat, `ms` later.
+  function takesMessages(ms) {
+    document.getElementById('send').addEventListener('click', function () {
+      var text = composer().innerText;
+      composer().textContent = '';
+      setTimeout(function () { var u = document.createElement('div'); u.setAttribute('data-testid', 'user-message'); u.textContent = text; document.getElementById('thread').appendChild(u); }, ms || 30);
+    });
+  }
   function hzReplies() { return Array.prototype.slice.call(document.querySelectorAll('[data-testid="assistant-message"]')); }
   function hzAnswer(html) {            // a finished answer with this markup
     oldTurn('a question', 'x');
@@ -3387,8 +3485,8 @@
       '<div><div>python</div><button>Copy code</button><pre><code class="language-python">def f():\n    return 1\n</code></pre></div>' +
       '<table><thead><tr><th>A</th><th>B</th></tr></thead><tbody><tr><td>1</td><td>x|y</td></tr></tbody></table><blockquote><p>Quoted</p></blockquote>');
     check('the button is there', await until(function () { return hzButtons().length === 1; }));
-    hzButtons()[0].click();
-    check('the answer goes to the worker at once (the card was seen before)', await until(function () { return (TEST.humanCalls || []).length === 1; }) && !hzEl());
+    hzPick(0);
+    check('the answer goes to the worker (the explanation was seen before)', await until(function () { return (TEST.humanCalls || []).length === 1 && !hzEl(); }));
     var want = ['## The plan', 'First line with bold and `x = 1`.\nSecond line.', '2. Two\n   - inner\n3. Three',
       'See the page (https://example.com/a) and https://example.com/b.', '```python\ndef f():\n    return 1\n```',
       '| A | B |\n| --- | --- |\n| 1 | x\\|y |', '> Quoted'].join('\n\n');
@@ -3405,7 +3503,7 @@
     hzButtons()[0].click();
     check('the card says what happens', !!hzEl() && hzEl().textContent.indexOf('It uses your own ChatGPT account, free or paid. The text goes to OpenAI.') > 0 &&
       !(TEST.humanCalls || []).length, hzEl() && hzEl().textContent);
-    check('under its answer', hzReplies()[0].contains(hzEl()));
+    check('by the message box, not in the answer', hzEl().parentNode === document.body);
     if (q.get('stop') === '1') return;
     hzBtn('Hide this button').click();
     check('hidden', hzButtons().length === 0);
@@ -3428,14 +3526,16 @@
     check('Hide and Show in Info do not count as the explanation', await until(function () { return hzButtons().length === 1; }) && TEST.storage.relayHumanize.seen === false, JSON.stringify(TEST.storage.relayHumanize));
     hzButtons()[0].click();
     hzBtn('Continue').click();
-    check('Continue opens ChatGPT once', await until(function () { return (TEST.humanCalls || []).length === 1; }) && TEST.humanCalls[0].text === 'The answer.', JSON.stringify(TEST.humanCalls));
+    check('then it asks which part', !!hzBtn('All of it') && !(TEST.humanCalls || []).length);
+    hzBtn('All of it').click();
+    check('that opens ChatGPT once', await until(function () { return (TEST.humanCalls || []).length === 1; }) && TEST.humanCalls[0].text === 'The answer.', JSON.stringify(TEST.humanCalls));
     check('the card goes', await until(function () { return !hzEl(); }));
     await sleep(50);
-    hzButtons()[0].click();
-    check('the next click asks nothing', await until(function () { return TEST.humanCalls.length === 2; }) && !hzEl());
+    hzPick(0);
+    check('the next click does not explain again', await until(function () { return TEST.humanCalls.length === 2 && !hzEl(); }));
     TEST.humanReply = { ok: false, error: 'long' };
     await sleep(50);
-    hzButtons()[0].click();
+    hzPick(0);
     check('too long is said', await until(function () { return hzEl() && hzEl().textContent.indexOf('too long') > 0; }));
   };
 
@@ -3446,14 +3546,14 @@
     oldTurn('q', 'Write to me@example.com or call 98765 43210.');
     oldTurn('q', 'Your new password: hunter22');
     await until(function () { return hzButtons().length === 2; });
-    hzButtons()[0].click();
-    check('an email and a phone number need no question', await until(function () { return (TEST.humanCalls || []).length === 1; }) && !hzEl());
+    hzPick(0);
+    check('an email and a phone number need no question', await until(function () { return (TEST.humanCalls || []).length === 1 && !hzEl(); }));
     await sleep(50);
-    hzButtons()[1].click();
+    hzPick(1);
     check('a password is asked about first', !!hzEl() && !!hzBtn('Send it anyway') && TEST.humanCalls.length === 1, hzEl() && hzEl().textContent);
     hzBtn('Cancel').click();
     check('Cancel sends nothing', !hzEl() && TEST.humanCalls.length === 1);
-    hzButtons()[1].click();
+    hzPick(1);
     hzBtn('Send it anyway').click();
     check('a yes sends it', await until(function () { return TEST.humanCalls.length === 2; }));
   };
@@ -3465,34 +3565,194 @@
     clearThread();
     oldTurn('q1', 'The first answer.'); oldTurn('q2', 'The second answer.');
     await until(function () { return hzButtons().length === 2; });
-    hzButtons()[0].click();
+    hzPick(0);
     await until(function () { return (TEST.humanCalls || []).length === 1; });
     var ref = TEST.humanCalls[0].answer, text = 'Here is how a person says it.\n\nWith a second paragraph and <b>no markup</b>.';
     await sleep(50);                                     // the worker's own answer to the click
     check('a page or another extension is not listened to', !human(text, ref, { id: 'other' }).ok && !human(text, ref, { id: 'test', tab: {} }).ok && !hzEl());
-    composer().focus();
-    check('taken', (human(text, ref) || {}).ok === true);
-    check('under the answer it came from', !!hzEl() && hzReplies()[0].contains(hzEl()) && hzEl().textContent.indexOf('Human version') === 0);
-    check('the text as it is, never as markup', hzEl().querySelector('.relay-human-text').textContent === text && !hzEl().querySelector('.relay-human-text b'));
-    check('the cursor stays in the message box', document.activeElement === composer());
-    if (q.get('stop') === '1') return;
-    var first = hzReplies()[0], again = first.cloneNode(true);
-    again.querySelector('#relay-human').remove();
-    first.replaceWith(again);                            // the page draws the answer again
-    check('back under it after a redraw', await until(function () { return again.contains(hzEl()); }));
-    check('only one card', document.querySelectorAll('#relay-human').length === 1);
-    again.remove();                                      // the answer is no longer on the page
-    check('answer gone: it stays by the message box', await until(function () { return hzEl() && hzEl().parentElement === document.body && hzEl().classList.contains('relay-human-float'); }));
-    var r = hzEl().getBoundingClientRect();
-    check('inside the window', r.left >= 0 && r.right <= window.innerWidth && r.top >= 0 && r.bottom <= window.innerHeight, JSON.stringify(r));
-    hzBtn('Put in message box').click();
-    check('put in the message box, never sent', await until(function () { return composer().textContent.indexOf('Here is how a person says it.') === 0; }) &&
-      stats().sends === 0 && stats().enterSeen === 0 && !hzEl(), composer().textContent);
-    check('an answer from another chat: by the message box too', (human('x y z', { path: '/chat/other', n: 0, print: '1.a' }) || {}).ok === true &&
-      hzEl().classList.contains('relay-human-float'));
-    hzBtn('Close').click();
-    check('closed', !hzEl());
+    if (q.get('stop') === '1') { human(text, ref); return; }
+    takesMessages();
+    var line = 'This is the humanized version of your answer. Use it instead of what you wrote, from now on. Reply only: Got it.\n\n';
     check('empty text is refused', (human('  ', ref) || {}).ok === false && !hzEl());
+    check('taken, and a second click with it', human(text, ref).ok === true && human(text, ref).ok === true);
+    check('another text waits its turn', human('Something else.', ref).ok === false);
+    check('sent, and said so', await until(function () { return hzEl() && hzEl().textContent.indexOf('Sent.') > 0; }), hzEl() && hzEl().textContent);
+    var mine = Array.prototype.slice.call(document.querySelectorAll('[data-testid="user-message"]')).pop().textContent;
+    check('one line, an empty line, then the text as it is', mine.replace(/\n+/g, '\n') === (line + text).replace(/\n+/g, '\n') && !document.querySelector('[data-testid="user-message"] b'), JSON.stringify(mine));
+    check('Send pressed once, no key', stats().sends === 1 && stats().enterSeen === 0, JSON.stringify(stats()));
+    var r = hzEl().getBoundingClientRect();
+    check('the line stands by the message box, inside the window', getComputedStyle(hzEl()).position === 'fixed' && r.left >= 0 && r.right <= window.innerWidth && r.top >= 0 && r.bottom <= window.innerHeight, JSON.stringify(r));
+    await sleep(100);
+    human(text, ref);
+    check('the same text once more later: it sees that it is there', await until(function () { return hzEl().textContent.indexOf('It is already in this chat.') > 0; }) && stats().sends === 1, hzEl().textContent);
+  };
+
+  function hzRef() { return { path: CHAT, n: 0, print: '1.a' }; }       // a chat with its own address needs no more
+  function hzSays(words, ms) { return until(function () { return hzEl() && hzEl().textContent.indexOf(words) >= 0; }, ms); }
+  function untouched() { return stats().sends === 0 && stats().enterSeen === 0; }
+  // Nothing is sent when the place or the box is not sure.
+  S.hz_send_doubt = async function () {
+    hzSeen(); oldTurn('q', 'The answer.');
+    await until(function () { return hzButtons().length === 1; });
+    var other = { path: '/chat/other', n: 0, print: '1.a' };
+    check('another chat is open: said', human('Human words.', other).ok && await hzSays('The chat it came from is not open here, so Relay sent nothing.'));
+    check('and its box is left alone', !composer().textContent && untouched(), composer().textContent);
+    window.RELAY_TEST.path = '/new';
+    human('Human words.', { path: '/new', n: 0, print: '1.a' });
+    check('a chat without an address, and the answer is not on the page', await hzSays('so Relay sent nothing') && !composer().textContent && untouched());
+    window.RELAY_TEST.path = CHAT;
+    await sleep(50);
+    composer().focus(); type('my own words');
+    human('Human words.', hzRef());
+    check('his own words are in the box: said', await hzSays('You had your own words'), hzEl().textContent);
+    check('they stay, the text is with them, nothing is sent', /^This is the humanized version[^]*Human words\.\s+my own words$/.test(composer().innerText.trim()) && untouched(), JSON.stringify(composer().innerText));
+    composer().textContent = '';
+    await sleep(50);
+    document.getElementById('send').disabled = true;
+    human('Human words.', hzRef());
+    check('Send is not on: it stays in the box, and he is told', await hzSays('It is in the message box. Press Enter to send it.') && composer().textContent.indexOf('Human words.') > 0 && untouched(), hzEl().textContent);
+    document.getElementById('send').disabled = false;
+    await sleep(50);
+    human('Human words.', hzRef());                          // the page's Send does nothing here
+    check('pressed, but not seen in the chat: never "Sent"', await until(function () { return stats().sends === 1; }) && await hzSays('Press Enter to send it.'), hzEl().textContent);
+    await sleep(300);
+    check('and not pressed again', stats().sends === 1);
+  };
+  S.hz_send_waits = async function () {
+    hzSeen(); oldTurn('q', 'The answer.');
+    await until(function () { return hzButtons().length === 1; });
+    takesMessages();
+    var going = window.pageApi.streamReply(20, 60);
+    human('Human words.', hzRef());
+    check('Claude is still writing: it waits, the box is free', await hzSays('Claude is still writing.') && !composer().textContent && untouched());
+    await sleep(300);
+    check('still waiting', untouched());
+    await going;
+    check('then it is sent once', await hzSays('Sent.') && stats().sends === 1, hzEl().textContent);
+    going = window.pageApi.streamReply(12, 60);
+    await sleep(100);
+    human('More words.', hzRef());
+    await hzSays('Claude is still writing.');
+    hzBtn('Close').click();
+    await going; await sleep(400);
+    check('closed while it waits: not sent', stats().sends === 1 && !composer().textContent && !hzEl());
+    going = window.pageApi.streamReply(12, 60);
+    await sleep(100);
+    human('More words.', hzRef());
+    await hzSays('Claude is still writing.');
+    window.RELAY_TEST.path = '/chat/other';
+    check('he went on to another chat meanwhile: nothing is sent there', await hzSays('so Relay sent nothing') && stats().sends === 1 && !composer().textContent, hzEl().textContent);
+    await going;
+  };
+  S.hz_send_limit = async function () {
+    hzSeen(); oldTurn('q', 'The answer.');
+    var going = window.pageApi.streamReply(40, 60);
+    human('Human words.', hzRef());
+    check('Claude does not finish in time: it is in the box, not sent', await hzSays('Press Enter to send it.', 5000) && composer().textContent.indexOf('Human words.') > 0 && untouched(), hzEl().textContent);
+    await going; await sleep(200);
+    check('not sent later either', untouched());
+  };
+
+  // The choice of rule 297: all of the answer, or the part he selected in it.
+  S.hz_part = async function () {
+    hzSeen(); takesMessages();
+    hzAnswer('<p>Tea came to India with the "East India" trade.</p><ul><li>First point here</li><li>Second point</li></ul><p>The last words of it.</p>');
+    oldTurn('q', 'Another answer.');
+    await until(function () { return hzButtons().length === 2; });
+    var ps = hzReplies()[0].querySelectorAll('p'), li = hzReplies()[0].querySelectorAll('li')[1];
+    hzButtons()[0].click();
+    check('nothing selected: it says what to do', hzEl().textContent.indexOf('Select the part in the answer itself.') > 0 && hzPartBtn().disabled && !(TEST.humanCalls || []).length, hzEl().textContent);
+    select([hzReplies()[1].querySelector('div') || hzReplies()[1], 0], [hzReplies()[1], 1]);
+    await sleep(150);
+    check('a selection in another answer does not count', hzPartBtn().disabled);
+    select([ps[1].firstChild, 4], [hzReplies()[1], 1]);
+    await sleep(150);
+    check('nor one that runs on into it', hzPartBtn().disabled);
+    select([ps[0].firstChild, 0], [ps[0].firstChild, 17]);
+    check('usable as soon as he selects, with its number of words', await until(function () { return !hzPartBtn().disabled; }) && hzPartBtn().textContent === 'Only the selected part (4 words)', hzPartBtn().textContent);
+    hzBtn('Close').click();
+    select([ps[0].firstChild, 4], [li.firstChild, 6]);
+    await realClick(hzButtons()[0]);
+    check('selected before the click counts too, and a real click keeps it', !hzPartBtn().disabled && hzPartBtn().textContent === 'Only the selected part (14 words)', hzPartBtn().textContent);
+    await realClick(hzPartBtn());
+    check('only that part goes, a list stays a list', await until(function () { return (TEST.humanCalls || []).length === 1; }) &&
+      TEST.humanCalls[0].text === 'came to India with the "East India" trade.\n\n- First point here\n- Second', JSON.stringify(TEST.humanCalls));
+    await sleep(50);
+    human('Better.', TEST.humanCalls[0].answer);
+    check('it is named by its first and last words', await hzSays('Sent.') && Array.prototype.slice.call(document.querySelectorAll('[data-testid="user-message"]')).pop().textContent.indexOf(
+      'This is the humanized version of the part of your answer from "came to India with" to "First point here Second". Use it instead of what you wrote, from now on. Reply only: Got it.') === 0,
+      Array.prototype.slice.call(document.querySelectorAll('[data-testid="user-message"]')).pop().textContent);
+    select([ps[1].firstChild, 0], [document.querySelectorAll('[data-testid="user-message"]')[1], 0]);       // as a triple click: up to the start of the next block
+    hzButtons()[0].click();
+    check('a triple click on the last paragraph counts', !hzPartBtn().disabled && hzPartBtn().textContent.indexOf('(5 words)') > 0, hzPartBtn().textContent);
+  };
+
+  S.hz_part_lines = async function () {
+    hzSeen(); clearThread();
+    hzAnswer('<p>One line here\nand the next line</p><p>Third line<br>and the fourth</p>');
+    hzReplies()[0].style.whiteSpace = 'pre-wrap';       // on claude.ai a class does it
+    await until(function () { return hzButtons().length === 1; });
+    var ps = hzReplies()[0].querySelectorAll('p');
+    select([ps[0].firstChild, 4], [ps[0].firstChild, 21]);
+    hzButtons()[0].click(); hzPartBtn().click();
+    check('a line break in one paragraph stays', await until(function () { return (TEST.humanCalls || []).length === 1; }) && TEST.humanCalls[0].text === 'line here\nand the', JSON.stringify(TEST.humanCalls));
+    await sleep(50);
+    select([ps[1].firstChild, 6], [ps[1].lastChild, 7]);
+    hzButtons()[0].click(); hzPartBtn().click();
+    check('a <br> too', await until(function () { return TEST.humanCalls.length === 2; }) && TEST.humanCalls[1].text === 'line\nand the', JSON.stringify(TEST.humanCalls));
+    check('the answer on the page is as it was', hzReplies()[0].querySelectorAll('p').length === 2 && !hzReplies()[0].querySelector('[hidden]'));
+  };
+  // He can see and press both buttons, wherever the answer's own end is.
+  S.hz_card_seen = async function () {
+    function onTop() {
+      return [hzBtn('All of it'), hzPartBtn()].map(function (b) {
+        var r = b.getBoundingClientRect(), at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return at === b ? '' : Math.round(r.top) + ' of ' + innerHeight + ' under ' + (at && (at.id || at.tagName));
+      }).join('');
+    }
+    hzSeen(); clearThread();
+    for (var i = 0; i < 30; i++) oldTurn('question ' + i, 'Answer number ' + i + '.');
+    await until(function () { return hzButtons().length === 30; });
+    window.scrollTo(0, 1e6);
+    hzButtons().pop().click();
+    check('the newest answer, scrolled to the end: both buttons are on top', onTop() === '', onTop());
+    hzBtn('Close').click();
+    hzReplies().forEach(function (r) { r.querySelector('[data-testid="message-actions"]').remove(); });      // Claude Code: the button stays in view in a long answer
+    await until(function () { return hzButtons().length === 30; });
+    var last = hzReplies().pop(), b = last.querySelector('.relay-hz-btn'), tall = document.createElement('div');
+    tall.style.height = '4000px'; last.insertBefore(tall, b);
+    window.scrollTo(0, last.getBoundingClientRect().top + window.scrollY + 1000);
+    b.click();
+    check('in the middle of a long answer too', onTop() === '', onTop());
+    last.remove();
+    check('the card goes with its answer', await until(function () { return !hzEl(); }));
+  };
+  // claude.ai shows "1. One" as a list: its numbers are no text of the message.
+  S.hz_sent_list = async function () {
+    hzSeen(); oldTurn('q', 'The answer.');
+    await until(function () { return hzButtons().length === 1; });
+    document.getElementById('send').addEventListener('click', function () {
+      var text = composer().innerText.replace(/^\s*\d+\. /gm, '');
+      composer().textContent = '';
+      node(thread(), null, 'user-message', text);
+    });
+    human('Two steps for 2027:\n\n1. Pay 5 rupees\n2. Go home', hzRef());
+    check('seen in the chat, so "Sent."', await hzSays('Sent.'), hzEl().textContent);
+    await sleep(50);
+    human('Two steps for 2028:\n\n1. Pay 5 rupees\n2. Go home', hzRef());
+    check('other numbers are another text', await until(function () { return stats().sends === 2; }), hzEl().textContent);
+  };
+  S.learn_humanized = async function () {
+    oldTurn('old question', 'old answer');
+    await watched();
+    document.getElementById('send').addEventListener('click', function () { sendBox('Got it.', { shown: composer().innerText }); });
+    human('Human words.', hzRef());
+    await until(function () { return stats().sends === 1; });
+    await sleep(3 * SETTLED);
+    check('the message Relay sent is not learned from as his', turns().length === 0, JSON.stringify(turns()));
+    type('and what does the cache do');
+    await sendBox('It keeps the last answer.');
+    check('his next one is', await until(function () { return turns().length === 1; }) && turns()[0].prompt === 'and what does the cache do', JSON.stringify(turns()));
   };
 
   // Rule 267: a document made in the chat goes to ChatGPT whole. Claude writes its text out first, on his send.
@@ -3507,12 +3767,14 @@
     oldTurn('q', 'Tea is a drink.');
     await until(function () { return hzButtons().length === 1; });
     hzButtons()[0].click();
-    check('no document: no question', await until(function () { return (TEST.humanCalls || []).length === 1; }) && !hzEl());
+    check('no document: no word about one', !hzBtn('Whole document'));
+    hzBtn('All of it').click();
+    await until(function () { return (TEST.humanCalls || []).length === 1; });
     await sleep(50);
     hzReplies()[0].insertAdjacentHTML('afterbegin', '<span data-testid="frame-card-open" role="button"></span>');
     hzButtons()[0].click();
-    check('an artifact card on the page: it asks which', !!hzBtn('Whole document') && !!hzBtn('Only this answer') && TEST.humanCalls.length === 1, hzEl() && hzEl().textContent);
-    hzBtn('Only this answer').click();
+    check('an artifact card on the page: it asks which', !!hzBtn('Whole document') && !!hzBtn('All of it') && TEST.humanCalls.length === 1, hzEl() && hzEl().textContent);
+    hzBtn('All of it').click();
     check('only this answer goes as before', await until(function () { return TEST.humanCalls.length === 2; }) &&
       TEST.humanCalls[1].text === 'Tea is a drink.' && !TEST.humanCalls[1].answer.doc, JSON.stringify(TEST.humanCalls[1]));
     clearThread();
@@ -3543,12 +3805,14 @@
     check('marked as a document', ref.doc === true, JSON.stringify(ref));
     await sleep(50);
     var other = { path: '/chat/other', n: 0, print: ref.print, doc: true };
-    check('another chat is open here: the box stays as it is', human(text, other).ok && composer().textContent === '' && !!hzBtn('Put in message box'));
-    hzBtn('Close').click();
+    check('another chat is open here: the box stays as it is', human(text, other).ok && await hzSays('so Relay sent nothing') && composer().textContent === '');
+    await sleep(50);
+    var got = '';
+    document.getElementById('send').addEventListener('click', function () { got = composer().textContent; });
+    takesMessages();
     check('taken', (human(text, ref) || {}).ok === true);
-    check('the box holds the request with the human text', await until(function () { return composer().textContent.indexOf('Below is a more human version') === 0; }) &&
-      composer().textContent.indexOf('Tea shops moved. Here is why.') > 0, composer().textContent);
-    check('never sent, and the card says so', stats().sends === 0 && stats().enterSeen === 0 && hzEl().textContent.indexOf('Send it when you are ready') > 0);
+    check('the request with the human text is sent, once', await hzSays('Sent.') && stats().sends === 1 && got.indexOf('Below is a more human version') === 0 &&
+      got.indexOf('Tea shops moved. Here is why.') > 0, got);
   };
 
   ['dock_default_place', 'dock_drag_and_reset', 'dock_panel_anchored'].forEach(function (n) {
@@ -3562,6 +3826,239 @@
   });
   SETUP.mem_hidden_when_not_installed = function () {
     TEST.memStatus = { ok: true, data: { ok: true, installed: false, running: false, chats: 0, page: 'http://127.0.0.1:8740/' } };
+  };
+
+  // ---- the chip's gaps of 31 Dec 2026
+  async function toSummaryStep(draft) {
+    TEST.handover = { ok: true, data: { text: null, reason: 'plan_full' } };
+    await until(function () { return !!chipButton('Continue in a fresh chat with a summary'); }, 4000);
+    if (draft) type(draft);
+    chipButton('Continue in a fresh chat with a summary').click();
+    await until(function () { return !!chipButton('Use this summary'); }, 5000);
+  }
+  S.cancel_gives_back = async function () {
+    await toSummaryStep('my carefully typed next question');
+    chipButton('Cancel').click();
+    check('the message is back', await until(function () { return composer().textContent === 'my carefully typed next question'; }), composer().textContent);
+    check('on Opus again', await until(function () { return label() === 'Model: Opus 5.5 High'; }), label());
+    check('said so', await until(function () { return chipText().indexOf('Cancelled. Your message is back and you are on Opus again.') >= 0; }), chipText());
+    check('never sent', stats().sends === 0);
+    composer().textContent = '';
+    await sleep(200);
+    await toSummaryStep('');
+    chipButton('Cancel').click();
+    check('an empty box is left empty, not holding the request', await until(function () { return composer().textContent === '' && label() === 'Model: Opus 5.5 High'; }), composer().textContent + ' | ' + label());
+  };
+  S.closed_keeps_summary = async function () {
+    await until(function () { return !!chipButton('Continue in a fresh chat with a summary'); }, 4000);
+    type('my next question');
+    TEST.handover = { ok: false, error: 'TypeError' }; TEST.routeMode = 'closed';
+    chipButton('Continue in a fresh chat with a summary').click();
+    await until(function () { return !!chipButton('Use this summary'); }, 5000);
+    TEST.pauseStatus = { ok: false, error: 'TypeError' };
+    window.dispatchEvent(new Event('focus'));
+    check('Relay is seen to be closed', await until(function () { return window.__relay.state.serverPaused; }));
+    await sleep(600);
+    check('the summary button stays', !!chipButton('Use this summary') && chipShown(), chipText());
+    check('Haiku is meant here: no question about it, and how to go on stays', chipText().indexOf('You are still on') < 0 && chipText().indexOf('Press send yourself') >= 0, chipText());
+  };
+  S.missing_model = async function () {
+    var words = 'Sonnet is not open on this account. Pick another box.';
+    TEST.routePlan = gridPlan('sonnet', 'medium');
+    type(LONG_DRAFT); await until(function () { return !!cellByTitle('Sonnet, medium'); });
+    cellByTitle('Sonnet, medium').click();
+    await until(function () { return chipText().indexOf('Could not switch') >= 0; }, 5000);
+    window.RELAY_TEST.path = '/new'; composer().textContent = ''; await sleep(1400);
+    var failed = function () { return TEST.events.filter(function (e) { return e.event === 'failed'; }).length; };
+    type(LONG_DRAFT + ' again'); await until(function () { return !!cellByTitle('Sonnet, medium'); });
+    await sleep(600);
+    var c = cellByTitle('Sonnet, medium');
+    check('greyed in the next chat, and no longer the gold box', c.disabled && !c.classList.contains('relay-rec') && c.title.indexOf('recommended') < 0, c.title);
+    check('the best pick line says why', bestText() === words, bestText());
+    check('no switch is tried by itself', failed() === 1 && !window.pageApi.menuOpen(), failed());
+  };
+  S.temporary_footer = async function () {
+    window.RELAY_TEST.search = '?incognito'; window.RELAY_TEST.path = '/new';
+    await sleep(400);
+    type('what is the capital of France');
+    check('says it was picked in the browser', await until(function () { return chipText().indexOf('Temporary chat: picked in your browser, nothing sent to Relay.') >= 0; }), chipText() + ' | ' + window.__relay.state.lastSource + ' ' + JSON.stringify(window.__relay.state.pick));
+    check('does not blame the server', chipText().indexOf('did not answer') < 0, chipText());
+  };
+  S.claude_prefix_in_menu = async function () {
+    var L = window.RelayLogic;
+    check('"Claude Sonnet 5.5" is Sonnet', L.modelRegex('sonnet').test('Claude Sonnet 5.5 For everyday tasks'));
+    check('and plain names still are', L.modelRegex('opus').test('Opus 5.5') && !L.modelRegex('opus').test('Claude Sonnet 5.5'));
+  };
+  S.unknown_model = async function () {
+    var words = 'Relay does not know this model yet. Update Relay.';
+    var p = document.querySelector('[data-testid="model-selector-dropdown"]');
+    p.setAttribute('aria-label', 'Model: Mythos 5.5 High'); p.textContent = 'Mythos 5.5 High';
+    type(LONG_DRAFT);
+    check('said', await until(function () { return chipShown() && chipText().indexOf(words) >= 0; }), chipText());
+    window.pageApi.setModel('Sonnet');
+    type(LONG_DRAFT + ' again');
+    check('gone once the model is known', await until(function () { return chipText().indexOf(words) < 0; }), chipText());
+  };
+
+  S.left_on_model = async function () {
+    var words = 'You are still on Sonnet. Change it back?';
+    type('write me a poem about rain'); await until(function () { return !!chipButton('Sonnet'); });
+    chipButton('Sonnet').click();
+    await until(function () { return !!chipButton('Undo'); });
+    TEST.routeMode = 'closed'; TEST.pauseStatus = { ok: false, error: 'TypeError' };      // Relay is closed, or crashed
+    window.dispatchEvent(new Event('focus'));
+    check('asks to change back', await until(function () { return chipText().indexOf(words) >= 0 && chipShown() && !!chipButton('Change it back'); }), chipText());
+    chipButton('Change it back').click();
+    check('back on Opus', await until(function () { return label() === 'Model: Opus 5.5 High'; }), label());
+    check('then nothing is shown', await until(function () { return !chipShown(); }), chipText());
+  };
+
+  S.cancel_empty_box = async function () {
+    var mine = 'my carefully typed next question';
+    await toSummaryStep(mine);
+    composer().textContent = '';                       // he sent the request, emptied the box, or a reload did
+    await sleep(200);
+    chipButton('Cancel').click();
+    check('the message is back in the empty box', await until(function () { return composer().textContent === mine; }), composer().textContent);
+    check('on Opus again', await until(function () { return label() === 'Model: Opus 5.5 High'; }), label());
+    composer().textContent = '';
+    await sleep(200);
+    await toSummaryStep(mine);
+    type('something new I typed');
+    chipButton('Cancel').click();
+    check('the model comes back', await until(function () { return chipText().indexOf('Cancelled. Your message is back and you are on Opus again.') >= 0 && label() === 'Model: Opus 5.5 High'; }), chipText() + ' | ' + label());
+    var box = composer().textContent;
+    check('both texts stay', box.indexOf(mine) >= 0 && box.indexOf('something new I typed') > box.indexOf(mine), box);
+  };
+  S.cancel_unknown_model_keeps_message = async function () {
+    var mine = 'my carefully typed next question';
+    window.pageApi.setModel('Zephyr 6'); await sleep(200);
+    await toSummaryStep(mine);
+    chipButton('Cancel').click();
+    check('his message is back, the request is gone', await until(function () { return composer().textContent === mine; }), composer().textContent);
+    check('told to pick the model himself', await until(function () { return chipText().indexOf('Pick your model yourself.') >= 0; }), chipText());
+  };
+  S.temporary_summary_in_memory = async function () {
+    var mine = 'my private next question';
+    function onDisk() { return JSON.stringify(TEST.storage); }
+    await toSummaryStep(mine);
+    check('summary step: nothing on disk', !TEST.storage.relayAwaiting && onDisk().indexOf(mine) < 0, onDisk());
+    TEST.convo = bigConvo(true);
+    chipButton('Use this summary').click();
+    check('asks him to open a new chat', await until(function () { return chipText().indexOf('Open a new chat') >= 0; }), chipText());
+    check('no page load, which would lose it', TEST.nav === null, TEST.nav);
+    check('summary: nothing on disk', !TEST.storage.relayPending && onDisk().indexOf(mine) < 0 && onDisk().indexOf('Goal: ship it') < 0, onDisk());
+    composer().textContent = '';
+    window.RELAY_TEST.search = ''; window.RELAY_TEST.path = '/new';      // the new chat, opened inside the page
+    check('then it is put in the box', await until(function () { return composer().textContent.indexOf('Goal: ship it') >= 0 && composer().textContent.indexOf(mine) >= 0; }, 5000), composer().textContent);
+    type('');                                                            // he empties the box: an ordinary chat again
+    var r0 = TEST.routeCalls.length;
+    type(LONG_DRAFT);
+    check('emptied by him: asked as usual', await until(function () { return TEST.routeCalls.length > r0; }), TEST.routeCalls.length - r0);
+  };
+  async function toNewChatWithSummary() {
+    await toSummaryStep('my private next question');
+    TEST.convo = bigConvo(true);
+    chipButton('Use this summary').click();
+    await until(function () { return chipText().indexOf('Open a new chat') >= 0; });
+    composer().textContent = '';
+    window.RELAY_TEST.search = ''; window.RELAY_TEST.path = '/new';
+  }
+  S.temporary_summary_stays_private = async function () {
+    function sent() { return JSON.stringify([TEST.routeCalls.slice(r0), TEST.drafts, TEST.turns]); }
+    function leaked() { return /Goal: ship it|private next question|follow up in the carried/.test(sent()); }
+    await toNewChatWithSummary();
+    var r0 = TEST.routeCalls.length;
+    type('words already in the new chat box');
+    check('summary put in', await until(function () { return composer().textContent.indexOf('Goal: ship it') >= 0; }, 5000), composer().textContent);
+    check('words in the new box are kept', composer().textContent.indexOf('words already in the new chat box') >= 0, composer().textContent);
+    type('edited: ' + composer().textContent);
+    await sleep(800);
+    check('edited summary not sent to /route or /draft', !leaked(), sent().slice(0, 500));
+    await sendBox('Here is where we were.');
+    window.RELAY_TEST.path = '/chat/dddddddd-1111-2222-3333-444444444444';
+    await sleep(2500);
+    type('a follow up in the carried chat, long enough for a draft');
+    await sleep(1500);
+    check('nothing of that chat reaches the server', !leaked(), sent().slice(0, 500));
+    clearThread(); composer().textContent = '';
+    window.RELAY_TEST.path = '/chat/eeeeeeee-1111-2222-3333-444444444444';
+    await sleep(1500);
+    var n = TEST.routeCalls.length;
+    type(LONG_DRAFT);
+    check('another chat is ordinary again', await until(function () { return TEST.routeCalls.length > n; }), TEST.routeCalls.length - n);
+  };
+  S.temporary_summary_left_while_read = async function () {
+    var mine = 'my private next question';
+    await toSummaryStep(mine);
+    TEST.convo = bigConvo(true);
+    var f = window.fetch; window.fetch = function () { var a = arguments; return sleep(400).then(function () { return f.apply(window, a); }); };
+    var wrote = [], set = chrome.storage.local.set; chrome.storage.local.set = function (o, cb) { wrote.push(JSON.stringify(o)); return set.call(chrome.storage.local, o, cb); };
+    chipButton('Use this summary').click();
+    await sleep(100);
+    window.RELAY_TEST.search = ''; window.RELAY_TEST.path = '/new';       // he leaves while the chat is read
+    await sleep(1500);
+    check('never written to disk', wrote.join().indexOf('Goal: ship it') < 0 && wrote.join().indexOf(mine) < 0, wrote.join().slice(0, 300));
+    check('the page he opened is left alone', TEST.nav === null, TEST.nav);
+  };
+  S.temporary_cancel_stays_cancelled = async function () {
+    await toSummaryStep('temporary words');
+    var B = '/chat/bbbbbbbb-1111-2222-3333-444444444444';
+    composer().textContent = ''; window.pageApi.setModel('Opus');
+    window.RELAY_TEST.search = ''; window.RELAY_TEST.path = B;
+    await until(function () { return !chipButton('Use this summary'); }, 3000);
+    await sleep(1500);
+    await toSummaryStep('my carefully typed next question');
+    check('the ordinary chat is saved', !!TEST.storage.relayAwaiting, JSON.stringify(TEST.storage).slice(0, 300));
+    chipButton('Cancel').click();
+    await until(function () { return chipText().indexOf('Cancelled') >= 0; });
+    check('after Cancel nothing stays saved', !TEST.storage.relayAwaiting, JSON.stringify(TEST.storage).slice(0, 300));
+    window.RELAY_TEST.path = '/chat/cccccccc-1111-2222-3333-444444444444'; await sleep(1500);
+    window.RELAY_TEST.path = B; await sleep(2000);
+    check('back in that chat: no summary row again', !chipButton('Use this summary'), chipText());
+  };
+  S.undo_failed_keeps_offer = async function () {
+    function stuck(e) { if (e.target.closest('[role="menuitemradio"]')) e.stopPropagation(); }   // the page takes no pick
+    type('write me a poem about rain'); await until(function () { return !!chipButton('Sonnet'); });
+    chipButton('Sonnet').click();
+    await until(function () { return !!chipButton('Undo'); });
+    document.addEventListener('click', stuck, true);
+    chipButton('Undo').click();
+    check('Relay running: says it failed, Undo stays', await until(function () { return chipText().indexOf('Could not switch') >= 0 && !!chipButton('Undo'); }, 6000), chipText());
+    TEST.routeMode = 'closed'; TEST.pauseStatus = { ok: false, error: 'TypeError' };
+    window.dispatchEvent(new Event('focus'));
+    await until(function () { return !!chipButton('Change it back'); });
+    var fails = function () { return TEST.events.filter(function (e) { return e.event === 'failed'; }).length; };
+    var before = fails();
+    if (chipButton('Change it back')) chipButton('Change it back').click();
+    await until(function () { return fails() > before && !window.__relay.state.busy; }, 6000);
+    check('Relay closed: the offer stays after a failure', label().indexOf('Sonnet') > 0 && chipShown() && !!chipButton('Change it back'), label() + ' | ' + chipText());
+    document.removeEventListener('click', stuck, true);
+    if (chipButton('Change it back')) chipButton('Change it back').click();
+    check('back on Opus', await until(function () { return label() === 'Model: Opus 5.5 High'; }, 6000), label());
+  };
+  S.left_on_model_own_pick = async function () {
+    type('write me a poem about rain'); await until(function () { return !!chipButton('Sonnet'); });
+    chipButton('Sonnet').click();
+    await until(function () { return !!chipButton('Undo'); });
+    window.pageApi.setModel('Haiku');                  // he picks Haiku himself
+    TEST.routeMode = 'closed'; TEST.pauseStatus = { ok: false, error: 'TypeError' };
+    window.dispatchEvent(new Event('focus'));
+    await until(function () { return window.__relay.state.serverPaused; });
+    await sleep(600);
+    check('no offer to change back a model he picked', chipText().indexOf('You are still on') < 0 && !chipButton('Change it back'), chipText());
+  };
+  S.left_on_offer_follows_his_pick = async function () {
+    type('write me a poem about rain'); await until(function () { return !!chipButton('Sonnet'); });
+    chipButton('Sonnet').click();
+    await until(function () { return !!chipButton('Undo'); });
+    TEST.routeMode = 'closed'; TEST.pauseStatus = { ok: false, error: 'TypeError' };
+    window.dispatchEvent(new Event('focus'));
+    await until(function () { return !!chipButton('Change it back'); });
+    window.pageApi.setModel('Haiku');
+    check('he picked Haiku: the offer goes by itself', await until(function () { return !chipButton('Change it back'); }, 5000), label() + ' | ' + chipText());
+    window.pageApi.setModel('Sonnet');
+    check('back on the model Relay set: offered again', await until(function () { return !!chipButton('Change it back'); }, 5000), chipText());
   };
 
   // ---- run

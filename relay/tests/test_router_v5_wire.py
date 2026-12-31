@@ -413,7 +413,7 @@ class MessageClassesEndToEnd(NoNet, unittest.TestCase):
                "attachments": 0, "files": [], "surface": "extension", "log": False, "session": None, **req}
         p = self.rh.surface_plan(req, self.cfg)
         keep = bool((p.get("v5") or {}).get("floored") or learning.looks_serious_medical(text))   # as server.py
-        grid = choices.build_grid(p["options"], p.get("rec"), p["category"], req, self.cfg, 88, ratings={},
+        grid = choices.build_grid(p["options"], p.get("rec"), p["category"], req, self.cfg, 88,
                                   keep_rec=keep)
         cell = next(c for c in grid if c["rec"])
         return p["rec"], cell["model"], cell["effort"]
@@ -477,10 +477,10 @@ class GridNeverWeaker(unittest.TestCase):
         price = {"haiku": 1.0, "sonnet": 3.0, "opus": 5.0, "fable": 9.0}
         with mock.patch.dict(sys.modules, {"turn_cost": types.ModuleType("turn_cost")}), \
                 mock.patch.object(choices, "_cost", side_effect=lambda m, e, *a: price[m] * (1 + choices.EFFORTS.index(e))):
-            grid = choices.build_grid(opts, "sonnet", "simple_code", {}, {}, 88, ratings={})
+            grid = choices.build_grid(opts, "sonnet", "simple_code", {}, {}, 88)
             self.assertEqual(next(c["model"] for c in grid if c["rec"]), "sonnet")
             # with no router pick the cheapest sure cell still wins
-            grid = choices.build_grid(opts, None, "simple_code", {}, {}, 88, ratings={})
+            grid = choices.build_grid(opts, None, "simple_code", {}, {}, 88)
             self.assertEqual(next(c["model"] for c in grid if c["rec"]), "haiku")
 
 

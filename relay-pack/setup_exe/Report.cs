@@ -25,7 +25,7 @@ partial class Wizard
     bool WentWrong(Msg c)
     {
         string id = c.S("id");
-        if (c.S("status") != "NOT YET" || id == "key" || id == "profile" || id.StartsWith("extension")) return false;
+        if (c.S("status") != "NOT YET" || id == "plan" || id == "profile" || id.StartsWith("extension")) return false;
         if (id == "claudecode" && c.S("note").Contains("is older than")) return true;      // the setup ran its update
         if (id == "tools" || id == "plugins" || id == "claudecode") return triedTools;
         return id != "server";         // a server that does not answer blocks the install; here it was not started (-NoStart)

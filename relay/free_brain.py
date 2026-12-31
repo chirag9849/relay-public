@@ -23,7 +23,7 @@ Widened from rule 237, with the reasons:
     sees what Claude would see);
   - a text attachment whose text is supplied is inlined (files=[{"name", "text"}]); a file with no text stays Claude;
   - step-by-step reasoning, stable facts, brainstorming and small code questions may go free (gpt-oss-120b
-    reasons well; the study in eval/free_reach_study.py checks each kind);
+    reasons well);
   - Code tab: "free" for a standalone question, "part" for a job with a self-contained piece.
 Never: private or sensitive text, secrets, anything needing his files or tools as a whole, web-required asks (no
 free provider here searches the web; settings web_free stays false).
@@ -61,7 +61,7 @@ DEFAULTS = {
     "reasoning": True,            # step-by-step reasoning may go to a free reasoning model
     "code_parts": True,           # Code tab jobs with a self-contained piece are "part"
     "web_free": False,            # no free provider here searches the web
-    "kinds_off": [],              # kinds the study found weak (eval/free_reach_study.py); they stay Claude
+    "kinds_off": [],              # kinds found weak; they stay Claude
     "hook_note": True,            # the route hook's directive note for "part" (needs offload active)
     "keep_days": 400,
 }

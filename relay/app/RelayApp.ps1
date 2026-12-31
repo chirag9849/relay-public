@@ -1,15 +1,17 @@
 <#
   The Relay window: is Relay working, is there an update, is the setup complete. Opened by the Relay icon on the Desktop
   (started by powershell.exe -File app\RelayApp.ps1, no VBScript). It decides nothing itself: the update is updater.py, the pause is pause.py, the list is
-  Check-Relay.ps1. Every check runs in a hidden process, so the window never freezes. Opening it never tests the
-  Anthropic key; "Check again" does. Without activation_policy.json there is no version card. The key row's Change
-  button opens Check-Relay.ps1 -Only key: the new key is tested, then saved, and Relay uses it at once.
+  Check-Relay.ps1. Every check runs in a hidden process, so the window never freezes. Without activation_policy.json
+  there is no version card. The Claude plan row's Fix button opens Check-Relay.ps1 -Only plan.
   The Free models card shows On or Off and what went today (`relay free status`, run hidden; the owner's copy
   `relay offload status`), switches it with `relay free on|off` (owner: `relay offload on|off`), and "Set it up" (the guided sign-up) tests the Groq key with one tiny free call and keeps it (Check-Relay.ps1 -Only freekey).
   The Browsers card (13 Dec 2026, only where browsers.py is): each Chromium browser found on this PC and each of its profiles, with
   Seen or Not yet and an Add button. Add copies the extension folder's path, starts that browser on that profile with its
   extensions page open (browsers.py add), and the card then looks every 4 s for 90 s until Relay hears from the new install.
   Profile names are shown here only, never sent anywhere.
+  The Picks card (31 Dec 2026): how the running server picks now (the "plan" of /api/status, the Relay page's lines)
+  and, only where an API key is saved, one switch between the person's Claude plan and it (POST /api/plan). Hidden until
+  the server says. While the plan is on, Check again makes no paid key test and a missing key is not a fault.
   The Memory button (only where chatsearch_bridge.py is) runs `chatsearch page open` hidden and shows one plain line.
   Parts (10 Dec 2026, only where the installer put Relay-Parts.ps1): each part a friend can choose, Installed or Not
   installed, with Add or Remove. The button runs Relay-Parts.ps1 hidden (Remove asks first), then the list is read again.
@@ -125,6 +127,15 @@ if (-not $Shot) {
         <TextBlock DockPanel.Dock="Right" Text="Built by Chirag" FontSize="9" Foreground="#96a0b6" VerticalAlignment="Bottom"/>
         <TextBlock Text="Relay" FontSize="26" FontWeight="Bold" VerticalAlignment="Center"/>
       </DockPanel>
+      <Border x:Name="StartCard" Style="{StaticResource Card}" BorderBrush="#ff7050" Visibility="Collapsed">
+        <StackPanel>
+          <TextBlock x:Name="StartLine" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap"/>
+          <WrapPanel Margin="0,10,0,0">
+            <Button x:Name="StartFix" Style="{StaticResource Blue}" Margin="0,0,10,0"/>
+            <Button x:Name="StartLater" Content="Not now"/>
+          </WrapPanel>
+        </StackPanel>
+      </Border>
       <Border Style="{StaticResource Card}">
         <DockPanel>
           <Button x:Name="Power" DockPanel.Dock="Right" Content="Pause" Margin="12,0,0,0" Visibility="Collapsed"/>
@@ -134,6 +145,40 @@ if (-not $Shot) {
             <TextBlock x:Name="StatusNote" Foreground="#96a0b6" FontSize="13" TextWrapping="Wrap" Visibility="Collapsed"/>
           </StackPanel>
         </DockPanel>
+      </Border>
+      <Border x:Name="AdminCard" Style="{StaticResource Card}" Visibility="Collapsed">
+        <StackPanel>
+          <TextBlock Text="Admin mode" FontSize="15" FontWeight="SemiBold"/>
+          <StackPanel x:Name="AdminAsk">
+            <TextBlock x:Name="AdminPassLabel" FontSize="13" Margin="0,8,0,0"/>
+            <PasswordBox x:Name="AdminPass" Margin="0,4,0,0" Padding="6"/>
+            <StackPanel x:Name="AdminAgain">
+              <TextBlock Text="Type it again" FontSize="13" Margin="0,8,0,0"/>
+              <PasswordBox x:Name="AdminPass2" Margin="0,4,0,0" Padding="6"/>
+            </StackPanel>
+            <Button x:Name="AdminGo" Content="Unlock" Style="{StaticResource Blue}" HorizontalAlignment="Left" Margin="0,10,0,0"/>
+          </StackPanel>
+          <ProgressBar x:Name="AdminBar" Height="6" Margin="0,10,0,0" Background="#283450" Foreground="#1e6cff" BorderThickness="0" Visibility="Collapsed"/>
+          <TextBlock x:Name="AdminNote" FontSize="13" TextWrapping="Wrap" Margin="0,8,0,0" Visibility="Collapsed"/>
+          <StackPanel x:Name="AdminOn" Margin="0,8,0,0">
+            <StackPanel x:Name="AdminParts"/>
+            <Button x:Name="AdminLink" Content="Open your savings page" HorizontalAlignment="Left" Margin="0,8,0,0"/>
+            <Button x:Name="AdminOff" Content="Turn off admin mode" FontSize="12" Padding="8,3" HorizontalAlignment="Left" Margin="0,10,0,0"/>
+          </StackPanel>
+        </StackPanel>
+      </Border>
+      <Border x:Name="PlanCard" Style="{StaticResource Card}" Visibility="Collapsed">
+        <StackPanel>
+          <DockPanel>
+            <Button x:Name="PlanSwitch" DockPanel.Dock="Right" Content="Use API key" Margin="12,0,0,0"/>
+            <Ellipse x:Name="PlanDot" Width="12" Height="12" Margin="0,0,12,0" VerticalAlignment="Center"/>
+            <TextBlock x:Name="PlanLine" FontSize="15" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center"/>
+          </DockPanel>
+          <DockPanel x:Name="PlanAccount" Margin="0,10,0,0" Visibility="Collapsed">
+            <Button x:Name="PlanSign" DockPanel.Dock="Right" Margin="12,0,0,0"/>
+            <TextBlock x:Name="PlanWho" Foreground="#96a0b6" FontSize="13" TextWrapping="Wrap" VerticalAlignment="Center"/>
+          </DockPanel>
+        </StackPanel>
       </Border>
       <Border x:Name="TourCard" Style="{StaticResource Card}" Visibility="Collapsed">
         <DockPanel>
@@ -189,7 +234,7 @@ if (-not $Shot) {
       <Border x:Name="BrowsersCard" Style="{StaticResource Card}" Visibility="Collapsed">
         <StackPanel>
           <TextBlock Text="Browsers" FontSize="15" FontWeight="SemiBold"/>
-          <TextBlock x:Name="BrowsersNote" Text="Add the Relay chip to each browser and profile where Claude is signed in." Foreground="#96a0b6" FontSize="13" TextWrapping="Wrap" Margin="0,2,0,4"/>
+          <TextBlock x:Name="BrowsersNote" Text="Add Relay to each browser and profile where you use Claude." Foreground="#96a0b6" FontSize="13" TextWrapping="Wrap" Margin="0,2,0,4"/>
           <StackPanel x:Name="BrowserRows"/>
           <TextBox x:Name="BrowserSteps" Visibility="Collapsed" Margin="0,8,0,0" IsReadOnly="True" TextWrapping="Wrap"
                    Padding="8" FontSize="12.5"/>
@@ -215,7 +260,8 @@ if (-not $Shot) {
 '@
 $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
 $ui = @{}
-foreach ($n in 'Body', 'Logo', 'Dot', 'Status', 'StatusNote', 'Power', 'TourCard', 'Tour', 'VersionCard', 'Version', 'VersionNote', 'Update', 'Lines', 'Again', 'Memory', 'MemoryNote', 'SetupNote', 'Rows', 'PartsBox', 'PartsNote', 'PartRows',
+foreach ($n in 'Body', 'Logo', 'Dot', 'Status', 'StatusNote', 'Power', 'TourCard', 'Tour', 'PlanCard', 'PlanDot', 'StartCard', 'StartLine', 'StartFix', 'StartLater', 'PlanLine', 'PlanSwitch', 'PlanAccount', 'PlanSign', 'PlanWho', 'VersionCard', 'Version', 'VersionNote', 'Update', 'Lines', 'Again', 'Memory', 'MemoryNote', 'SetupNote', 'Rows', 'PartsBox', 'PartsNote', 'PartRows',
+    'AdminCard', 'AdminAsk', 'AdminPassLabel', 'AdminPass', 'AdminAgain', 'AdminPass2', 'AdminGo', 'AdminBar', 'AdminNote', 'AdminOn', 'AdminParts', 'AdminLink', 'AdminOff',
     'BrowsersCard', 'BrowsersNote', 'BrowserRows', 'BrowserSteps', 'FreeCard', 'FreeToggle', 'FreeState', 'FreeNote', 'FreeKeyOpen', 'FreeKeyBox', 'FreeMoved', 'FreeSignUp', 'FreeSkip', 'FreeKey', 'FreeKeySave', 'FreeKeyNote') { $ui[$n] = $win.FindName($n) }
 $ico = Join-Path $PSScriptRoot 'relay.ico'
 if (Test-Path -LiteralPath $ico) {
@@ -260,7 +306,7 @@ function Get-Pythonw {
 function ConvertTo-Args([string[]]$List) { return (($List | ForEach-Object { if ($_ -match '[\s]') { '"' + $_ + '"' } else { $_ } }) -join ' ') }
 function Start-Job2([string]$Name, [string]$Exe, [string[]]$List, [scriptblock]$Done) {
     $out = Join-Path $Temp "$Name.out"; $in = Join-Path $Temp "$Name.in"
-    [IO.File]::WriteAllText($in, '')
+    if (-not (Test-Path -LiteralPath $in)) { [IO.File]::WriteAllText($in, '') }   # always empty; the last run may still hold it
     $p = Start-Process -FilePath $Exe -ArgumentList (ConvertTo-Args $List) -WindowStyle Hidden -PassThru -WorkingDirectory $env:WINDIR -RedirectStandardInput $in -RedirectStandardOutput $out -RedirectStandardError (Join-Path $Temp "$Name.err")
     [void]$p.Handle   # without this the exit code is empty
     $script:jobs[$Name] = @{ P = $p; Out = $out; Done = $Done }
@@ -289,6 +335,9 @@ function Test-Paused {
         return ($null -eq $j.until) -or ([double]$j.until -gt [DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
     } catch { return $false }
 }
+function Test-Closed {      # "Close Relay" on the icon beside the clock (tray.py)
+    try { return (Get-Content -Raw -LiteralPath (Join-Path $Data 'pause.json') | ConvertFrom-Json).closed -eq $true } catch { return $false }
+}
 function Get-Row([string]$Id) { return @($script:checks | Where-Object { $_.id -eq $Id })[0] }
 function Show-Text($Block, [string]$Text) { $Block.Text = $Text; $Block.Visibility = $(if ($Text) { 'Visible' } else { 'Collapsed' }) }
 function Set-Power([string]$Text) { $ui.Power.Content = $Text; $ui.Power.Visibility = $(if ($Text) { 'Visible' } else { 'Collapsed' }) }
@@ -296,14 +345,15 @@ function Set-Power([string]$Text) { $ui.Power.Content = $Text; $ui.Power.Visibil
 function Show-Status {
     $script:action = ''
     $server = Get-Row 'server'
-    $todo = @($script:checks | Where-Object { $_ -and $_.status -eq 'NOT YET' -and $_.id -in 'python', 'files', 'key', 'hooks' })
+    $todo = @($script:checks | Where-Object { $_ -and $_.status -eq 'NOT YET' -and $_.id -in 'python', 'files', 'plan', 'hooks' })
     $set = {
         param($Text, $Note, $Color, $Button, $Action)
         $ui.Status.Text = $Text; Show-Text $ui.StatusNote $Note; $ui.Dot.Fill = Get-Brush $Color; Set-Power $Button; $script:action = $Action
     }
     if ($script:updating) { & $set 'Relay is updating' 'Leave this window open.' $Dim '' '' }
+    elseif (Test-Closed) { & $set 'Relay is closed' 'It will not choose a model until you press Start.' $Dim 'Start' 'start' }
     elseif (Test-Paused) { & $set 'Relay is paused' 'It does nothing until you start it.' $Dim 'Start' 'toggle' }
-    elseif ($script:state -eq 'not_activated') { & $set 'Not activated on this PC' 'Type the PIN you were given (like ABCD-2345).' $Warn 'Activate' 'activate' }
+    elseif ($script:state -eq 'not_activated') { & $set 'Not activated on this PC' 'Press Activate, then type the PIN you were given (like ABCD-2345).' $Warn 'Activate' 'activate' }
     elseif ($script:state -eq 'cancelled') { & $set 'Your access was switched off' 'Ask the person who invited you for a new PIN.' $Warn 'Activate' 'activate' }
     elseif ($script:state -eq 'lapsed') { & $set 'Relay is off' 'It could not confirm your access for 3 days. Connect to the internet and press Check again.' $Warn '' '' }
     elseif (-not $script:checks) { & $set 'Checking Relay...' '' $Dim '' '' }
@@ -325,7 +375,7 @@ function Add-Row($Id, [string]$Label, [string]$Word, [string]$Color, [string]$No
         $btn.Add_Click({ param($s) Invoke-Fix ([string]$s.Tag) })
         [Windows.Controls.DockPanel]::SetDock($btn, 'Right'); [void]$d.Children.Add($btn)
     }
-    if ($Word -and (-not $Button -or $Button -eq 'Change')) {   # the key row shows its word and a Change button side by side
+    if ($Word -and -not $Button) {
         $w = New-Object Windows.Controls.TextBlock
         $w.Text = $Word; $w.Foreground = Get-Brush $Color; $w.Margin = '10,0,0,0'; $w.VerticalAlignment = 'Top'
         [Windows.Controls.DockPanel]::SetDock($w, 'Right'); [void]$d.Children.Add($w)
@@ -340,9 +390,9 @@ function Add-Row($Id, [string]$Label, [string]$Word, [string]$Color, [string]$No
     [void]$d.Children.Add($s); $b.Child = $d; [void]$ui.Rows.Children.Add($b)
 }
 
-$names = @{ python = 'Python'; tools = 'Tools'; files = 'Relay''s files'; key = 'Anthropic key'; activation = 'Activation'; server = 'Relay server'
+$names = @{ python = 'Python'; tools = 'Tools'; files = 'Relay''s files'; plan = 'Claude plan'; activation = 'Activation'; server = 'Relay in the background'
     hooks = 'Claude Code'; plugins = 'Plugins'; extension = 'Browser extension'; profile = 'Profile text in Claude' }
-$good = @{ key = 'Tested'; activation = 'Activated'; server = 'Running'; hooks = 'Connected'; extension = 'Added'; profile = 'Saved'; tools = 'Installed'; plugins = 'Installed'; python = 'Installed'; files = 'Complete'; terminal = 'Ready'; claudecode = 'Up to date' }
+$good = @{ plan = 'Signed in'; activation = 'Activated'; server = 'Running'; hooks = 'Connected'; extension = 'Added'; profile = 'Saved'; tools = 'Installed'; plugins = 'Installed'; python = 'Installed'; files = 'Complete'; terminal = 'Ready'; claudecode = 'Up to date' }
 $script:showDone = $false     # finished rows are folded into one line until he asks for them
 function Test-DeskHelper {
     try { $m = [Threading.Mutex]::OpenExisting('Local\RelayDeskHelper'); $m.Dispose(); return $true } catch { return $false }
@@ -356,21 +406,20 @@ function Show-Rows {
         if ($c.id -eq 'freemodels') { continue }      # the Free models card above shows it
         if (([string]$c.id).StartsWith('extension-')) { continue }   # the Browsers card shows each browser and profile
         $label = $names[[string]$c.id]; if (-not $label) { $label = [string]$c.label }
-        if ($c.status -eq 'OK' -and $c.id -ne 'key') { $done++; if (-not $script:showDone) { continue } }
-        if ($c.status -eq 'OK') { Add-Row $c.id $label $good[[string]$c.id] $Green '' $(if ($c.id -eq 'key') { 'Change' } else { '' }); continue }
+        if ($c.status -eq 'OK') { $done++; if ($script:showDone) { Add-Row $c.id $label $good[[string]$c.id] $Green '' '' }; continue }
         $note = ([string]$c.note); if ($note) { $note = $note.Substring(0, 1).ToUpper() + $note.Substring(1) }
         $button = ''
         if ($c.status -eq 'NOT YET') {
-            if ($c.id -in 'key', 'extension', 'profile' -or ($c.id -eq 'activation' -and $script:state -ne 'lapsed')) { $button = 'Fix' }
+            if ($c.id -eq 'plan' -and $script:planSigns) { }
+            elseif ($c.id -in 'plan', 'extension', 'profile' -or ($c.id -eq 'activation' -and $script:state -ne 'lapsed')) { $button = 'Fix' }
             elseif ($c.id -eq 'server') { $button = 'Start' }
             elseif ($c.fix) { $note = $note.TrimEnd('.') + '. ' + $c.fix }
         }
-        if ($c.id -eq 'key' -and $c.status -eq 'NOT TESTED') { $note = 'Saved. Press Check again to test it.'; $button = 'Change' }
         Add-Row $c.id $label $(if ($c.status -eq 'NOT TESTED') { 'Not tested' } else { 'Not yet' }) $(if ($c.status -eq 'NOT TESTED') { $Dim } else { $Warn }) $note $button
     }
     if (-not (Test-PartOn 'desk')) { }      # the desktop app chip was not chosen: no row for it
     elseif (Test-DeskHelper) { $done++; if ($script:showDone) { Add-Row 'desk' 'Desktop app' 'Running' $Green '' '' } }
-    else { Add-Row 'desk' 'Desktop app' '' $Warn 'The part that shows picks in the Claude app is not running.' 'Start' }
+    else { Add-Row 'desk' 'Desktop app' '' $Warn 'The part that shows model choices in the Claude app is not running.' 'Start' }
     if ($done) { Add-Row 'done' "$done ready" '' $Green '' $(if ($script:showDone) { 'Hide' } else { 'Show' }) }
 }
 function Test-PartOn([string]$Id) {
@@ -405,24 +454,120 @@ function Show-PartRows {
 }
 function Show-All { Show-Status; Show-Rows; Show-PartRows }
 
+# ---- how picks are made: asked of the running server, on the port in its config, in a hidden process
+$script:planOn = $false; $script:planAt = $null; $script:planAsk = ''; $script:planState = ''; $script:planSigns = $false
+$PlanSnippet = "import sys,json,urllib.request as u;sys.path.insert(0,sys.argv[1]);import config_file;" +
+    "a='http://127.0.0.1:%d/api/'%int((config_file.load(sys.argv[1],False).get('server')or{}).get('port')or(8765));o=u.build_opener(u.ProxyHandler({}));" +
+    "len(sys.argv)>2and(o.open(u.Request(a+(sys.argv[2]=='signin'and'signin'or'plan'),json.dumps(dict(on=sys.argv[2]=='on')).encode(),{'Content-Type':'application/json'}),timeout=10));" +
+    "print(json.dumps(json.load(o.open(a+'status?account=1',timeout=20)).get('plan')))"     # no double quotes: ConvertTo-Args would not protect them
+function Show-Plan([string]$Text) {
+    $p = $null; try { $p = $Text | ConvertFrom-Json } catch { }
+    if ($null -eq $p -or $null -eq $p.on) { $ui.PlanCard.Visibility = 'Collapsed'; return }
+    $script:planOn = [bool]$p.on; $script:planAsk = [string]$p.ask
+    $line = [string]$p.text; $again = 30      # the words are the server's (plan_calls.status)
+    $color = $(if (-not $p.on -or $p.state -in 'paused', 'starting') { $Dim } elseif ($p.state -eq 'ready') { $Green } else { $Warn })
+    if ($p.on -and $p.state -eq 'starting') { $again = 3 }
+    $ui.PlanLine.Text = $line; $ui.PlanDot.Fill = Get-Brush $color
+    $ui.PlanSwitch.Content = $(if ($p.on) { 'Use API key' } else { 'Use my plan' })
+    $ui.PlanSwitch.IsEnabled = -not (Test-Paused)
+    $ui.PlanSwitch.Visibility = $(if ($p.has_key -or -not $p.on) { 'Visible' } else { 'Collapsed' })
+    $ui.PlanWho.Text = [string]$p.email
+    $ui.PlanSign.Content = [string]$p.button; $ui.PlanSign.Visibility = $(if ($p.button) { 'Visible' } else { 'Collapsed' })
+    $ui.PlanSign.IsEnabled = -not (Test-Paused)
+    $ui.PlanAccount.Visibility = $(if ($p.button -or $p.email) { 'Visible' } else { 'Collapsed' })
+    $ui.PlanCard.Visibility = 'Visible'
+    # the plan row has no Fix beside this card's own sign-in button (two sign-in windows)
+    if ($script:planSigns -ne [bool]$p.button) { $script:planSigns = [bool]$p.button; Show-Rows }
+    # just signed in: the top and the rows still hold the old check
+    if ($p.state -eq 'ready' -and $script:planState -and $script:planState -ne 'ready') { Start-Checks }
+    $script:planState = [string]$p.state
+    if (-not $Shot) { $script:planAt = [DateTime]::Now.AddSeconds($again) }
+}
+function Start-Plan {
+    if ($script:jobs.ContainsKey('plan') -or -not (Test-Path -LiteralPath (Join-Path $Root 'config_file.py'))) { return }
+    try {
+        Start-Job2 'plan' (Get-Python) @('-I', '-c', $PlanSnippet, $Root) {
+            param($Text, $Code)
+            Show-Plan $(if ($Code -eq 0) { $Text } else { '' })
+        }
+    } catch { Show-Plan '' }
+}
+function Invoke-PlanSwitch {
+    if ($script:jobs.ContainsKey('planset')) { return }
+    $ui.PlanSwitch.IsEnabled = $false
+    try {
+        Start-Job2 'planset' (Get-Python) @('-I', '-c', $PlanSnippet, $Root, $(if ($script:planOn) { 'off' } else { 'on' })) {
+            param($Text, $Code)
+            if ($Code -eq 0) { Show-Plan $Text; Start-Checks } else { $ui.PlanLine.Text = 'Could not switch. Try again.'; $ui.PlanSwitch.IsEnabled = $true }
+        }
+    } catch { $ui.PlanLine.Text = 'Could not switch. Try again.'; $ui.PlanSwitch.IsEnabled = $true }
+}
+
+function Invoke-SignIn {
+    if ($script:jobs.ContainsKey('planset')) { return }
+    if ($script:planAsk -and -not $Shot -and [Windows.MessageBox]::Show($win, $script:planAsk, 'Relay', 'YesNo', 'Question') -ne 'Yes') { return }
+    $ui.PlanSign.IsEnabled = $false
+    try {
+        Start-Job2 'planset' (Get-Python) @('-I', '-c', $PlanSnippet, $Root, 'signin') {
+            param($Text, $Code)
+            if ($Code -eq 0) { Show-Plan $Text } else { $ui.PlanLine.Text = 'Could not open the sign-in. Try again.'; $ui.PlanSign.IsEnabled = $true }
+        }
+    } catch { $ui.PlanLine.Text = 'Could not open the sign-in. Try again.'; $ui.PlanSign.IsEnabled = $true }
+}
+
+# ---- what starts with the computer (rule 282): startup_app.py's own line and button. "Not now" lasts until the window is opened again.
+$script:startAt = $null; $script:startHidden = $false; $script:startAsked = $false
+function Show-Start([string]$Text, [bool]$Pressed) {
+    $s = $null; try { $s = $Text | ConvertFrom-Json } catch { }
+    if ($script:startHidden) { return }
+    if ($null -eq $s) { if ($Pressed) { $ui.StartLine.Text = 'Could not switch it on. Try again.' }; return }
+    if ($Pressed) { $script:startAsked = $true }
+    if (-not $s.line) {      # nothing is off: say so only to someone who was shown the line
+        if ($ui.StartCard.Visibility -eq 'Visible') { $ui.StartLine.Text = 'Done.'; $ui.StartFix.Visibility = 'Collapsed'; $ui.StartLater.Content = 'Close' }
+        return
+    }
+    if ($Pressed -or -not $script:startAsked) {
+        $ui.StartLine.Text = [string]$s.line
+        if ($s.button) { $ui.StartFix.Content = [string]$s.button }
+        $done = [bool]$s.done
+        $ui.StartFix.Visibility = $(if ($done) { 'Collapsed' } else { 'Visible' }); $ui.StartLater.Content = $(if ($done) { 'Close' } else { 'Not now' })
+        $ui.StartCard.Visibility = 'Visible'
+        if ($done) { return }
+    }
+    if (-not $Shot) { $script:startAt = [DateTime]::Now.AddSeconds(6) }     # goes by itself once it was switched on
+}
+function Start-Start([bool]$Click) {
+    $file = Join-Path $Root 'startup_app.py'
+    $name = 'startup'; $list = @('-I', $file, '--json')
+    $done = { param($Text, $Code) Show-Start $(if ($Code -eq 0) { $Text } else { '' }) $false }
+    if ($Click) {      # its own job: a look that is running does not swallow the click
+        $name = 'startupset'; $list += 'on', '--asked'
+        $done = { param($Text, $Code) $ui.StartFix.IsEnabled = $true; Show-Start $(if ($Code -eq 0) { $Text } else { '' }) $true }
+    }
+    if ($script:jobs.ContainsKey($name) -or -not (Test-Path -LiteralPath $file)) { return }
+    if ($Click) { $ui.StartFix.IsEnabled = $false }
+    try { Start-Job2 $name (Get-Python) $list $done } catch { & $done '' 1 }
+}
+
 # ---- what the buttons do
-function Start-Checks([bool]$TestKey) {
+function Start-Checks {
     if ($script:jobs.ContainsKey('checks')) { return }
     $ui.Again.IsEnabled = $false
-    $ui.SetupNote.Text = $(if ($TestKey) { 'Checking, with one tiny call to Anthropic to test the key...' } else { 'Checking...' })
+    $ui.SetupNote.Text = 'Checking...'
     $file = Join-Path $Temp 'checks.json'
     Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
-    $list = @($Checker, '-Target', $Root, '-Json', $file); if ($TestKey) { $list += '-TestKey' }
+    $list = @($Checker, '-Target', $Root, '-Json', $file)
     Start-PowerShellFile 'checks' $list {
         try {
             $all = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $Temp 'checks.json') | ConvertFrom-Json
             $script:checks = @($all.checks)
             $script:parts = $(if ($all.parts) { @($all.parts) } else { $null })
-            $left = @($script:checks | Where-Object { $_.status -eq 'NOT YET' -and ($HasUpdates -or $_.id -notin 'activation', 'profile') }).Count
-            $ui.SetupNote.Text = $(if ($left) { "$left to finish." } else { 'Everything is installed.' })
+            $left = @($script:checks | Where-Object { $_ -and $_.status -eq 'NOT YET' -and ($HasUpdates -or $_.id -notin 'activation', 'profile') }).Count
+            $ui.SetupNote.Text = $(if ($left) { "$left left to set up." } else { 'Everything is installed.' })
         } catch { $ui.SetupNote.Text = 'The checks did not finish. Press Check again.' }
         $ui.Again.IsEnabled = $true
         Show-All
+        Start-Plan      # the server answers by now, or the card stays hidden
         # Windows runs the Startup shortcuts last, often minutes after sign-in: a window opened before then starts
         # the server itself (a second copy refuses its port), then looks again every 10 s for 2 minutes.
         if ($script:action -eq 'start') {
@@ -442,12 +587,81 @@ function Start-Version {
             if ($v.newer) { $ui.Version.Text = "Version $($v.newer) is ready"; Show-Text $ui.VersionNote $(if ($have) { "You have $have" }) }
             else {
                 $ui.Version.Text = $(if ($have) { "Version $have" } else { 'Relay' })
-                Show-Text $ui.VersionNote $(if ($v.asked) { 'You have the newest version.' } else { 'Could not ask for updates just now.' })
+                Show-Text $ui.VersionNote $(if ($v.asked) { 'You have the newest version.' } else { 'Could not check for updates just now.' })
             }
         } catch { $ui.Version.Text = 'Could not look for updates'; Show-Text $ui.VersionNote 'Press Check again.' }
         $ui.Update.Visibility = $(if ($script:newer -and $script:state -eq 'ok') { 'Visible' } else { 'Collapsed' })
         Show-All
+        $script:admin = $v.admin     # only the owner's own invite gets this; anyone else's window has no such keys
+        if ($script:admin -and -not $script:adminKeys) {
+            $script:adminKeys = $true
+            $win.Add_PreviewKeyDown({
+                    param($s, $e)
+                    $key = $(if ($e.Key -eq 'System') { $e.SystemKey } else { $e.Key })      # with Alt held the letter is here
+                    if (Test-AdminKeys $key ([Windows.Input.Keyboard]::Modifiers)) { $e.Handled = $true; Open-Admin }
+                })
+        }
+        Show-Admin
     }
+}
+# ---- admin mode (rule 288): the password goes to admin.py on standard input, never on a command line or into a file
+$script:admin = $null; $script:adminKeys = $false; $script:adminOpen = $false
+function Test-AdminKeys($Key, $Held) { return $Key -eq 'R' -and [int]$Held -eq 7 }     # Alt 1 + Ctrl 2 + Shift 4: WPF cannot read the names from one text
+function Open-Admin { if ($script:adminKeys) { $script:adminOpen = $true; Show-Admin; $ui.AdminCard.BringIntoView(); [void]$ui.AdminPass.Focus() } }
+function Show-Admin {
+    $a = $script:admin
+    if (-not $a -or -not $script:adminOpen) { $ui.AdminCard.Visibility = 'Collapsed'; return }
+    $ui.AdminCard.Visibility = 'Visible'
+    $ui.AdminAsk.Visibility = $(if ($a.on) { 'Collapsed' } else { 'Visible' })
+    $ui.AdminOn.Visibility = $(if ($a.on) { 'Visible' } else { 'Collapsed' })
+    $ui.AdminPassLabel.Text = $(if ($a.password) { 'Password' } else { 'Choose a password' })
+    $ui.AdminAgain.Visibility = $(if ($a.password) { 'Collapsed' } else { 'Visible' })
+    $ui.AdminParts.Children.Clear()
+    foreach ($p in @($a.parts | Where-Object { $_ })) {
+        $t = New-Object Windows.Controls.TextBlock; $t.FontSize = 13
+        $t.Text = [string]$p.name + $(if ($p.on) { ': on' } else { ': off' })
+        [void]$ui.AdminParts.Children.Add($t)
+    }
+    $ui.AdminLink.Visibility = $(if ($a.link -like 'https://*') { 'Visible' } else { 'Collapsed' })
+}
+function Show-AdminProgress([string]$Text) {     # admin.py's lines: "##40" moves the bar, anything else is said
+    $lines = @($Text -split "`r?`n" | Where-Object { $_ })
+    $done = @($lines | Where-Object { $_ -match '^##\d+$' } | Select-Object -Last 1)
+    if ($done) { $ui.AdminBar.Visibility = 'Visible'; $ui.AdminBar.Value = [int]$done[0].Substring(2) }
+    $say = @($lines | Where-Object { $_ -notlike '##*' } | Select-Object -Last 1)
+    if ($say) { Show-Text $ui.AdminNote ([string]$say[0]) }
+}
+function Invoke-Admin([string]$What) {
+    if ($script:jobs.ContainsKey('admin')) { return }
+    $out = Join-Path $Temp 'admin.out'
+    Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue
+    $i = New-Object Diagnostics.ProcessStartInfo
+    $i.FileName = Get-Python
+    $i.Arguments = ConvertTo-Args @('-I', (Join-Path $Root 'admin.py'), $What, '--data', $Data, '--log', $out)
+    $i.UseShellExecute = $false; $i.CreateNoWindow = $true; $i.RedirectStandardInput = $true; $i.WorkingDirectory = $env:WINDIR
+    $ui.AdminGo.IsEnabled = $false; $ui.AdminOff.IsEnabled = $false; Show-Text $ui.AdminNote ''
+    try {
+        $p = [Diagnostics.Process]::Start($i)
+        $bytes = [Text.Encoding]::UTF8.GetBytes($ui.AdminPass.Password + "`n" + $ui.AdminPass2.Password + "`n")
+        $p.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length); $p.StandardInput.Close()
+        $script:jobs['admin'] = @{ P = $p; Out = $out; Done = { param($Text, $Code) Complete-Admin $Text $Code } }
+    } catch { $ui.AdminGo.IsEnabled = $true; $ui.AdminOff.IsEnabled = $true; Show-Text $ui.AdminNote 'Could not start. Try again.' }
+}
+function Complete-Admin([string]$Text, [int]$Code) {
+    Show-AdminProgress $Text
+    $ui.AdminGo.IsEnabled = $true; $ui.AdminOff.IsEnabled = $true; $ui.AdminBar.Visibility = 'Collapsed'
+    if ($Code -eq 3) { $ui.AdminGo.Content = 'Try again'; return }     # the password stays in its box for one more press
+    $ui.AdminGo.Content = 'Unlock'; $ui.AdminPass.Password = ''; $ui.AdminPass2.Password = ''
+    if ($Code -eq 0) { Restart-Relay; Start-Version }
+}
+function Restart-Relay {      # what runs from this folder holds the old files: stop it, then start what is there now
+    if (-not $Shot) {
+        $mine = $Root + '\'
+        Get-CimInstance Win32_Process -Filter "Name = 'pythonw.exe'" -ErrorAction SilentlyContinue |
+            Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($mine, [StringComparison]::OrdinalIgnoreCase) -ge 0 } |
+            ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    }
+    Start-Parts
 }
 function Start-Parts {
     # No VBScript (10 Dec 2026): the server runs under pythonw.exe, the desk helper under powershell.exe, both hidden.
@@ -456,10 +670,14 @@ function Start-Parts {
         Start-Process -FilePath (Get-Pythonw) -ArgumentList ('"' + $server + '" --no-browser') -WorkingDirectory $Root -WindowStyle Hidden
     }
     $desk = Join-Path $Root 'deskhelper\DeskHelper.ps1'
-    if (Test-Path -LiteralPath $desk) {
+    $noDesk = $false     # a friend who did not choose the desktop app chip
+    try { $noDesk = (Get-Content -Raw -LiteralPath (Join-Path $Data 'parts.json') | ConvertFrom-Json).parts.desk -eq $false } catch { }
+    if ((Test-Path -LiteralPath $desk) -and -not $noDesk) {
         Start-Process -FilePath (Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe') -WindowStyle Hidden -WorkingDirectory $Root `
             -ArgumentList ('-NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $desk + '" -NoAuto')
     }
+    $watch = Join-Path $Root 'gamewatch.py'     # only where it is installed; a second copy ends itself
+    if (Test-Path -LiteralPath $watch) { Start-Process -FilePath (Get-Pythonw) -ArgumentList ('"' + $watch + '"') -WorkingDirectory $Root -WindowStyle Hidden }
     $ui.SetupNote.Text = 'Starting...'
     $script:later = [DateTime]::Now.AddSeconds(6)
 }
@@ -467,7 +685,7 @@ function Open-Console([string]$Exe, [string[]]$List) {
     # a normal console the person types in; the list is read again when it closes
     $p = Start-Process -FilePath $Exe -ArgumentList (ConvertTo-Args $List) -PassThru -WorkingDirectory $env:WINDIR
     [void]$p.Handle
-    $script:jobs['console'] = @{ P = $p; Out = ''; Done = { Start-Checks $false; Start-Version } }
+    $script:jobs['console'] = @{ P = $p; Out = ''; Done = { Start-Checks; Start-Version } }
 }
 function Invoke-Fix([string]$Id) {
     if ($Id -eq 'done') { $script:showDone = -not $script:showDone; Show-Rows; return }
@@ -495,7 +713,7 @@ function Invoke-Part([string]$Id) {
         $note = ($lines -join [Environment]::NewLine)
         if (-not $note) { $note = $(if ($Code -eq 0) { 'Done.' } else { 'That did not finish. Press the button again.' }) }
         Show-Text $ui.PartsNote $note
-        Start-Checks $false
+        Start-Checks
         if ($Code -eq 0 -and -not $script:partJob.Remove -and $script:partJob.Id -eq 'browser') { Invoke-Fix 'extension' }   # the steps in the browser, one click at a time
     }
     Show-PartRows       # the buttons wait while it runs
@@ -506,7 +724,7 @@ function Invoke-Power {
             $ui.Power.IsEnabled = $false
             Start-Job2 'pause' (Get-Python) @('-I', '-c', 'import sys;sys.path.insert(0,sys.argv[1]);import pause;pause.toggle(sys.argv[2])', $Root, $Data) {
                 $ui.Power.IsEnabled = $true; Show-Status
-                if (-not (Test-Paused)) { Start-Checks $false }
+                if (-not (Test-Paused)) { Start-Checks }
             }
         }
         'start' { Start-Parts }
@@ -543,7 +761,8 @@ function Invoke-Update {
                 default { Show-Text $ui.VersionNote 'If you use the browser extension, reload it once on your browser''s extensions page.' }
             }
         } else { $ui.Version.Text = 'The update did not finish'; Show-Text $ui.VersionNote 'The lines below say why. Press Update to try again.' }
-        Start-Checks $false
+        if ($Code -eq 0 -and $script:admin -and $script:admin.on) { Restart-Relay }
+        Start-Checks
     }
 }
 function Open-Memory {
@@ -591,7 +810,7 @@ function Show-Browsers([string]$Text) {
             $btn.Add_Click({ param($s) Invoke-BrowserAdd ([string]$s.Tag) })
             [Windows.Controls.DockPanel]::SetDock($btn, 'Right'); [void]$d.Children.Add($btn)
             $w = New-Object Windows.Controls.TextBlock
-            $w.Text = $(if ($p.state -eq 'seen') { 'Seen' } else { 'Not yet' }); $w.Foreground = Get-Brush $(if ($p.state -eq 'seen') { $Green } else { $Dim })
+            $w.Text = $(if ($p.state -eq 'seen') { 'Added' } else { 'Not yet' }); $w.Foreground = Get-Brush $(if ($p.state -eq 'seen') { $Green } else { $Dim })
             $w.Margin = '10,0,0,0'; $w.VerticalAlignment = 'Center'
             [Windows.Controls.DockPanel]::SetDock($w, 'Right'); [void]$d.Children.Add($w)
             $t = New-Object Windows.Controls.TextBlock
@@ -600,7 +819,7 @@ function Show-Browsers([string]$Text) {
         }
         if ([int]$b.other -gt 0) {
             $x = New-Object Windows.Controls.TextBlock
-            $x.Text = [string]$b.name + ': ' + [int]$b.other + ' more install(s) seen in a profile this window did not open.'
+            $x.Text = [string]$b.name + ': ' + [int]$b.other + ' more profile(s) also have Relay. This window cannot tell which.'
             $x.Foreground = Get-Brush $Dim; $x.FontSize = 12.5; $x.TextWrapping = 'Wrap'; $x.Margin = '0,4,0,0'; [void]$ui.BrowserRows.Children.Add($x)
         }
     }
@@ -625,7 +844,7 @@ function Invoke-BrowserAdd([string]$Tag) {
             $res = $null
             try { $res = $Text | ConvertFrom-Json } catch { }
             if ($res -and $res.ok) {
-                Show-Text $ui.BrowsersNote ($(if ($res.copied) { 'The extension folder''s path is on your clipboard.' } else { 'The folder is: ' + $res.path }) + ' Do these steps in the browser window that opened:')
+                Show-Text $ui.BrowsersNote ($(if ($res.copied) { 'The folder''s location is copied.' } else { 'The folder is: ' + $res.path }) + ' Do these steps in the browser window that opened:')
                 $ui.BrowserSteps.Text = (@($res.steps | Select-Object -Skip 1) -join [Environment]::NewLine); $ui.BrowserSteps.Visibility = 'Visible'
                 $script:browserUntil = [DateTime]::Now.AddSeconds(90)
             } else {
@@ -665,10 +884,10 @@ function Show-Free([string]$Text) {
     $ui.FreeState.Text = $(if ($script:freeOn) { 'On' } else { 'Off' })
     $ui.FreeState.Foreground = Get-Brush $(if ($script:freeOn) { $Green } else { $Dim })
     if (-not $script:freeOn -and $keys -eq 0 -and $script:freeCmd -eq 'free') { $note = 'Off. To use it, set up a free Groq key.' }
-    elseif (-not $script:freeOn) { $note = 'Claude does side tasks itself.' }
-    elseif ($today.Success) { $note = 'Today: ' + $today.Groups[1].Value + ' tasks, ' + $today.Groups[2].Value + ' tokens kept off Claude' }
+    elseif (-not $script:freeOn) { $note = 'Claude does the small jobs itself.' }
+    elseif ($today.Success) { $note = 'Today: ' + $today.Groups[1].Value + ' tasks done free, saving Claude ' + $today.Groups[2].Value + ' tokens' }
     elseif ($keys -eq 0) { $note = 'It needs a free Groq key to work. Press Set it up.' }
-    elseif ($script:freeCmd -eq 'free') { $note = 'Simple messages and side tasks can go to Groq. Private or sensitive text never leaves this PC.' }
+    elseif ($script:freeCmd -eq 'free') { $note = 'Simple messages and small jobs can go to Groq. Private or sensitive text never leaves this PC.' }
     else { $note = 'Today: no count yet' }
     Show-Text $ui.FreeNote $note
     $ui.FreeToggle.Content = $(if ($script:freeOn) { 'Switch off' } else { 'Switch on' })
@@ -775,6 +994,13 @@ function Invoke-FreeKeySave {
     } catch { $ui.FreeKeySave.IsEnabled = $true; $ui.FreeSkip.IsEnabled = $true; Show-Text $ui.FreeKeyNote 'The key was not saved.' }
     finally { Remove-Item -LiteralPath 'Env:RELAY_FREE_KEY_IN' -ErrorAction SilentlyContinue; $k = $null }
 }
+$ui.PlanSwitch.Add_Click({ Invoke-PlanSwitch })
+$ui.PlanSign.Add_Click({ Invoke-SignIn })
+$ui.StartFix.Add_Click({ Start-Start $true })
+$ui.StartLater.Add_Click({ $script:startHidden = $true; $script:startAt = $null; $ui.StartCard.Visibility = 'Collapsed' })
+$ui.AdminGo.Add_Click({ Invoke-Admin 'unlock' })
+$ui.AdminOff.Add_Click({ Invoke-Admin 'off' })
+$ui.AdminLink.Add_Click({ Open-Page ([string]$script:admin.link) })
 $ui.FreeToggle.Add_Click({ Invoke-FreeToggle })
 $ui.FreeKeyOpen.Add_Click({ Set-Guide $true })
 $ui.FreeSkip.Add_Click({ Set-Guide $false })
@@ -783,14 +1009,14 @@ $ui.FreeSignUp.Add_Click({ Open-Page 'https://console.groq.com/keys' })
 $ui.Tour.Add_Click({ Open-Page 'http://127.0.0.1:8765/tour' })
 $ui.FreeKeySave.Add_Click({ Invoke-FreeKeySave })
 $ui.Memory.Add_Click({ Open-Memory })
-$ui.Again.Add_Click({ Start-Checks $true; Start-Version; Start-Free; Start-Browsers })
+$ui.Again.Add_Click({ Start-Checks; Start-Version; Start-Free; Start-Browsers })
 $ui.Power.Add_Click({ Invoke-Power })
 $ui.Update.Add_Click({ Invoke-Update })
 $win.Add_Closing({ param($s, $e) if ($script:updating) { $e.Cancel = $true; $ui.VersionNote.Text = 'Please wait until the update has finished.' } })
 
 $script:later = $null
 $script:autoStarted = $false; $script:polls = 0
-$script:shownPause = Test-Paused
+$script:shownPause = "$(Test-Paused) $(Test-Closed)"
 function Invoke-Tick {
     foreach ($name in @($script:jobs.Keys)) {
         $j = $script:jobs[$name]
@@ -798,6 +1024,7 @@ function Invoke-Tick {
             $t = Read-Shared $j.Out
             if ($t -and $t.Length -ne $ui.Lines.Text.Length) { $ui.Lines.Text = $t; $ui.Lines.ScrollToEnd() }
         }
+        if ($name -eq 'admin') { Show-AdminProgress (Read-Shared $j.Out) }
         if (-not $j.P.HasExited) { continue }
         $script:jobs.Remove($name)
         $text = $(if ($j.Out) { Read-Shared $j.Out } else { '' })
@@ -807,9 +1034,11 @@ function Invoke-Tick {
         if ([DateTime]::Now -gt $script:browserUntil) { $script:browserUntil = $null }
         elseif (([DateTime]::Now - $script:browserPolled).TotalSeconds -ge 4) { $script:browserPolled = [DateTime]::Now; Start-Browsers }
     }
-    if ($script:later -and [DateTime]::Now -gt $script:later) { $script:later = $null; Start-Checks $false }
+    if ($script:later -and [DateTime]::Now -gt $script:later) { $script:later = $null; Start-Checks }
+    if ($script:planAt -and [DateTime]::Now -gt $script:planAt) { $script:planAt = $null; Start-Plan }
+    if ($script:startAt -and [DateTime]::Now -gt $script:startAt) { $script:startAt = $null; Start-Start $false }
     Watch-Key
-    $now = Test-Paused
+    $now = "$(Test-Paused) $(Test-Closed)"
     if ($now -ne $script:shownPause) { $script:shownPause = $now; Show-Status }   # paused or started from a chip
 }
 $timer = New-Object Windows.Threading.DispatcherTimer
@@ -817,8 +1046,11 @@ $timer.Interval = [TimeSpan]::FromMilliseconds(300)
 $timer.Add_Tick({ try { Invoke-Tick } catch { $ui.SetupNote.Text = 'Something went wrong here: ' + $_.Exception.Message } })
 
 Show-Status
+if (Test-Closed) { Start-Parts }     # opening Relay starts all of it again; the server's start lifts "closed"
 Start-Version
-Start-Checks $false
+Start-Checks
+Start-Plan
+Start-Start $false
 Start-Free
 Start-Browsers
 if (-not $Shot) {
@@ -834,13 +1066,15 @@ if (-not $Shot) {
 function Wait-Jobs { $end = [DateTime]::Now.AddSeconds(60); do { Invoke-Tick; Start-Sleep -Milliseconds 100 } while (($script:jobs.Count -or $script:later) -and [DateTime]::Now -lt $end) }
 Wait-Jobs
 if ($env:RELAY_TEST_FREE_KEY) { $ui.FreeKey.Password = $env:RELAY_TEST_FREE_KEY }    # tests only: what would be typed in the masked box
+if ($env:RELAY_TEST_ADMIN_PASS) { $ui.AdminPass.Password = $env:RELAY_TEST_ADMIN_PASS; $ui.AdminPass2.Password = $env:RELAY_TEST_ADMIN_PASS }
 foreach ($press1 in @($Press -split ',' | Where-Object { $_ })) {
     $b = $press1.TrimEnd('&')
     if ($b -like 'Clip:*') { $script:fakeClip = $b.Substring(5); Wait-Jobs; continue }     # tests only: what was just copied
-    if ($b -like 'Fix:*') { Invoke-Fix $b.Substring(4) } elseif ($b -like 'Part:*') { Invoke-Part $b.Substring(5) } elseif ($b -like 'Browser:*') { Invoke-BrowserAdd $b.Substring(8) } else { $ui[$b].RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Primitives.ButtonBase]::ClickEvent))) }
+    if ($b -eq 'AdminKeys') { if (Test-AdminKeys ([Windows.Input.Key]::R) ([Windows.Input.ModifierKeys]7)) { Open-Admin } }     # tests only: Ctrl+Alt+Shift+R as the key handler gets it
+    elseif ($b -like 'Fix:*') { Invoke-Fix $b.Substring(4) } elseif ($b -like 'Part:*') { Invoke-Part $b.Substring(5) } elseif ($b -like 'Browser:*') { Invoke-BrowserAdd $b.Substring(8) } else { $ui[$b].RaiseEvent((New-Object Windows.RoutedEventArgs ([Windows.Controls.Primitives.ButtonBase]::ClickEvent))) }
     if ($b -eq $press1) { Wait-Jobs; continue }
     $end = [DateTime]::Now.AddSeconds(30)     # "Update&": only until the first lines are in
-    while (-not $ui.Lines.Text -and [DateTime]::Now -lt $end) { Invoke-Tick; Start-Sleep -Milliseconds 100 }
+    while (-not $ui.Lines.Text -and -not $ui.AdminNote.Text -and [DateTime]::Now -lt $end) { Invoke-Tick; Start-Sleep -Milliseconds 100 }
 }
 $body = $ui.Body
 $size = New-Object Windows.Size 424, ([double]::PositiveInfinity)
@@ -859,7 +1093,7 @@ function Get-Texts($Node) {
     if ($Node -is [Windows.Controls.Button]) { return '[' + $Node.Content + ']' }
     foreach ($c in [Windows.LogicalTreeHelper]::GetChildren($Node)) { if ($c -is [Windows.UIElement] -and $c.Visibility -eq 'Visible') { Get-Texts $c } }
 }
-$out = @{ texts = @(Get-Texts $body); lines = $ui.Lines.Text; power = [string]$ui.Power.Content; action = $script:action; clip = $script:fakeClip; opened = @($script:opened) }
+$out = @{ texts = @(Get-Texts $body); lines = $ui.Lines.Text; power = [string]$ui.Power.Content; action = $script:action; clip = $script:fakeClip; opened = @($script:opened); adminKeys = [bool]$script:adminKeys }
 # contrast (WCAG): each text as drawn, on the solid colours behind it, with opacity counted
 function Mix($Under, $Top, [double]$A) { return @(0..2 | ForEach-Object { $Under[$_] + ($Top[$_] - $Under[$_]) * $A }) }
 function Paint($Under, $Brush) {

@@ -10,8 +10,7 @@ router "haiku", otherwise the rules stand and it says "rules".
 What it adds to Claude's context, as a short note:
   - the routing mode for this chat: free (free models where good enough), decider (Claude
     only, Haiku or Sonnet) or claude (his selected model, no routing); a new chat asks him;
-  - a task id, the task type, whether it holds sensitive data, Relay's learned suggestion;
-  - whether the testing period is on (cheap answer and Claude's answer side by side).
+  - a task id, the task type, whether it holds sensitive data, Relay's learned suggestion.
 It also catches mode commands ("mode free", "mode decider", "mode claude", "mode default
 free") and one-word ratings ("good", "best", "worst", "same", "1" to "5") and records them.
 
@@ -22,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import socket
 import sys
 import time
 from pathlib import Path
@@ -65,8 +65,7 @@ RATING_RE = re.compile(
 RATING_ASKED_RE = re.compile(r"^\s*(?:rate|rating|feedback)\b", re.I)
 # Measured 27 Nov 2026: a fresh subagent used about 70,000 tokens to answer one short question.
 SUBAGENT_COST = ("A subagent costs about 70,000 tokens just to start, so for a short answer (a question, an "
-                 "explanation, a rewrite) answer yourself instead; in the testing period that counts as no "
-                 "comparison.")
+                 "explanation, a rewrite) answer yourself instead.")
 PRIVATE_PERSON_RE =re.compile(r"/(asha|meera)-mode\b", re.I)
 
 
@@ -211,12 +210,11 @@ def _sensitive(text: str) -> list[str]:
 
 
 def instructions(mode: str, task: int | None, category: str, rec: dict, sensitive: list[str],
-                 shadow: bool, session: str) -> str:
+                 session: str) -> str:
     tid = task if task is not None else "none"
     target = rec.get("target", "claude")
     head = (f"[Relay router] task #{tid} | type: {category} | mode: {mode} | suggestion: {target} "
-            f"({rec.get('reason', '')}) | sensitive: {', '.join(sensitive) if sensitive else 'no'} | "
-            f"testing period: {'ON' if shadow else 'off'}")
+            f"({rec.get('reason', '')}) | sensitive: {', '.join(sensitive) if sensitive else 'no'}")
     if mode == "claude":
         return head + "\nMode claude: do the task yourself with the current model. No delegation, no rating question."
     lines = [head, "How to act (the user's Relay rules; they chose this mode, so no permission question is needed):"]
@@ -252,19 +250,8 @@ def instructions(mode: str, task: int | None, category: str, rec: dict, sensitiv
             f"- When a subagent did the work, call relay `record_comparison` with task_id={tid}, candidate=the "
             f"model used, and your verdict on its work (same, claude_better, both_bad). Otherwise no Relay call.",
         ]
-    if shadow:
-        lines += [
-            "- Testing period ON: whenever a free model or a cheaper Claude model answered, also write your own "
-            "answer. Show both, under the headings \"Free model (<tier> <model>)\" (or \"<Haiku/Sonnet> answer\") "
-            "and \"Claude (<your model>)\". Judge them yourself with relay `record_comparison` (verdict "
-            "free_better, same, claude_better or both_bad, with a one-line reason). Then ask the user with "
-            "AskUserQuestion \"Which answer was better?\" with options \"Free model\", \"About the same\", "
-            "\"Claude\", \"Both bad\", and pass the user's pick to relay `feedback` (free_better, same, claude_better, "
-            "both_bad) with the same task_id.",
-        ]
-    else:
-        lines.append("- When a free or cheaper model answered, end with one line: \"Rate this: best, good, ok, bad "
-                     "or worst (just reply with the word).\"")
+    lines.append("- When a free or cheaper model answered, end with one line: \"Rate this: best, good, ok, bad "
+                 "or worst (just reply with the word).\"")
     lines.append(f"- The user can type \"mode free\", \"mode decider\" or \"mode claude\" any time (session {session}).")
     return "\n".join(lines)
 
@@ -321,7 +308,7 @@ CHIP_ALIVE_S = 30  # the desk helper writes data/deskhelper_alive.json every few
 
 
 def code_chip_active(config: dict, now: float | None = None) -> bool:
-    """Phase 2 (rule 68): config code_tab.chip is on, the desk helper is running (fresh heartbeat) and it
+    """Phase 2 (rule 68): config code_tab.chip is on, the server answers, the desk helper is running (fresh heartbeat) and it
     could read the Code tab's prompt box when it last looked (code_ok). Running is not enough: if it cannot
     see the box it shows no chip, so this is False and the pick goes to the relay-router mod as it does
     without a chip. The chip is drawn on the desktop app only, so a terminal chat (CLAUDE_CODE_ENTRYPOINT
@@ -336,8 +323,18 @@ def code_chip_active(config: dict, now: float | None = None) -> bool:
         if now - beat.stat().st_mtime >= CHIP_ALIVE_S:
             return False
         data = json.loads(beat.read_text(encoding="utf-8-sig"))
-        return isinstance(data, dict) and data.get("code_ok") is True
+        return isinstance(data, dict) and data.get("code_ok") is True and _server_answers(config)
     except (OSError, ValueError):
+        return False
+
+
+def _server_answers(config: dict) -> bool:
+    """Is Relay's server there? The chip asks it for every pick, so with it gone the hook must not stay quiet."""
+    try:
+        port = int((config.get("server") or {}).get("port") or 8765)
+        socket.create_connection(("127.0.0.1", port), 0.3).close()
+        return True
+    except (OSError, ValueError, TypeError, AttributeError):
         return False
 
 
@@ -407,13 +404,13 @@ def wants_haiku(text: str, first: bool, plan_rec, options: dict, ask: bool, turn
     return bool(first) or options.get(plan_rec, {}).get("conf", 1.0) < CONF_OK
 
 
-def haiku_pick(text: str, ctx: dict, config: dict, smart=None) -> dict | None:
+def haiku_pick(text: str, ctx: dict, config: dict, smart=None, limit: float | None = None) -> dict | None:
     """Ask Haiku (smart_route.classify, 2.5 s limit) and return its answer or None; never raises, and sensitive
     text is never sent (the classifier checks too)."""
     try:
         if smart is None:
             import smart_route as smart  # noqa: WPS433 (lazy: the hook must not die if it is missing)
-        limit = float((config.get("smart_router") or {}).get("hook_timeout", 2.5))
+        limit = limit or float((config.get("smart_router") or {}).get("hook_timeout", 2.5))
         return smart.classify(text, ctx, config, timeout=limit)
     except Exception:
         return None
@@ -505,6 +502,19 @@ def apply_v5(text: str, req: dict, rec, options: dict, config: dict, sensitive: 
         return None
 
 
+def _reads_chat(req: dict, first: bool, config: dict) -> bool:
+    """May the chat a claude.ai page sent (req "history") be read for this pick? Never raises."""
+    if first or not req.get("history") or req.get("surface") == "code":
+        return False
+    try:
+        import router_v5_wire
+        import smart_route as sr
+        v5 = router_v5_wire.settings(config)
+        return bool(v5["enabled"]) and v5["code_followups"] == "chat" and not sr._sensitive(sr.flat(req["history"]))
+    except Exception:
+        return False
+
+
 def surface_plan(req: dict, config: dict | None = None, now: float | None = None, smart=None) -> dict:
     """The pick for a message typed in the Brave extension or the desktop app (through the local server):
     the same rules as the hook, then Haiku for a first or unsure message. Returns
@@ -545,12 +555,21 @@ def surface_plan(req: dict, config: dict | None = None, now: float | None = None
     model, ask, why = decide_ask_mode(text, first, nc, usage, {}, plan_rec, options, learning_mod, category)
     out.update(category=category, options=options, rec=model or plan_rec or current, ask=ask,
                why=why or WHY.get(category, "of the kind of task"))
+    # On the person's own plan a question costs no money, so a claude.ai chat's later message is asked too: without it
+    # the rules mostly repeat the chat's model. A short reply stays on that model (apply_v5), medical stays on Opus.
+    later = (not first and req.get("surface") != "code" and (config.get("smart_router") or {}).get("plan") is True
+             and not is_short_reply(text) and not is_serious_medical(text))
+    asks = not sensitive and (later or wants_haiku(text, first, plan_rec, options, ask, model))
+    # With the last exchange beside it, such a message is read by the Code follow-ups' reader (followup.pick, through
+    # apply_v5) in place of the question about its words alone. Private words in the chat: the message goes alone.
+    history = req.get("history") if asks and _reads_chat(req, first, config) else None
     if sensitive:
         out["reason"] = "sensitive text: rules only"
-    elif wants_haiku(text, first, plan_rec, options, ask, model):
+    elif asks and not history:
         ctx = {"first": first, "current": current, "chat_tokens": tokens, "attachments": files,
-               "rules_rec": plan_rec}
-        answer = haiku_pick(text, ctx, config, smart)
+               "rules_rec": plan_rec, "chat": req.get("surface") != "code"}
+        # a claude.ai chip waits 6 s, and an answer on the plan now and then takes over 3 s
+        answer = haiku_pick(text, ctx, config, smart, 4.5 if later else None)
         rules_conf = options.get(plan_rec, {}).get("conf")
         if answer:
             options, picked, why_h = apply_haiku(answer, options)
@@ -562,9 +581,11 @@ def surface_plan(req: dict, config: dict | None = None, now: float | None = None
                 out["reason"] = _sr.LAST.get("reason") if smart is None else getattr(smart, "LAST", {}).get("reason")
             except Exception:
                 out["reason"] = None
-    v5 = apply_v5(text, req, out["rec"], out["options"], config, sensitive)
+    v5 = apply_v5(text, {**req, "history": history}, out["rec"], out["options"], config, sensitive)
     if v5:
         out.update(options=v5["options"], v5=v5["info"])
+        if history and not v5["info"].get("stage"):
+            out["reason"] = v5["info"].get("reason")      # no answer: the chip asks again, as when Haiku is late
         if v5["changed"]:
             out.update(rec=v5["rec"], ask=True, router=v5["router"])
     if req.get("log"):
@@ -643,7 +664,7 @@ def import_mod_events(learn) -> int:
     return done
 
 
-def choose_turn_model(mode, category, nc, text, sess, sensitive, learn, rec, shadow):
+def choose_turn_model(mode, category, nc, text, sess, sensitive, learn, rec):
     """Which Claude model this turn should run on (the relay-router mod applies it), or None for
     his selected model. Rule 43: Haiku and Sonnet take the small and simple turns too, with
     no subagent start-up cost. Cache sense: a Haiku turn is always cheap (its cache write costs
@@ -663,9 +684,7 @@ def choose_turn_model(mode, category, nc, text, sess, sensitive, learn, rec, sha
     except (ImportError, AttributeError):
         pass
     if mode == "free" and rec.get("target") == "cloud":
-        # Haiku can drive the free-cloud hand-off; in the testing period his model writes the
-        # comparison answer, so it keeps the turn.
-        model = None if shadow else "haiku"
+        model = "haiku"      # Haiku can drive the free-cloud hand-off
     else:
         t = learn.recommend(category, "decider", sensitive=sensitive).get("target")
         if t == "haiku":
@@ -684,7 +703,7 @@ def choose_turn_model(mode, category, nc, text, sess, sensitive, learn, rec, sha
 def write_turn_model(session: str, model, task, extra: dict | None = None) -> None:
     """Leave this turn's model for the relay-router mod (read at turn.start, ignored after 2 minutes).
     extra: ask (ask him first), allow_up (may move to a stronger model), why, costs (US$ per model for
-    this turn, so the mod skips a switch that would cost more), shadow (testing period)."""
+    this turn, so the mod skips a switch that would cost more)."""
     try:
         d = DATA_DIR / TURN_DIR_NAME
         d.mkdir(parents=True, exist_ok=True)
@@ -723,11 +742,11 @@ def ask_note(task, category, model, ask) -> str:
             f"answer normally with no Relay calls, and do not suggest switching models.")
 
 
-def switched_note(mode, task, category, model, rec, sensitive, shadow, session) -> str:
+def switched_note(mode, task, category, model, rec, sensitive, session) -> str:
     name = MODEL_NAMES.get(model, model)
     lines = [f"[Relay router] task #{task} | type: {category} | mode: {mode} | Relay asked the app to run this "
              f"turn on {name} (it stays on the user's model when switching would cost more) | sensitive: "
-             f"{', '.join(sensitive) if sensitive else 'no'} | testing period: {'ON' if shadow else 'off'}"]
+             f"{', '.join(sensitive) if sensitive else 'no'}"]
     if mode == "free" and rec.get("target") == "cloud" and not sensitive:
         lines.append(f"- Self-contained work: call relay `delegate` with task_id={task}, tier=\"cloud\", and pass on "
                      f"its answer after checking it; otherwise answer yourself.")
@@ -736,10 +755,7 @@ def switched_note(mode, task, category, model, rec, sensitive, shadow, session) 
     # 27 Nov live test: the app's system prompt still names his chosen model, so a Haiku turn told him to
     # "switch to Sonnet or Haiku with the model picker". Relay does the switching.
     lines.append("- Whichever model you are, do not suggest switching models.")
-    if shadow:
-        lines.append("- Testing period ON: the app asks the user to rate switched turns itself, so do not ask.")
-    else:
-        lines.append("- End with one line: \"Rate this: best, good, ok, bad or worst (just reply with the word).\"")
+    lines.append("- End with one line: \"Rate this: best, good, ok, bad or worst (just reply with the word).\"")
     lines.append(f"- The user can type \"mode free\", \"mode decider\" or \"mode claude\" any time (session {session}).")
     return "\n".join(lines)
 
@@ -937,7 +953,6 @@ def _handle(payload: dict, now: float | None = None) -> str | None:
         nc = bool(learning_mod.needs_context(text, first)) if learning_mod else False
     except Exception:
         nc = False
-    shadow = bool(learn.shadow_active()) if learn else False
     rec_mode = mode if mode in MODES else "decider"  # default mode: Claude models only (rule 45)
 
     def _rec(m):
@@ -953,7 +968,7 @@ def _handle(payload: dict, now: float | None = None) -> str | None:
     if learn:
         try:
             task = learn.log_task("claude-code-test" if is_test else "claude-code", category, rec.get("target"), mode or "ask", text,
-                                  session=session, sensitive=bool(sensitive), shadow=shadow and mode != "claude")
+                                  session=session, sensitive=bool(sensitive))
             sess["last_task"] = task
         except Exception:
             task = None
@@ -967,7 +982,7 @@ def _handle(payload: dict, now: float | None = None) -> str | None:
             plan_rec, options = None, {}
     if mode in ("free", "decider") and switching:
         try:
-            turn_model = choose_turn_model(mode, category, nc, text, sess, bool(sensitive), learn, rec, shadow)
+            turn_model = choose_turn_model(mode, category, nc, text, sess, bool(sensitive), learn, rec)
         except Exception:
             turn_model = None
         if serious and turn_model == "opus":
@@ -1018,7 +1033,7 @@ def _handle(payload: dict, now: float | None = None) -> str | None:
         record_pick(learn, task, text, now, mode, turn_model, ask, plan_rec, options, config)
     if mode not in MODES and code_chip_active(config):
         # He already picked in the chip; the model he sends with is the one that runs. No dialog, no switch,
-        # no rating question in the mod (the chip asks that after the reply, through /rating_due).
+        # no rating question in the mod.
         save_state(state, session=session)
         return None
     if turn_model and task:
@@ -1034,7 +1049,7 @@ def _handle(payload: dict, now: float | None = None) -> str | None:
     lean = (options.get(turn_model, {}).get("lean", False) if mode not in MODES
             else lean_ok(category, text, nc, turn_model) and not (mode == "free" and rec.get("target") == "cloud"))
     write_turn_model(session, turn_model, task, {
-        "ask": ask, "allow_up": mode not in MODES, "shadow": shadow, "options": options,
+        "ask": ask, "allow_up": mode not in MODES, "options": options,
         "lean": lean, "router": router,
         "haiku": ({k: haiku.get(k) for k in ("model", "effort", "confidence", "category", "why")}
                   if haiku else None),
@@ -1045,7 +1060,7 @@ def _handle(payload: dict, now: float | None = None) -> str | None:
     if mode not in MODES:
         return ask_note(task, category, turn_model or "top", ask) if turn_model else None
     if turn_model:
-        return switched_note(mode, task, category, turn_model, rec, sensitive, shadow, session)
+        return switched_note(mode, task, category, turn_model, rec, sensitive, session)
     if mode == "free" and nc and rec.get("target") == "claude":
         # Most of his Claude Code messages: follow-ups inside a build. Keep the note to one line.
         return (f"[Relay router] task #{task} | {category} | needs this chat's context or the user's PC, so you do it "
@@ -1054,7 +1069,7 @@ def _handle(payload: dict, now: float | None = None) -> str | None:
     if mode != "claude" and len(text) < 60 and category in ("chat", "unknown") and not sensitive:
         return (f"[Relay router] task #{task} | short follow-up | mode: {mode}. Carry on as usual; delegate only if "
                 f"it is a self-contained job for a free model.")
-    return instructions(mode, task, category, rec, sensitive, shadow, session)
+    return instructions(mode, task, category, rec, sensitive, session)
 
 
 def fable_for_hook(text, first, category, options, v5_info, session, transcript_path, prev_task, usage, config,
@@ -1083,7 +1098,7 @@ def fable_for_hook(text, first, category, options, v5_info, session, transcript_
         rate = float((config.get("api_budget") or {}).get("inr_per_usd", 88))
         f, o = costs.get("fable"), costs.get("opus")
         line = fable_pick.cost_line(f * rate if f else None, o * rate if o else None)
-        why = fable_pick.reason(ev, category) + (". " + line if line else "")
+        why = fable_pick.reason(ev) + (". " + line if line else "")
         opts = dict(options)
         opts["fable"] = {"conf": (options.get("opus") or {}).get("conf"), "effort": ev["effort"], "cost": f,
                          "lean": False, "why": why}

@@ -4,7 +4,7 @@ A UserPromptSubmit hook's context note never shows in the terminal; its `systemM
 (code.claude.com/docs/en/hooks.md, "To surface a message to the user on any platform, return
 systemMessage"). After route_hook decides, `shown_line` builds one short line he can see:
 
-    Relay: Sonnet, high effort (this is debugging). Relay cost: Rs 0 this message (Rs 61.4 total).
+    Relay: Sonnet, high effort (this is debugging). Relay cost: Rs 0, runs on local Claude.
     To use it: /model, pick Sonnet, press s; /effort, high, s.
 
 It never switches anything. "press s" keeps the choice for this chat only; typing `/model sonnet`
@@ -75,20 +75,6 @@ def dislike_word(text: str) -> bool:
 def family(model) -> str | None:
     s = str(model or "").lower()
     return next((f for f in ("fable", "opus", "sonnet", "haiku") if f in s), None)
-
-
-def _rs(v: float) -> str:
-    return f"Rs {v:.3f}" if v < 0.1 else (f"Rs {v:.2f}" if v < 10 else f"Rs {v:.1f}")
-
-
-def cost_line(usd, total_inr, rate: float = 88.0) -> str:
-    """The chips' footer, word for word: 'Relay cost: Rs 0.015 this message (Rs 61.4 total)'."""
-    now = _rs(float(usd) * float(rate)) if isinstance(usd, (int, float)) and not isinstance(usd, bool) and usd > 0 \
-        else "Rs 0"
-    s = f"Relay cost: {now} this message"
-    if isinstance(total_inr, (int, float)) and not isinstance(total_inr, bool):
-        s += f" ({_rs(float(total_inr))} total)"
-    return s
 
 
 def pick_line(plan: dict, current: str | None, current_effort: str | None = None, cost: str = "") -> str:
@@ -206,7 +192,10 @@ def shown_line(payload: dict, config: dict | None, started: float, env=None, now
             pass
         current = cur_model or family(usage_model)
         rate = float(((config or {}).get("api_budget") or {}).get("inr_per_usd", 88))
-        cost = cost_line(router_usd() if usd is None else usd, total_inr() if total is None else total, rate)
+        import usage_index                  # the chips' footer, word for word
+        cost = usage_index.router_cost(plan, router_usd() if usd is None else usd,
+                                       {"total_inr": total_inr() if total is None else total}, rate=rate,
+                                       on_plan=((config or {}).get("smart_router") or {}).get("plan") is True)["short"]
         line = pick_line(plan, current, None, cost)
         show = wants_line(config, env)
         model = family(plan.get("model"))

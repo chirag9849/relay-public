@@ -82,13 +82,14 @@ class SmartCase(unittest.TestCase):
         return budget.month_spend_inr(self.now)
 
     def ask(self, text="rename the variable foo to bar in this function", ctx=None, **kw):
-        return smart_route.classify(text, ctx or {"first": True, "current": "opus"}, self.config, **kw)
+        return smart_route.classify(text, ctx or {"first": False, "current": "opus"}, self.config, **kw)
 
 
 class TestClassify(SmartCase):
+    """The long prompt, which reads later messages (picker.py reads the first one)."""
     def test_parses_the_answer_and_sends_the_right_request(self):
         self.reply(json_resp(message(ANSWER, USAGE)))
-        got = self.ask(ctx={"first": True, "current": "opus", "chat_tokens": 1234, "attachments": 2,
+        got = self.ask(ctx={"first": False, "current": "opus", "chat_tokens": 1234, "attachments": 2,
                             "rules_rec": "haiku"})
         self.assertEqual({k: got[k] for k in ("model", "effort", "confidence", "category", "why")}, ANSWER)
         self.assertEqual(len(self.requests()), 1)
@@ -107,9 +108,9 @@ class TestClassify(SmartCase):
         user = body["messages"][0]["content"]
         self.assertEqual(body["messages"][0]["role"], "user")
         self.assertIn("rename the variable foo", user)
-        self.assertIn("first message of a chat", user)
-        self.assertIn("chat's current model unknown", user)
-        self.assertIn("about 0 tokens", user)
+        self.assertIn("follow-up in a chat", user)
+        self.assertIn("chat is on opus", user)
+        self.assertIn("about 1234 tokens", user)
         self.assertIn("2 attached", user)
         self.assertNotIn(KEY, json.dumps(body))
 
@@ -354,6 +355,33 @@ class TestClassifyBudget(SmartCase):
         self.assertIsNone(self.ask())
         self.assertEqual(smart_route.LAST["reason"], "budget")
         budget.release(worst)
+
+
+class TestFirstMessage(SmartCase):
+    """The same guards when the picker reads the first message of a chat, over HTTP."""
+    RATES = {"task": "t", "hardest": "h", "haiku": 60, "sonnet": 22, "opus": 5}       # the second reader is asked too
+
+    def first(self, text="rename the variable foo to bar in this function"):
+        return self.ask(text, ctx={"first": True, "current": "opus", "chat": True})
+
+    def test_401_pauses_and_a_429_is_honoured(self):
+        for error, pause in ((http_error(401, {}), 600), (http_error(429, {}, headers={"retry-after": "120"}), 120)):
+            self.reply(error)
+            self.assertIsNone(self.first())
+            self.assertEqual(self.spend(), 0.0)
+            n = len(self.requests())
+            self.assertIsNone(self.first())
+            self.assertEqual((smart_route.LAST["reason"], len(self.requests())), ("paused", n))
+            self.now += pause + 1
+
+    def test_the_cap_is_never_crossed_when_every_call_costs_its_worst_case(self):
+        self.config["api_budget"]["monthly_inr"] = 1.5     # one second reader, then a handful of Haiku calls
+        self.fake.default("anthropic", "v1/messages", json_resp(message(self.RATES)))   # no usage: worst case booked
+        got = []
+        for i in range(12):
+            got.append(self.first(f"rename the variable foo{i} to bar") and "answered" or smart_route.LAST["reason"])
+            self.assertLessEqual(self.spend(), 1.5 + 1e-9)
+        self.assertEqual(set(got), {"answered", "budget"})
 
 
 class TestParse(unittest.TestCase):

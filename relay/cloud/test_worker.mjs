@@ -1,8 +1,8 @@
 // Tests for worker.js with a fake D1 (two of them: its own and the invite service's) and real WebCrypto keys.
 // No network. Run: node test_worker.mjs
 import assert from "node:assert/strict";
-import worker, { validateBatch, validateSavings, validateMessages, validateFriendStats, aggregate, recompute, purgeMessages,
-  installIdFor, MAX_ROWS, MAX_INSTALLS, MSG_PER_DAY } from "./worker.js";
+import worker, { validateBatch, validateSavings, validateFriendStats, aggregate, recompute, purgeMessages,
+  installIdFor, MAX_ROWS, MAX_INSTALLS } from "./worker.js";
 
 let passed = 0;
 const tests = [];
@@ -74,20 +74,6 @@ function fakeD1() {
     }
     if (q.startsWith("SELECT DISTINCT install_id FROM savings")) {
       return { results: [...new Set([...db.savings.values()].map((r) => r.install_id))].map((install_id) => ({ install_id })) };
-    }
-    if (q.startsWith("SELECT id FROM messages WHERE install_id")) {
-      const [install_id, ...ids] = s.args;
-      return { results: [...db.messages.values()].filter((m) => m.install_id === install_id && ids.includes(m.id)).map((m) => ({ id: m.id })) };
-    }
-    if (q.startsWith("SELECT COUNT(*) AS n FROM messages")) {
-      return { n: [...db.messages.values()].filter((m) => m.install_id === s.args[0] && m.t >= s.args[1]).length };
-    }
-    if (q.startsWith("INSERT INTO messages")) {
-      const [install_id, id, t, at, source, text, pick, shown, used, effort, category, picker, others] = s.args;
-      const old = db.messages.get(install_id + "|" + id);
-      db.messages.set(install_id + "|" + id, { install_id, id, t: old ? old.t : t, at, source, text, pick, shown, used, effort, category, picker, others });
-      db.writes++;
-      return { success: true };
     }
     if (q.startsWith("DELETE FROM messages WHERE install_id")) {
       let n = 0;
@@ -741,13 +727,10 @@ test("friend stats: counts from an install whose invite is gone are listed witho
   assert.deepEqual([friends.length, friends[0].label, friends[0].messages], [1, null, 20]);
 });
 
-// ---- /v1/messages: friends' messages, only while the owner's switch is on
+// ---- /v1/messages: friends' messages. Sending has ended; what was sent can still be read and deleted.
 
 const NOW_MS = () => Date.now();
 const mid = (n) => n.toString(16).padStart(32, "0");
-const msg = (n = 1, o = {}) => ({ id: mid(n), at: Math.floor(Date.now() / 1000) - 60, source: "code", text: "please fix my parser " + n,
-  pick: "sonnet", shown: "sonnet", used: "opus", effort: "medium", category: "debugging", ...o });
-const mbody = (epoch, messages = [msg()]) => ({ version: "4.12", epoch, messages });
 const onEnv = (o = {}, invites = {}) => {
   const changed = NOW_MS() - 3600e3;
   const env = mkenv(o, invites);
@@ -761,147 +744,30 @@ const post = async (path, body, env, { i = 1, proof, headers = {}, raw } = {}) =
   return worker.fetch(new Request("https://x.test" + path, { method: "POST", body: raw ?? JSON.stringify(b),
     headers: { "content-type": "application/json", ...headers } }), env, {});
 };
-const sendMsgs = (body, env, o) => post("/v1/messages", body, env, o);
 const readMsgs = (env, headers = { authorization: "Bearer " + OWNER_KEY }) =>
   worker.fetch(new Request("https://x.test/v1/messages", { headers }), env, {});
 const rowFor = async (i) => installIdFor("invite:" + INVITE(i));
+const put = async (env, n, { i = 1, t = Math.floor(Date.now() / 1000), ...o } = {}) => {    // a row stored earlier
+  const id = await rowFor(i);
+  env.DB.messages.set(id + "|" + mid(n), { install_id: id, id: mid(n), t, at: t, source: "code", text: "t" + n, ...o });
+};
 
-test("messages: a friend's message is stored under the invite's id with its fields; a repeat replaces it", async () => {
+test("messages: an old copy that still sends gets 403 off and nothing is read or stored, even with the switch on", async () => {
   const env = onEnv();
-  const r = await sendMsgs(mbody(env.changed, [msg(1), msg(2)]), env);
-  assert.deepEqual([r.status, await r.json()], [200, { stored: 2 }]);
-  const id = await rowFor(1);
-  assert.equal(env.DB.messages.size, 2);
-  const first = env.DB.messages.get(id + "|" + mid(1));
-  assert.deepEqual([first.install_id, first.text, first.pick, first.shown, first.used, first.effort, first.category, first.source],
-    [id, "please fix my parser 1", "sonnet", "sonnet", "opus", "medium", "debugging", "code"]);
-  assert.ok(Math.abs(first.t - Date.now() / 1000) < 5);
-  first.t -= 1000;
-  const kept = first.t;
-  assert.equal((await sendMsgs(mbody(env.changed, [msg(1, { text: "edited", pick: null })]), env)).status, 200);
-  assert.equal(env.DB.messages.size, 2, "same install and id: replaced, never doubled");
-  assert.deepEqual([env.DB.messages.get(id + "|" + mid(1)).text, env.DB.messages.get(id + "|" + mid(1)).pick, env.DB.messages.get(id + "|" + mid(1)).t],
-    ["edited", null, kept]);
-  assert.equal((await sendMsgs(mbody(env.changed), env, { i: 2 })).status, 200);
-  assert.equal(env.DB.messages.size, 3, "another install has its own rows");
-  assert.equal(env.DB.batches.size + env.DB.savings.size, 0, "the other tables are not touched");
-});
-test("messages: the same id twice in one post is kept once", async () => {
-  const env = onEnv();
-  const r = await sendMsgs(mbody(env.changed, [msg(1), msg(1, { text: "later" })]), env);
-  assert.deepEqual(await r.json(), { stored: 1 });
-  assert.equal([...env.DB.messages.values()][0].text, "later");
-});
-test("messages: the edges pass: 50 items, 2000 characters, no model words, the three sources", async () => {
-  const env = onEnv();
-  const items = Array.from({ length: 50 }, (_, k) => msg(k + 1, { source: ["code", "web", "desktop"][k % 3], text: "x".repeat(2000),
-    pick: null, shown: null, used: null, effort: null, category: null }));
-  assert.equal((await sendMsgs(mbody(env.changed, items), env)).status, 200);
-  assert.equal(env.DB.messages.size, 50);
-  assert.equal((await sendMsgs(mbody(env.changed, [msg(60, { pick: "a".repeat(40) + "" })]), env)).status, 200);
-});
-test("messages: unknown fields, text where none belongs, wrong types and bad values are refused, nothing stored", async () => {
-  const E = 5;
-  const bad = [
-    { ...mbody(E), install_id: UUID(1) }, { ...mbody(E), note: "hi" }, { version: "1", epoch: E }, { epoch: E, messages: [msg()] },
-    { ...mbody(E), version: "a b" }, { ...mbody(E), version: 4 }, { ...mbody(E), epoch: "5" }, { ...mbody(E), epoch: 1.5 }, { ...mbody(E), epoch: -1 },
-    mbody(E, []), mbody(E, "x"), mbody(E, [null]), mbody(E, [[]]), mbody(E, Array.from({ length: 51 }, (_, k) => msg(k + 1))),
-    mbody(E, [{ ...msg(), reply: "hello" }]), mbody(E, [{ ...msg(), name: "A" }]), mbody(E, [(({ category, ...r }) => r)(msg())]),
-    mbody(E, [msg(1, { id: "abc" })]), mbody(E, [msg(1, { id: "A".repeat(32) })]), mbody(E, [msg(1, { id: 5 })]),
-    mbody(E, [msg(1, { at: "now" })]), mbody(E, [msg(1, { at: 1.5 })]), mbody(E, [msg(1, { at: 5 })]),
-    mbody(E, [msg(1, { at: Math.floor(Date.now() / 1000) + 2 * 86400 })]),
-    mbody(E, [msg(1, { source: "mail" })]), mbody(E, [msg(1, { source: null })]),
-    mbody(E, [msg(1, { text: "" })]), mbody(E, [msg(1, { text: "x".repeat(2001) })]), mbody(E, [msg(1, { text: 5 })]), mbody(E, [msg(1, { text: null })]),
-    mbody(E, [msg(1, { pick: "a".repeat(41) })]), mbody(E, [msg(1, { shown: "Opus" })]), mbody(E, [msg(1, { used: "my secret text" + "!" })]),
-    mbody(E, [msg(1, { effort: "" })]), mbody(E, [msg(1, { category: 5 })]), mbody(E, [msg(1, { pick: undefined })]),
-  ];
-  for (const body of bad) {
-    const env = onEnv();
-    const b = JSON.parse(JSON.stringify(body));
-    if ("epoch" in b && b.epoch === E) b.epoch = env.changed;
-    const r = await sendMsgs(b, env);
-    assert.equal(r.status, 400, JSON.stringify(body).slice(0, 140));
-    assert.equal(env.DB.messages.size, 0);
-  }
-  const env = onEnv();
-  assert.equal((await sendMsgs(null, env, { raw: "{ nope" })).status, 400);
-  assert.equal(validateMessages(mbody(E, [msg(1, { text: "x".repeat(2000) })])).ok, true);
-});
-test("messages: only a friend: the owner's key gets 403, no or wrong proof and cancelled invites get 401, nothing stored", async () => {
-  const env = onEnv();
-  assert.equal((await sendMsgs(mbody(env.changed), env, owner)).status, 403);
-  assert.equal((await sendMsgs(mbody(env.changed), env, { proof: null })).status, 401);
-  assert.equal((await sendMsgs(mbody(env.changed), env, { proof: await sign(activation(1), otherKeys) })).status, 401);
-  assert.equal((await sendMsgs(mbody(env.changed), env, { proof: await sign({ ...activation(1), kind: "check" }) })).status, 401);
-  const cancelled = onEnv({}, { cancelled: [1] });
-  assert.equal((await sendMsgs(mbody(cancelled.changed), cancelled)).status, 401);
-  assert.equal(env.DB.messages.size + cancelled.DB.messages.size, 0);
-});
-test("messages: off when there is no setting, it is off, or the epoch is not the switch's: 403 off, nothing stored", async () => {
-  const cases = [
-    (e) => { e.INVITES.setting = null; },
-    (e) => { e.INVITES.setting = { v: "off", changed: e.changed }; },
-    (e) => { e.changed -= 1; },                       // an older switch-on
-    (e) => { e.changed += 1; },
-    (e) => { e.INVITES.settingFails = true; },         // fail closed
-    (e) => { e.INVITES.setting = { v: "maybe", changed: e.changed }; },
-    (e) => { e.INVITES.setting = { v: "on", changed: "soon" }; },
-  ];
-  for (const change of cases) {
-    const env = onEnv();
-    change(env);
-    const r = await sendMsgs(mbody(env.changed), env);
-    assert.deepEqual([r.status, await r.json()], [403, { error: "off" }]);
-    assert.equal(env.DB.messages.size, 0);
-    assert.equal(env.DB.writes, 0);
-  }
-  const old = onEnv();
-  old.INVITES.setting = { v: "on", changed: NOW_MS() - 30 * 86400e3 };           // on for 30 days: still on, no end
-  assert.equal((await sendMsgs(mbody(old.INVITES.setting.changed), old)).status, 200);
-});
-test("messages: 400 new rows an install a day, then 429; replacing rows and other installs still work", async () => {
-  const env = onEnv();
-  const id = await rowFor(1);
-  const t = Math.floor(Date.now() / 1000);
-  for (let k = 1; k <= MSG_PER_DAY - 1; k++) env.DB.messages.set(id + "|" + mid(1000 + k), { install_id: id, id: mid(1000 + k), t: t - 10 });
-  assert.equal((await sendMsgs(mbody(env.changed, [msg(1)]), env)).status, 200);      // the 400th
-  const writes = env.DB.writes;
-  const r = await sendMsgs(mbody(env.changed, [msg(2)]), env);
-  assert.deepEqual([r.status, env.DB.writes, env.DB.messages.size], [429, writes, MSG_PER_DAY]);
-  assert.equal((await sendMsgs(mbody(env.changed, [msg(1, { text: "again" })]), env)).status, 200, "a replace is not new");
-  assert.equal((await sendMsgs(mbody(env.changed, [msg(1), msg(3)]), env)).status, 429, "one new one is too many");
-  assert.equal((await sendMsgs(mbody(env.changed, [msg(2)]), env, { i: 2 })).status, 200);
-  for (const m of env.DB.messages.values()) if (m.install_id === id) m.t -= 90000;       // a day later
-  assert.equal((await sendMsgs(mbody(env.changed, [msg(2)]), env)).status, 200);
-});
-test("messages: body over 256 KB is 413, GET on forget and other methods are refused, other routes are unchanged", async () => {
-  const env = onEnv();
-  assert.equal((await sendMsgs(mbody(env.changed), env, { raw: " ".repeat(257 * 1024) })).status, 413);
-  assert.equal((await sendMsgs(mbody(env.changed, [msg(1, { text: "é".repeat(2000) })]), env)).status, 200);
-  const big = Array.from({ length: 50 }, (_, k) => msg(k + 1, { text: "y".repeat(2000) }));
-  assert.equal((await sendMsgs(mbody(env.changed, big), env)).status, 200, "50 full items fit well under the limit");
+  const body = { version: "4.12", epoch: env.changed, messages: [{ id: mid(1), text: "please fix my parser" }] };
+  const r = await post("/v1/messages", body, env);
+  assert.deepEqual([r.status, await r.json()], [403, { error: "off" }]);
+  assert.deepEqual([env.DB.messages.size, env.DB.calls, env.INVITES.queries.length], [0, 0, 0]);
   for (const [path, method] of [["/v1/messages", "PUT"], ["/v1/messages", "DELETE"], ["/v1/messages/forget", "GET"]]) {
     assert.equal((await worker.fetch(new Request("https://x.test" + path, { method }), env, {})).status, 405, method + path);
   }
   assert.equal((await worker.fetch(new Request("https://x.test/v1/messages/other", { method: "POST" }), env, {})).status, 404);
-  assert.equal((await worker.fetch(new Request("https://x.test/v1/batch", { method: "POST", body: "{}" }), env, {})).status, 410);
-  assert.equal((await worker.fetch(new Request("https://x.test/v1/table"), env, {})).status, 410);
-  assert.equal((await worker.fetch(new Request("https://x.test/v1/nothing"), env, {})).status, 404);
-  assert.equal((await send(batch(), env)).status, 200, "sync still works");
-  assert.equal((await sendSavings(sbody(), env)).status, 200, "savings still works");
-  assert.equal(env.DB.messages.size, 50, "and neither touched the messages");
-});
-test("messages: the messages route never reads the other tables, and the invite database only ever sees SELECTs", async () => {
-  const env = onEnv();
-  await sendMsgs(mbody(env.changed), env);
-  assert.ok(env.INVITES.queries.every((q) => /^SELECT /.test(q)));
-  assert.ok(env.INVITES.queries.some((q) => /settings/.test(q)));
 });
 
 test("forget: a friend deletes all their own rows at any time, switch on or off; others keep theirs", async () => {
   const env = onEnv();
-  await sendMsgs(mbody(env.changed, [msg(1), msg(2), msg(3)]), env);
-  await sendMsgs(mbody(env.changed, [msg(1)]), env, { i: 2 });
+  for (const n of [1, 2, 3]) await put(env, n);
+  await put(env, 1, { i: 2 });
   env.INVITES.setting = { v: "off", changed: env.changed };
   const r = await post("/v1/messages/forget", {}, env);
   assert.deepEqual([r.status, await r.json()], [200, { deleted: 3 }]);
@@ -913,7 +779,7 @@ test("forget: a friend deletes all their own rows at any time, switch on or off;
 });
 test("forget: friends only, needs a proof, takes nothing else", async () => {
   const env = onEnv();
-  await sendMsgs(mbody(env.changed), env);
+  await put(env, 1);
   assert.equal((await post("/v1/messages/forget", {}, env, owner)).status, 403);
   assert.equal((await post("/v1/messages/forget", {}, env, { proof: null })).status, 401);
   assert.equal((await post("/v1/messages/forget", {}, env, { proof: await sign(activation(1), otherKeys) })).status, 401);
@@ -924,7 +790,7 @@ test("forget: friends only, needs a proof, takes nothing else", async () => {
 
 test("read: only the owner's key; a friend's proof, a wrong key and no key cannot read", async () => {
   const env = onEnv();
-  await sendMsgs(mbody(env.changed), env);
+  await put(env, 1);
   assert.equal((await readMsgs(env)).status, 200);
   for (const headers of [{}, { authorization: "Bearer wrong-" + "k".repeat(40) }, { authorization: "Bearer " + OWNER_KEY + "x" }, { authorization: OWNER_KEY }]) {
     assert.equal((await readMsgs(env, headers)).status, 401);
@@ -936,24 +802,11 @@ test("read: only the owner's key; a friend's proof, a wrong key and no key canno
   assert.equal((await readMsgs(mkenv({ OWNER_KEY: "short" }), { authorization: "Bearer short" })).status, 401);
   assert.equal((await readMsgs(mkenv({ OWNER_KEY: undefined }), { authorization: "Bearer undefined" })).status, 401);
 });
-test("messages: 'others' is optional; only 'pick:model' pairs of the three pickers are accepted; stored and read back", async () => {
-  const env = onEnv();
-  for (const o of ["10p:sonnet", "10p:sonnet,17p:opus", "7p:haiku,17p:opus"]) assert.equal(validateMessages(mbody(5, [msg(1, { others: o })])).ok, true, o);
-  assert.equal(validateMessages(mbody(5, [msg(1, { others: null })])).value.messages[0].others, null);
-  assert.equal(validateMessages(mbody(5, [msg(1)])).value.messages[0].others, null);
-  for (const o of ["", "10p", "10p:gpt", "9p:opus", "10p:sonnet,", "10p:sonnet,17p:opus,7p:haiku", "10p:sonnet 17p:opus", " 10p:sonnet", 5, [], {}]) {
-    assert.equal(validateMessages(mbody(5, [msg(1, { others: o })])).ok, false, String(o));
-  }
-  assert.equal((await sendMsgs(mbody(env.changed, [msg(1, { others: "10p:sonnet,17p:opus" }), msg(2)]), env)).status, 200);
-  assert.equal((await sendMsgs(mbody(env.changed, [msg(3, { others: "x" })]), env)).status, 400);
-  const rows = (await (await readMsgs(env)).json()).rows;
-  assert.equal(rows.find((r) => r.id === mid(1)).others, "10p:sonnet,17p:opus");
-  assert.equal(rows.find((r) => r.id === mid(2)).others, null);
-});
 test("read: the state and the rows, newest first, with who as the first 8 characters of the install id only", async () => {
   const env = onEnv();
-  await sendMsgs(mbody(env.changed, [msg(1), msg(2)]), env);
-  await sendMsgs(mbody(env.changed, [msg(3)]), env, { i: 2 });
+  await put(env, 1);
+  await put(env, 2);
+  await put(env, 3, { i: 2 });
   const id1 = await rowFor(1);
   env.DB.messages.get(id1 + "|" + mid(1)).t -= 500;
   const body = await (await readMsgs(env)).json();
@@ -964,15 +817,14 @@ test("read: the state and the rows, newest first, with who as the first 8 charac
   assert.equal(body.rows[2].id, mid(1), "oldest last");
   assert.equal(body.rows[2].who, id1.slice(0, 8));
   assert.ok(body.rows.every((r) => r.who.length === 8 && !("install_id" in r)));
-  assert.equal(body.rows[2].text, "please fix my parser 1");
+  assert.equal(body.rows[2].text, "t1");
   assert.ok(!JSON.stringify(body).includes(id1));
 });
 test("read: purges first: off, old epoch rows are gone before anything is given", async () => {
   const env = onEnv();
-  const id = await rowFor(1);
   const t = Math.floor(Date.now() / 1000);
-  const put = (n, tt) => env.DB.messages.set(id + "|" + mid(n), { install_id: id, id: mid(n), t: tt, at: tt, source: "code", text: "t" + n });
-  put(1, t - 100); put(2, Math.floor(env.changed / 1000) - 5);
+  await put(env, 1, { t: t - 100 });
+  await put(env, 2, { t: Math.floor(env.changed / 1000) - 5 });
   let body = await (await readMsgs(env)).json();
   assert.deepEqual(body.rows.map((r) => r.id), [mid(1)]);
   env.INVITES.setting = { v: "off", changed: env.changed };
@@ -982,7 +834,7 @@ test("read: purges first: off, old epoch rows are gone before anything is given"
 });
 test("read: when the setting cannot be read it says off, gives nothing and deletes nothing", async () => {
   const env = onEnv();
-  await sendMsgs(mbody(env.changed, [msg(1)]), env);
+  await put(env, 1);
   env.INVITES.settingFails = true;
   const body = await (await readMsgs(env)).json();
   assert.deepEqual(body, { state: "off", rows: [] });
@@ -991,20 +843,20 @@ test("read: when the setting cannot be read it says off, gives nothing and delet
 
 test("purge: switch off deletes every row, the old epoch rows go and rows are never deleted by age", async () => {
   const env = onEnv();
-  const id = await rowFor(1);
   const t = Math.floor(Date.now() / 1000);
-  const put = (n, tt) => env.DB.messages.set(id + "|" + mid(n), { install_id: id, id: mid(n), t: tt });
-  put(1, t - 100); put(2, Math.floor(env.changed / 1000) - 1);
+  await put(env, 1, { t: t - 100 });
+  await put(env, 2, { t: Math.floor(env.changed / 1000) - 1 });
   await purgeMessages(env);
   assert.deepEqual([...env.DB.messages.values()].map((m) => m.id), [mid(1)], "before the switch-on goes");
   env.INVITES.setting = { v: "on", changed: NOW_MS() - 40 * 86400e3 };       // on for 40 days
-  put(3, t - 20 * 86400); put(4, t - 39 * 86400);
+  await put(env, 3, { t: t - 20 * 86400 });
+  await put(env, 4, { t: t - 39 * 86400 });
   await purgeMessages(env);
   assert.deepEqual([...env.DB.messages.values()].map((m) => m.id).sort(), [mid(1), mid(3), mid(4)].sort(), "old rows after the switch-on stay");
   env.INVITES.setting = { v: "off", changed: NOW_MS() };
   await purgeMessages(env);
   assert.equal(env.DB.messages.size, 0);
-  put(5, t);
+  await put(env, 5, { t });
   env.INVITES.setting = null;
   await purgeMessages(env);
   assert.equal(env.DB.messages.size, 0);

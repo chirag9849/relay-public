@@ -48,8 +48,8 @@ export function readSwitch(configText: string | null | undefined, optInText?: st
   try {
     const cfg = JSON.parse(configText) as Record<string, unknown>
     const fa = cfg?.free_answer as Record<string, unknown> | undefined
-    const port = Number.isInteger(cfg?.port) && (cfg.port as number) > 0 && (cfg.port as number) < 65536
-      ? (cfg.port as number) : DEFAULT_PORT
+    const p = (cfg?.server as Record<string, unknown> | undefined)?.port
+    const port = Number.isInteger(p) && (p as number) > 0 && (p as number) < 65536 ? (p as number) : DEFAULT_PORT
     const maxChars = Number.isInteger(fa?.max_chars) && (fa!.max_chars as number) > 0
       ? (fa!.max_chars as number) : DEFAULT_MAX_CHARS
     return { enabled: fa?.enabled === true || optedIn, port, maxChars }

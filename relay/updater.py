@@ -26,6 +26,7 @@ import base64
 import contextlib
 import hashlib
 import hmac
+import http.client
 import importlib.util
 import io
 import json
@@ -82,14 +83,14 @@ def _platform_fields(platform: str | None = None) -> dict:
     return {"platform": "mac"} if (platform or PLATFORM) == "mac" else {}
 
 
-def _load_activation():
-    spec = importlib.util.spec_from_file_location("_relay_activation_for_updater", HERE / "activation.py")
+def _load(name: str):
+    spec = importlib.util.spec_from_file_location(f"_relay_{name}_for_updater", HERE / f"{name}.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-activation = _load_activation()
+activation = _load("activation")
 clock = time.time                                   # tests move it
 
 
@@ -196,18 +197,22 @@ def notice_once(folder=None, data=None, every_s: float = NOTICE_EVERY_S):
 
 # ---------------------------------------------------------------- fetching and checking the pack
 
-def update_url(policy: dict) -> str:
-    return urljoin(policy["url"], "update")
-
-
-def fetch(policy: dict, token: dict, timeout: float = TIMEOUT_S):
-    """Ask for the newest pack. The service answers {manifest: {payload, sig}, pack: base64} to an activated PC."""
+def fetch(policy: dict, token: dict, timeout: float = TIMEOUT_S, page: str = "update", progress=None):
+    """Ask for the newest pack (or, page "extras", the owner's admin file). The service answers
+    {manifest: {payload, sig}, pack: base64} to an activated PC."""
     request = urllib.request.Request(
-        update_url(policy), data=json.dumps({"invite": token["invite"], "pc": token["pc"], **_platform_fields()}).encode("utf-8"),
+        urljoin(policy["url"], page), data=json.dumps({"invite": token["invite"], "pc": token["pc"], **_platform_fields()}).encode("utf-8"),
         method="POST", headers={"Content-Type": "application/json", "User-Agent": "Relay-Update/1"})
     try:
         with urllib.request.urlopen(request, timeout=timeout) as reply:
-            raw = reply.read(MAX_REPLY + 1)
+            if progress is None:
+                raw = reply.read(MAX_REPLY + 1)
+            else:                        # in pieces, saying how far it is (percent)
+                total, raw = int(reply.headers.get("Content-Length") or 0), b""
+                while len(raw) <= MAX_REPLY and (piece := reply.read(8192)):
+                    raw += piece
+                    if total:
+                        progress(min(len(raw) * 100 // total, 100))
     except urllib.error.HTTPError as err:
         try:
             words = activation._plain(json.loads(err.read(64 * 1024)).get("error"))
@@ -215,7 +220,7 @@ def fetch(policy: dict, token: dict, timeout: float = TIMEOUT_S):
             words = ""
         err.close()
         raise UpdateError(words or "The update service is not ready. Try again later.") from None
-    except OSError:
+    except (OSError, http.client.HTTPException):   # the second: a download cut off half way
         raise UpdateError("Could not reach the update service. Check your internet connection and try again.") from None
     if len(raw) > MAX_REPLY:
         raise UpdateError("The update service sent something too big, so nothing was installed.")
@@ -225,13 +230,13 @@ def fetch(policy: dict, token: dict, timeout: float = TIMEOUT_S):
         raise UpdateError("The update service sent an answer that does not make sense, so nothing was installed.") from None
 
 
-def verify_reply(policy: dict, reply) -> tuple[dict, bytes]:
+def verify_reply(policy: dict, reply, kind: str = "pack") -> tuple[dict, bytes]:
     """(the signed description, the pack's bytes), or UpdateError. Everything the owner's signature covers is
     checked here: that he signed it, that it is a pack, and that these very bytes are the ones he signed."""
     refused = "The update did not check out (it is not signed by the person who invited you), so nothing was installed."
     manifest = reply.get("manifest") if isinstance(reply, dict) else None
     body = activation.signed_body(policy, manifest)
-    if (body is None or body.get("v") != 1 or body.get("kind") != "pack" or not valid_version(body.get("version"))
+    if (body is None or body.get("v") != 1 or body.get("kind") != kind or not valid_version(body.get("version"))
             or not isinstance(body.get("sha256"), str) or not SHA_RE.fullmatch(body["sha256"])
             or not isinstance(body.get("notes"), str) or len(body["notes"]) > MAX_NOTES):
         raise UpdateError(refused)
@@ -248,9 +253,9 @@ def verify_reply(policy: dict, reply) -> tuple[dict, bytes]:
     return body, packed
 
 
-def unpack(packed: bytes, dest: Path, version: str, platform: str | None = None) -> Path:
-    """Write the zip into dest, only if every name stays inside RelayPack\\ and the sizes are sane. Returns the
-    RelayPack folder. Files are written one by one, never with extractall."""
+def unzip(packed: bytes, dest: Path, root_name: str) -> None:
+    """Write the zip into dest, only if every name stays inside root_name and the sizes are sane. Files are written one
+    by one, never with extractall."""
     try:
         zf = zipfile.ZipFile(io.BytesIO(packed))
     except zipfile.BadZipFile:
@@ -259,7 +264,6 @@ def unpack(packed: bytes, dest: Path, version: str, platform: str | None = None)
     if not infos or len(infos) > MAX_FILES or sum(i.file_size for i in infos) > MAX_UNPACKED:
         raise UpdateError("The update has an odd shape (too many or too large files), so nothing was installed.")
     root = dest.resolve()
-    root_name = pack_root(platform)
     for info in zf.infolist():
         name = info.filename
         parts = (name[:-1] if info.is_dir() else name).split("/")
@@ -274,6 +278,12 @@ def unpack(packed: bytes, dest: Path, version: str, platform: str | None = None)
         target.parent.mkdir(parents=True, exist_ok=True)
         with zf.open(info) as src, open(target, "wb") as out:
             shutil.copyfileobj(src, out)
+
+
+def unpack(packed: bytes, dest: Path, version: str, platform: str | None = None) -> Path:
+    """unzip() a pack and see that it is whole. Returns the RelayPack folder."""
+    root_name = pack_root(platform)
+    unzip(packed, dest, root_name)
     pack = dest / root_name
     installer = "install.sh" if root_name == MAC_PACK_ROOT else "Install-Relay.ps1"
     for need in (installer, "Relay/server.py", "Relay/activation.py", "Relay/activation_policy.json", "Relay/updater.py"):
@@ -373,6 +383,10 @@ def run_update(folder=None, data=None, *, again: bool = False, say=_say, install
         (Path(data) / NOTES_FILE).write_text(
             json.dumps({"version": version, "whats_new": plain_lines(body["notes"])}), encoding="utf-8")
     say(f"Relay is now on version {name}.")
+    with contextlib.suppress(Exception):      # admin mode (rule 288): the new pack wrote over some extras
+        note = _load("admin").refresh(folder, data)
+        if note:
+            say(note)
     lines = [line.strip() for line in body["notes"].split("\n") if line.strip()]
     if lines:
         say("What changed:")
@@ -400,6 +414,10 @@ def status(folder=None, data=None, timeout: float = activation.SHORT_TIMEOUT_S) 
     pack = offered_pack(folder, data)
     if is_newer(pack.get("version"), mine):
         out["newer"] = shown(pack["version"], pack.get("label"))
+    with contextlib.suppress(Exception):      # only on the PC whose invite is the owner's; nothing is added elsewhere
+        admin = _load("admin").view(folder, data)
+        if admin:
+            out["admin"] = admin
     return out
 
 

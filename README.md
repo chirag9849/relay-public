@@ -10,7 +10,7 @@ costs less.
 
 **Humanize.** One click under a Claude answer opens ChatGPT in a new browser tab, types a ready request to make that
 answer sound human, and sends it. You read the result there, ask for changes if you like, and click "Use in Claude" to
-bring it back. It uses your own ChatGPT account, free or paid: no API key and nothing to set up.
+bring it back. It uses your own ChatGPT account, free or paid, with nothing to set up.
 
 ![The Relay chip: every Claude model at every effort, with Relay's pick outlined in gold](assets/relay-chip.png)
 
@@ -18,16 +18,16 @@ The chip from `relay/ext`, drawn on the repo's own test page (a stand-in for cla
 cell shows how sure Relay is that the model and effort do the task well, then a relative cost (Opus at high effort is
 100). "now" marks the current setting.
 
-How well it works, measured by the author (28 and 29 November 2026): on 204 of the author's own messages, Relay picked a
-model at least as strong as needed 91.7% of the time (always choosing Opus would score 100%). Replaying one person's
-Claude Code use against default Claude settings gave an estimated saving of 49%. Both are the author's estimates; your
+How well it works, measured by the author: on 85 fresh messages (31 December 2026), Relay picked a model at least as
+strong as needed 97.6% of the time (always choosing Opus would score 100%). Replaying one person's
+November 2026 Claude Code use against default Claude settings gave an estimated saving of 49%. Both are the author's estimates; your
 numbers will differ.
 
 > Status: works on Windows 10 and 11 (the author's daily setup). macOS 13 or newer: tested on GitHub's Mac test
 > machines; not yet on a person's Mac, so treat it as new. Linux: there is no installer, but the steps under
 > "Run from source" work (checked on Linux); nothing starts at login.
 
-This is Relay 6.8, release v0.4.20. What changed in each release: `CHANGELOG.md`.
+This is Relay 7.2, release v0.4.21. What changed in each release: `CHANGELOG.md`.
 
 ## New here? Two things to know
 
@@ -39,32 +39,28 @@ This is Relay 6.8, release v0.4.20. What changed in each release: `CHANGELOG.md`
 
 You do not have to know which one to use. Relay tells you, on every message.
 
-### What is a key?
+### It runs on your own Claude
 
-A key is like a password that lets Relay ask Anthropic which model fits your message. It is separate from your Claude
-plan. It costs a few paise (very small coins) per message, and Relay stops at Rs 300 a month. The Windows setup window
-shows you step by step how to get one.
+To choose a model, Relay asks your own Claude a short question, through a copy of Claude Code that runs hidden on your
+computer. On Claude Pro, 15,000 messages use about 1% of your week. You will run out of things to say first.
+(This is the author's estimate.) There is no separate bill. At your plan's limit Relay makes its own
+simple guess until the limit resets.
 
 ## What it needs
 
-- **Claude Code**, installed and signed in.
+- **A paid Claude plan** (Pro, Max, Team or Enterprise) and **Claude Code**, signed in to it. The Free plan does not
+  include Claude Code.
 - **Python 3.12 or newer.** Relay uses only Python's standard library, so there is nothing to `pip install`.
   - Windows: the installer (the setup file or the zip) accepts Python 3.11 or newer and offers to install Python with
     winget if it is missing.
   - macOS: Apple's own `/usr/bin/python3` is too old. Install Python from https://www.python.org/downloads/macos/ or run
     `brew install python@3.13`.
-- **Your own Anthropic API key**, with credit on the account. Make the key at
-  https://platform.claude.com/keys/api-keys ("Create key"). Add credit at https://platform.claude.com/spending/billing
-  ("Buy credits", at least 5 US dollars); a new account has no free credit. Relay uses the key for one small Haiku
-  question per message to pick the model. A monthly cap stops it at about Rs 300 (about US$3.40); you can change the cap in
-  `relay/config.json` under `api_budget`. Without a key Relay still works, using its built-in rules only. The Windows
-  installer asks for a key and tests it (the zip's README.txt calls the key required); from source you can leave it out.
-- Optional: Ollama (https://ollama.com) for free local answers, and a free API key from Groq for the free cloud tier.
+- Optional: Ollama (https://ollama.com) for free local answers, and a free Groq key for the free cloud tier.
 
 ## What it sends, and to whom
 
-- Your messages go only to the services you already use: Anthropic (with your key) and, if you add its key, the free
-  provider Groq. The offload uses free models only; it never calls a paid model.
+- Your messages go only to the services you already use: Anthropic (under your own Claude account) and, if you
+  add a free Groq key, Groq. The offload uses free models only; it never calls a paid model.
 - Humanize, only when you click it, sends the text you chose to your own ChatGPT account (OpenAI).
 - Text that looks sensitive (ID numbers, card or bank numbers, keys, phone numbers, addresses, health details) is never
   sent to the free cloud providers.
@@ -82,9 +78,7 @@ cd relay
 bash relay-pack/mac/install.sh
 ```
 
-The installer asks for your API key (see "What is a key?" above). Typing is hidden, and the key is stored in your login
-Keychain, not in a file. The installer then:
-copies Relay to `~/Library/Application Support/Relay`, adds Relay's hooks and tools to Claude Code, starts a small
+The installer helps you sign in to Claude Code. Then it copies Relay to `~/Library/Application Support/Relay`, adds Relay's hooks and tools to Claude Code, starts a small
 background server at login (a LaunchAgent), and builds a **Relay** app in `~/Applications` (status, pause, checks).
 It never asks for your administrator password. If `/usr/local/bin` is writable it also links the `relay` command there
 (otherwise into `~/.local/bin`); add `--no-link` to skip that. Run `bash relay-pack/mac/install.sh --help` for every option.
@@ -94,8 +88,6 @@ agents and skills); Relay works without them.
 What macOS may show you:
 - **"Background items added"**: this is Relay's server starting at login. You can switch it off in System Settings >
   General > Login Items.
-- **Usually no Keychain prompt**: the installer stores the key so Relay can read it. If macOS does ask, choose
-  "Always Allow" (see `relay-pack/mac/README-mac.md`).
 - **"Install Relay.command cannot be opened"** if you double-click the installer from a download. The Mac installer is
   not signed by Apple, so macOS stops it. On macOS 15 and newer: **System Settings > Privacy & Security > Open Anyway**
   (on 13 and 14: right-click it and choose Open). Or run `bash install.sh` in Terminal as above.
@@ -114,8 +106,8 @@ Check it: `bash "$HOME/Library/Application Support/Relay/check.sh"`. Remove it:
 2. Double-click it.
 3. Follow the window, one page at a time.
 
-The window explains the three Claude models. It shows you step by step how to get an Anthropic key, and it tests the
-key. It installs what is missing (Python and the other tools), and it asks you first. It ends on a large green tick with
+The window explains the three Claude models and helps you sign in to Claude. It installs what is missing (Claude Code,
+Python and the other tools), and it asks you first. It ends on a large green tick with
 the words "Relay is installed". No PIN or invite is needed in the public edition.
 
 **Windows may show "Windows protected your PC".** This is because the file is not signed with a paid certificate. Click
@@ -125,7 +117,7 @@ If Smart App Control is On, Windows blocks the setup and there is no "Run anyway
 in "Run from source" below.
 
 **The second way is the zip.** Download `RelayPack-public.zip` from the same page, unzip it and run `Install-Relay.cmd`.
-It checks Python and your key, sets everything up and puts a Relay icon on the Desktop. No PIN or invite is needed: the
+It checks Python and Claude Code, sets everything up and puts a Relay icon on the Desktop. No PIN or invite is needed: the
 public pack runs in open mode. The installer scripts themselves are in `relay-pack/src/` if you want to read them first.
 
 ## Run from source (Windows, or Linux)
@@ -135,8 +127,8 @@ In `cmd` on Windows (on Linux use `python3`, `$HOME` and `/` paths), from the fo
 1. Clone this repo.
 2. Optional: copy `relay\config.local.example.json` to `relay\config.local.json` and keep only the lines you need (it
    explains each one). That file is git-ignored.
-3. Put your key in the user environment variable `RELAY_ANTHROPIC_API_KEY` (System Properties > Environment Variables,
-   or `setx RELAY_ANTHROPIC_API_KEY <your key>`). Relay never reads `ANTHROPIC_API_KEY`.
+3. Install Claude Code and sign in to it. In `relay\config.local.json`, set `"smart_router": {"plan": true}`, so Relay
+   uses your Claude plan.
 4. Register the hooks, the Code-tab add-on and the MCP server in Claude Code (use your own python.exe path):
    ```
    python relay-pack\src\relay_setup.py settings-add --settings "%USERPROFILE%\.claude\settings.json" --python "C:\path\to\python.exe" --relay "%CD%\relay" --backup
@@ -152,7 +144,7 @@ In `cmd` on Windows (on Linux use `python3`, `$HOME` and `/` paths), from the fo
 ## Browser extension (claude.ai)
 
 The extension in `relay/ext/` shows Relay's pick next to the message box on claude.ai and, only when you click, switches
-the page's own model picker. It never sends a message to Claude. It needs the Relay server running (step 5 or an installer).
+the page's own model picker. It sends nothing to Claude, except a humanized answer when you click "Use in Claude". It needs the Relay server running (step 5 or an installer).
 It may also open chatgpt.com, and uses it only when you click Humanize: there it types the request and sends it.
 In Chrome, Edge or Brave: open `chrome://extensions`, switch on Developer mode, choose "Load unpacked" and pick the
 `relay/ext` folder.

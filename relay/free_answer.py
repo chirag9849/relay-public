@@ -255,8 +255,8 @@ def kind_of(typed: str, pasted: str, s: dict | None = None) -> tuple[str | None,
 def classify(typed: str, pasted: str = "", first: bool = True, attachments: int = 0, files: int = 0,
              surface: str = "extension", cfg: dict | None = None, privacy: str | None = None,
              gate=None, pasted_chars: int = 0) -> tuple[str | None, str]:
-    """(kind, "") when the draft may get a free answer, else (None, reason code). No switch, key or store checks:
-    the replay (eval/free_answer_replay.py) uses this on his past messages. gate: offload.gate by default."""
+    """(kind, "") when the draft may get a free answer, else (None, reason code). No switch, key or store checks.
+    gate: offload.gate by default."""
     import learning
     s = settings(cfg)
     typed = typed if isinstance(typed, str) else ""

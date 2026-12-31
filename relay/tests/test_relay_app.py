@@ -5,14 +5,16 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 RELAY = Path(__file__).resolve().parent.parent
 _hidden = importlib.util.spec_from_file_location("_hidden_desktop", Path(__file__).resolve().parent / "hidden_desktop.py")
 hidden_desktop = importlib.util.module_from_spec(_hidden)
 _hidden.loader.exec_module(hidden_desktop)
-CHECKS = [("python", "OK", "found"), ("key", "NOT TESTED", "saved"), ("server", "OK", "answers"), ("hooks", "OK", "in settings"),
+CHECKS = [("python", "OK", "found"), ("plan", "NOT TESTED", "could not check Claude Code."), ("server", "OK", "answers"), ("hooks", "OK", "in settings"),
           ("activation", "OK", "activated."), ("extension", "NOT YET", "not loaded in the browser yet."),
           ("tools", "NOT YET", "missing: uv"), ("profile", "OK", "saved")]
 
@@ -86,11 +88,87 @@ class RelayAppTests(unittest.TestCase):
         self.friend(newer="4.22")
         got = self.shot()["texts"]
         for t in ("Relay is working", "Activated on this PC", "[Pause]", "Version 4.22 is ready", "You have 4.21", "[Update]",
-                  "Anthropic key", "Saved. Press Check again to test it.", "[Change]", "[Fix]", "Browser extension", "2 to finish.", "[Show]"):
+                  "Claude plan", "Could not check Claude Code.", "[Fix]", "Browser extension", "2 left to set up.", "[Show]"):
             self.assertIn(t, got)
         self.assertNotIn("Connected", got)      # finished rows are folded away until he asks
         self.assertIn("Missing: uv. Run the setup.", got)
         self.assertEqual(self.calls(), ["json=True key=False only="])
+
+    def startup(self):
+        """A made-up startup_app.py: off until the button was pressed (nothing of this computer is read)."""
+        (self.dir / "startup_app.py").write_text(
+            "import json, sys\n"
+            "off = {'line': 'Claude no longer starts with your PC. Relay is set up to work with it.', 'button': 'Turn it back on'}\n"
+            "on = {'line': 'Done. Claude starts with your PC.', 'done': True}\n"
+            "print(json.dumps(on if 'on' in sys.argv else off))\n", encoding="utf-8")
+
+    def test_a_start_that_was_removed_is_said_on_top_and_one_click_sets_it_back(self):
+        self.friend()
+        self.startup()
+        line = "Claude no longer starts with your PC. Relay is set up to work with it."
+        got = self.shot()["texts"]
+        i = got.index(line)
+        self.assertEqual(got[i:i + 3], [line, "[Turn it back on]", "[Not now]"])
+        self.assertLess(i, got.index("Relay is working"))      # on top
+        got = self.shot("StartFix")["texts"]
+        i = got.index("Done. Claude starts with your PC.")
+        self.assertEqual(got[i + 1], "[Close]")
+        self.assertNotIn("[Not now]", got)
+        self.assertNotIn("[Not now]", self.shot("StartLater")["texts"])
+
+    def admin(self, on):
+        """A stand-in admin.py that records what it was given; the status says admin only after it ran."""
+        state = {"password": on, "on": on, "parts": [{"name": "Part A", "on": True}] if on else [],
+                 "link": "https://example.invalid/s" if on else ""}
+        self.friend(admin=state)
+
+    def stub_admin(self, code):
+        (self.dir / "admin.py").write_text(
+            "import json, sys, time, pathlib\n"
+            "d = pathlib.Path(__file__).parent\n"
+            "(d / 'admin_seen.json').write_text(json.dumps({'argv': sys.argv, 'stdin': sys.stdin.buffer.read().decode('utf-8-sig')}))\n"
+            "log = pathlib.Path(sys.argv[sys.argv.index('--log') + 1])\n"
+            "log.write_text('Downloading your admin files...\\n##40\\n', encoding='utf-8')\n"
+            "time.sleep(6)\n"
+            "with log.open('a', encoding='utf-8') as f: f.write('##100\\nAdmin mode is on.\\n' if %d == 0 else 'It was cut. Try again.\\n')\n"
+            "raise SystemExit(%d)\n" % (code, code), encoding="utf-8")
+
+    def test_admin_a_friend_sees_nothing(self):
+        self.friend()
+        got = self.shot("AdminKeys")
+        self.assertFalse(got["adminKeys"], "no key handler at all")
+        for t in ("Admin mode", "[Unlock]", "Choose a password"):
+            self.assertNotIn(t, got["texts"])
+
+    def test_admin_the_box_shows_only_after_the_keys(self):
+        self.admin(False)
+        got = self.shot()
+        self.assertTrue(got["adminKeys"])
+        self.assertNotIn("Admin mode", got["texts"])
+        got = self.shot("AdminKeys")["texts"]
+        for t in ("Admin mode", "Choose a password", "Type it again", "[Unlock]"):
+            self.assertIn(t, got)
+
+    def test_admin_progress_and_a_cut_download_and_the_password_only_on_stdin(self):
+        self.admin(False)
+        self.stub_admin(3)
+        env = {"RELAY_TEST_ADMIN_PASS": "correct horse"}
+        got = self.shot("AdminKeys,AdminGo&", env)["texts"]        # the picture while it runs
+        self.assertIn("Downloading your admin files...", got)
+        got = self.shot("AdminKeys,AdminGo", env)["texts"]
+        self.assertIn("It was cut. Try again.", got)
+        self.assertIn("[Try again]", got)
+        seen = json.loads((self.dir / "admin_seen.json").read_text())
+        self.assertEqual(seen["stdin"].split(), ["correct", "horse", "correct", "horse"])
+        self.assertNotIn("horse", " ".join(seen["argv"]))
+
+    def test_admin_on_lists_the_extras_with_the_link_and_turn_off(self):
+        self.admin(True)
+        got = self.shot("AdminKeys,AdminLink")
+        for t in ("Part A: on", "[Open your savings page]", "[Turn off admin mode]"):
+            self.assertIn(t, got["texts"])
+        self.assertNotIn("[Unlock]", got["texts"])
+        self.assertEqual(got["opened"], ["https://example.invalid/s"])
 
     def test_show_opens_the_finished_rows(self):
         self.friend()
@@ -98,20 +176,20 @@ class RelayAppTests(unittest.TestCase):
         self.assertIn("Connected", got)
         self.assertIn("[Hide]", got)
 
-    def test_a_working_key_can_be_changed(self):
-        self.checks([(i, "OK" if i == "key" else s, n) for i, s, n in CHECKS])
+    def test_a_plan_that_is_missing_has_a_fix_button_and_a_working_one_is_folded_away(self):
+        self.checks([(i, "NOT YET" if i == "plan" else s, n) for i, s, n in CHECKS])
         got = self.shot()["texts"]
-        self.assertIn("Tested", got)
-        self.assertIn("[Change]", got)
-        self.assertEqual(got.count("[Change]"), 1)
-        self.assertNotIn("Not tested", got)
+        self.assertIn("Relay needs attention", got)
+        self.assertNotIn("Anthropic key", got)
+        self.checks([(i, "OK" if i == "plan" else s, n) for i, s, n in CHECKS])
+        self.assertNotIn("Claude plan", self.shot()["texts"])
 
-    def test_check_again_tests_the_key(self):
+    def test_check_again_reads_the_list_again(self):
         self.friend()
         got = self.shot("Again")["texts"]
         self.assertIn("You have the newest version.", got)
         self.assertNotIn("[Update]", got)
-        self.assertEqual(self.calls()[-1], "json=True key=True only=")
+        self.assertEqual(self.calls()[-1], "json=True key=False only=")
 
     def test_pause_and_start_go_through_pause_py(self):
         self.friend()
@@ -167,6 +245,16 @@ class RelayAppTests(unittest.TestCase):
         self.assertTrue((self.dir / "started.txt").exists(), "the window started the server")
         self.assertIn("Relay is working", got["texts"])
         self.assertEqual(len(self.calls()), 2)
+
+    def test_opening_it_after_close_relay_starts_relay_again(self):
+        # "Close Relay" on the icon left pause.json marked closed; this stand-in lifts it as the real server's start does
+        (self.dir / "data/pause.json").write_text('{"paused": true, "until": null, "closed": true}', encoding="utf-8")
+        (self.dir / "server.py").write_text(
+            "import pause, pathlib\nd = pathlib.Path(__file__).parent\npause.reopen(d / 'data')\n"
+            "(d / 'started.txt').touch()\n", encoding="ascii")
+        got = self.shot()
+        self.assertTrue((self.dir / "started.txt").exists(), "the window started the server")
+        self.assertIn("Relay is working", got["texts"])
 
     def test_a_copy_without_the_invite_service_has_no_version_card(self):
         got = self.shot()["texts"]
@@ -280,7 +368,7 @@ class RelayAppTests(unittest.TestCase):
     def test_the_free_models_card_shows_off_and_what_it_can_do(self):
         self.free()
         got = self.shot()["texts"]
-        for t in ("Free models", "Off", "[Switch on]", "[Change the Groq key]", "Claude does side tasks itself."):
+        for t in ("Free models", "Off", "[Switch on]", "[Change the Groq key]", "Claude does the small jobs itself."):
             self.assertIn(t, got)
         self.assertNotIn("Free models: off (optional)", got)          # the check row is not repeated under the card
         self.assertEqual(self.relay_calls(), ["free status", "offload status"])   # the owner's copy keeps the offload switch
@@ -290,7 +378,7 @@ class RelayAppTests(unittest.TestCase):
         self.free()
         got = self.shot("FreeToggle")["texts"]
         self.assertEqual(self.relay_calls(), ["free status", "offload status", "offload on", "offload status"])
-        for t in ("On", "[Switch off]", "Today: 3 tasks, 1,200 tokens kept off Claude"):
+        for t in ("On", "[Switch off]", "Today: 3 tasks done free, saving Claude 1,200 tokens"):
             self.assertIn(t, got)
 
     @unittest.skipUnless(_owner_build(), OWNER_ONLY)
@@ -396,7 +484,7 @@ class RelayAppTests(unittest.TestCase):
             "else:\n"
             "    print(json.dumps({'ok': True, 'copied': True, 'steps': ['open', '1. Turn on Developer mode.']}))\n", encoding="ascii")
         got = self.shot("Browser:brave|Default")
-        for what in ("Brave - Work", "Edge", "Seen", "Not yet", "Add again", "<TextBox BrowserSteps>"):
+        for what in ("Brave - Work", "Edge", "Added", "Not yet", "Add again", "<TextBox BrowserSteps>"):
             self.assertIn((what, "shown"), self.measured(got))
 
     def test_an_update_while_it_runs_can_be_read(self):
@@ -427,6 +515,82 @@ class RelayAppTests(unittest.TestCase):
         t = (RELAY / "Start-RelayApp.vbs").read_text(encoding="ascii")
         self.assertIn("%WINDIR%", t)
         self.assertNotIn(":\\", t)
+
+
+@unittest.skipUnless(os.name == "nt", "Windows only")
+class PlanCardTests(unittest.TestCase):
+    """The Picks card against a stand-in server on a spare port: never the real one."""
+    setUp, checks, shot = RelayAppTests.setUp, RelayAppTests.checks, RelayAppTests.shot
+
+    def serve(self, plan):
+        state = {"plan": plan, "posts": []}
+
+        class Handler(BaseHTTPRequestHandler):
+            def reply(self, data):
+                body = json.dumps(data).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                self.reply({"plan": state["plan"]})
+
+            def do_POST(self):
+                got = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                state["posts"].append((self.path, got, self.headers.get("Origin")))
+                if self.path == "/api/plan":
+                    state["plan"] = {**state["plan"], "on": got["on"], "text": "Relay is using your API key to choose models"}
+                self.reply(got)
+
+            def log_message(self, *a):
+                pass
+
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        shutil.copy(RELAY / "config_file.py", self.dir / "config_file.py")
+        (self.dir / "config.json").write_text(json.dumps({"server": {"port": httpd.server_address[1]}}), encoding="utf-8")
+        return state
+
+    def test_the_card_says_how_picks_are_made(self):
+        self.serve({"on": True, "state": "ready", "until": None, "has_key": True, "text": "Relay is using your Claude plan to choose models",
+                    "button": "Sign in with another account", "email": "a@example.com"})
+        got = self.shot()["texts"]
+        for t in ("Relay is using your Claude plan to choose models", "a@example.com", "[Sign in with another account]", "[Use API key]"):
+            self.assertIn(t, got)
+
+    def test_the_sign_in_button_asks_the_server(self):
+        state = self.serve({"on": True, "state": "signed_out", "until": None, "has_key": False,
+                            "text": "Sign in to Claude Code first", "button": "Sign in to Claude"})
+        got = self.shot("PlanSign")["texts"]
+        self.assertEqual([p[0] for p in state["posts"]], ["/api/signin"])
+        self.assertIn("[Sign in to Claude]", got)
+
+    def test_off_without_a_key_still_shows_use_my_plan(self):
+        self.serve({"on": False, "state": "off", "until": None, "has_key": False, "text": "Relay is choosing models by itself, in a simpler way"})
+        self.assertIn("[Use my plan]", self.shot()["texts"])
+
+    def test_one_button_switches_between_plan_and_key(self):
+        state = self.serve({"on": True, "state": "ready", "until": None, "has_key": True, "text": "Relay is using your Claude plan to choose models"})
+        got = self.shot("PlanSwitch")["texts"]
+        self.assertEqual(state["posts"], [("/api/plan", {"on": False}, None)])
+        self.assertIn("Relay is using your API key to choose models", got)
+        self.assertIn("[Use my plan]", got)
+
+
+    def test_without_a_key_on_the_plan_there_is_no_switch_and_no_paid_test(self):
+        self.serve({"on": True, "state": "ready", "until": None, "has_key": False, "text": "Relay is using your Claude plan to choose models"})
+        cfg = json.loads((self.dir / "config.json").read_text(encoding="utf-8"))
+        (self.dir / "config.local.json").write_text(json.dumps({**cfg, "smart_router": {"plan": True}}), encoding="utf-8")
+        self.checks([("server", "OK", "answers")])
+        got = self.shot("Again")["texts"]
+        for t in ("Relay is using your Claude plan to choose models", "Relay is working", "Everything is installed."):
+            self.assertIn(t, got)
+        for t in ("Anthropic key", "[Use API key]", "[Fix]"):
+            self.assertNotIn(t, got)
+        self.assertNotIn("key=True", (self.dir / "calls.txt").read_text())
 
 
 class FreeSkipTests(unittest.TestCase):

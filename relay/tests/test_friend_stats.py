@@ -169,7 +169,6 @@ class TestSync(Base):
         self.assertEqual(c.sync_friend_stats()["status"], "sent")
 
     def test_the_owner_pc_and_an_unactivated_copy_never_send(self):
-        (self.data / sl.OWNER_KEY_FILE).write_text("k" * 40, encoding="utf-8")
         self.assertEqual(self.mk(proof_fn=lambda: None).sync_friend_stats()["status"], "no_proof")
         self.assertEqual(self.mk(activated=None).sync_friend_stats()["status"], "no_proof")
         self.assertEqual(self.svc.posts, [])
@@ -184,8 +183,8 @@ class TestSync(Base):
         (self.data / "learning_switch.json").write_text(json.dumps({"state": "off"}), encoding="utf-8")
         self.assertNotEqual(self.mk().sync_friend_stats()["status"], "learning_off")
 
-    def test_tick_sends_it_and_keeps_its_old_answer(self):
-        self.assertEqual(self.mk().tick(), {"sync": "synced"})
+    def test_tick_sends_it(self):
+        self.mk().tick()
         self.assertIn("/v1/friend_stats", [p for p, _ in self.svc.posts])
 
     def test_version_is_the_label_or_the_stamp(self):

@@ -5,9 +5,11 @@ from __future__ import annotations
 import io
 import json
 import sys
+import tempfile
 import unittest
 import urllib.error
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -19,17 +21,38 @@ NEW = "sk-ant-api03-" + "test" * 6          # built at run time: no key-like lit
 OTHER = "sk-ant-api03-" + "next" * 6
 
 
+def settings(case, local=None) -> Path:
+    """A temp Relay folder, so no test reads or writes this PC's own config.local.json."""
+    tmp = tempfile.TemporaryDirectory()
+    case.addCleanup(tmp.cleanup)
+    folder = Path(tmp.name)
+    (folder / "config.json").write_text('{"smart_router": {"enabled": true, "plan": false}}', encoding="utf-8")
+    if local is not None:
+        (folder / "config.local.json").write_text(local, encoding="utf-8")
+    return folder
+
+
+def local_of(folder) -> dict:
+    return json.loads((folder / "config.local.json").read_text(encoding="utf-8"))
+
+
+ON = '{"server": {"port": 1}, "smart_router": {"plan": true}}'
+
+
 class Run:
     def __init__(self, pasted, tested=(), answers=(), saved=True):
         self.pasted, self.tested, self.answers, self.saved = list(pasted), list(tested), list(answers), saved
         self.lines, self.stored, self.tests = [], [], []
 
-    def go(self, platform="darwin"):
+    def go(self, platform="darwin", folder=None):
         def ask(_):
             return self.pasted.pop(0)
 
         def answer(_):
-            return self.answers.pop(0)
+            a = self.answers.pop(0)
+            if a is EOFError:
+                raise EOFError
+            return a
 
         def tester(key):
             self.tests.append(key)
@@ -39,7 +62,10 @@ class Run:
             self.stored.append(key)
             return self.saved
         return key_change.run_change(ask=ask, answer=answer, say=self.lines.append, tester=tester, saver=saver,
-                                     platform=platform)
+                                     platform=platform, folder=folder or NO_PLAN)
+
+
+NO_PLAN = ROOT / "tests" / "no-such-folder"     # no settings there: the plan is off
 
 
 class ChangeTests(unittest.TestCase):
@@ -111,11 +137,97 @@ class ChangeTests(unittest.TestCase):
         self.assertEqual(r.go(), 1)
         self.assertIn("No change", r.lines[-1])
 
-    def test_windows_points_to_the_relay_window(self):
+    def test_windows_needs_no_key(self):
         r = Run([NEW], ["ok"])
         self.assertEqual(r.go(platform="win32"), 1)
         self.assertEqual((r.tests, r.stored), ([], []))
-        self.assertIn("Change", r.lines[0])
+        self.assertIn("needs no key", r.lines[0])
+
+
+class PlanTests(unittest.TestCase):
+    def test_on_the_plan_a_new_key_is_used_only_on_yes(self):
+        for said in ("", "n", EOFError):
+            folder = settings(self, ON)
+            r = Run([NEW], ["ok"], [said])
+            self.assertEqual((r.go(folder=folder), r.stored), (0, [NEW]))
+            text = " ".join(r.lines)
+            self.assertIn("needs no key", r.lines[0])
+            self.assertNotIn("uses the new key", text)
+            self.assertIn("stays on your Claude plan", r.lines[-1])
+            self.assertIs(local_of(folder)["smart_router"]["plan"], True)
+        folder = settings(self, ON)
+        r = Run([NEW], ["ok"], ["y"])
+        self.assertEqual(r.go(folder=folder), 0)
+        self.assertIn("uses the new key", r.lines[-1])
+        self.assertEqual(local_of(folder), {"server": {"port": 1}, "smart_router": {"plan": False}})
+
+    def test_key_plan_switches_back_and_says_what_is_wrong(self):
+        for state, word in (("ok", ""), ("not_found", "not found"), ("signed_out", "claude auth login")):
+            folder, lines = settings(self, '{"server": {"port": 1}}'), []
+            self.assertEqual(key_change.run_plan(say=lines.append, state=lambda: state, folder=folder), 0)
+            self.assertEqual(local_of(folder), {"server": {"port": 1}, "smart_router": {"plan": True}})
+            self.assertTrue(key_change.plan_on(folder))
+            self.assertIn(word, " ".join(lines))
+            self.assertEqual(len(lines), 1 if state == "ok" else 3)
+
+    def test_key_plan_changes_nothing_without_a_paid_plan_or_with_a_broken_file(self):
+        folder, lines = settings(self), []
+        self.assertEqual(key_change.run_plan(say=lines.append, state=lambda: "not_plan", folder=folder), 1)
+        self.assertFalse((folder / "config.local.json").exists())
+        folder = settings(self, "{broken")
+        self.assertEqual(key_change.run_plan(say=lines.append, state=lambda: "ok", folder=folder), 1)
+        self.assertEqual((folder / "config.local.json").read_text(encoding="utf-8"), "{broken")
+        self.assertNotIn("Done", " ".join(lines))
+
+    def test_key_remove_deletes_only_relays_own_key_after_a_yes(self):
+        class Store:
+            def __init__(self, saved, deletes=True):
+                self.saved, self.deletes, self.calls = saved, deletes, []
+
+            def __call__(self, cmd, **kw):
+                self.calls.append(" ".join(cmd))
+                if "delete-generic-password" in cmd or "SetEnvironmentVariable" in cmd[-1]:
+                    self.saved = self.saved and not self.deletes
+                    return mock.Mock(returncode=0)
+                return mock.Mock(returncode=0 if self.saved else 44)
+
+        def go(store, platform, said="y"):
+            lines, asked = [], []
+            rc = key_change.run_remove(answer=lambda q: asked.append(q) or said, say=lines.append, run=store,
+                                       platform=platform, folder=NO_PLAN)
+            return rc, len(asked), " ".join(lines)
+        for platform in ("darwin", "win32"):
+            store = Store(True)
+            rc, asked, text = go(store, platform)
+            self.assertEqual((rc, asked, store.saved), (0, 1, False))
+            self.assertIn("relay key plan", text)
+            for call in store.calls:
+                self.assertIn("RELAY_ANTHROPIC_API_KEY", call)
+                self.assertNotRegex(call, r"(?<!RELAY_)ANTHROPIC_API_KEY| -w\b")
+            store = Store(True)
+            self.assertEqual((go(store, platform, "")[0], store.saved, len(store.calls)), (1, True, 1))
+            rc, asked, text = go(Store(False), platform)
+            self.assertEqual((rc, asked), (0, 0))
+            self.assertIn("no saved key", text)
+            self.assertEqual(go(Store(True, deletes=False), platform)[0], 1)
+            rc, asked, text = go(lambda *a, **k: mock.Mock(returncode=1), platform)
+            self.assertEqual((rc, asked), (1, 0))
+            self.assertIn("Could not check", text)
+
+    def test_the_command_and_status(self):
+        import relay
+        with mock.patch.object(key_change, "run_plan", return_value=0) as rp, \
+                mock.patch.object(key_change, "run_change", side_effect=AssertionError):
+            self.assertEqual(relay._cli(["key", "plan"]), 0)
+        rp.assert_called_once_with()
+        with mock.patch.object(key_change, "run_remove", return_value=0) as rm:
+            self.assertEqual(relay._cli(["key", "remove"]), 0)
+        rm.assert_called_once_with()
+        with mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+            relay._cli(["key", "plan", "--provider", "groq"])
+        st = {"cloud": [{"name": "groq", "has_key": False, "key_env": "GROQ_API_KEY", "signup": "https://g.test"}]}
+        self.assertIn("key: no", relay.status_text(st))
+        self.assertNotIn("key: no", relay.status_text(st, on_plan=True))
 
 
 class TestAndStoreTests(unittest.TestCase):

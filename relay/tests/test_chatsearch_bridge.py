@@ -71,7 +71,7 @@ class HandOver(Case):
         self.assertTrue(rows[0]["ts"].endswith("+00:00"))
 
     def test_judging_off_and_paused_still_hand_over(self):
-        self.assertEqual(self.send(cfg=OFF)["why"], "judging is off")
+        self.assertEqual(self.send(cfg=OFF)["why"], "counted only")
         with mock.patch("pause.is_paused", return_value=True):
             self.assertEqual(self.send(turn="u" * 64)["why"], "Relay is paused")
         self.assertEqual(len(self.inbox()), 2)

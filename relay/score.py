@@ -1,9 +1,5 @@
-"""The honest scoreboard (sprint, 2 Dec 2026). Read-only; nothing is sent anywhere and no model is called.
-
-    python score.py            plain text, numbers only (the same as `relay score`)
-    python score.py --json     the same as data
-
-It sits next to the dashboard saving (daily_savings.py) and replaces nothing. Three things it adds:
+"""What true_savings.py needs from the old scoreboard (sprint, 2 Dec 2026). Read-only; nothing is sent anywhere and no
+model is called.
 
 1. A true saving. The dashboard replays the day against default Claude Code (Opus). A turn that ran on a cheaper
    model and failed is counted there as a saving twice over: its own base is priced at Opus, and the redo that
@@ -17,15 +13,12 @@ It sits next to the dashboard saving (daily_savings.py) and replaces nothing. Th
    figure), and how many "right" picks were really checked against right by rule alone (picker_stats.live_card).
 3. Test days, by one automatic rule: a helper is a test helper when its brief or description names a test (TEST_RE);
    a chat is a test chat when test helpers are at least HALF of its helper cost; a day is flagged when test chats'
-   helpers are at least HALF of that day's helper cost. The true figure leaves out the test chats' helpers on flagged
-   days only, and every flag is listed. data/savings_left_out.json (his hand list) is shown next to it, unchanged.
+   helpers are at least HALF of that day's helper cost.
 
-daily_savings.py writes this under a new "score" key only while config "score": {"enabled": true}; off, its file is
-exactly as before. Every step fails open: a missing or damaged input gives None for that part, never an error.
+Every step fails open: a missing or damaged input gives None for that part, never an error.
 """
 from __future__ import annotations
 
-import argparse
 import glob
 import json
 import os
@@ -47,13 +40,6 @@ TEST_RE = re.compile(r"\[relay-test\]|\bjudg(?:e|es|ed|ing)\b|\bgrad(?:e|er|es|i
                      r"reply|replies|response|turn)s?\b|\bblind\b|\btest[ -]?(?:set|arm|run|case)s?\b|\bbenchmark",
                      re.I | re.S)
 TEXT_CAP = 4000
-
-
-def enabled(cfg) -> bool:
-    try:
-        return (cfg.get("score") or {}).get("enabled") is True
-    except AttributeError:
-        return False
 
 
 def _day(ts) -> str | None:
@@ -165,19 +151,6 @@ def accuracy(rows) -> dict | None:
         return None
 
 
-def truth_card(pairs) -> dict:
-    """The same shares from (pick, needed) pairs where the truth is known (the made-up month). Over and under in
-    percent of all pairs."""
-    n = over = under = 0
-    for pick, need in pairs:
-        if pick in RANK and need in RANK:
-            n += 1
-            over += RANK[pick] > RANK[need]
-            under += RANK[pick] < RANK[need]
-    pct = lambda v: round(100.0 * v / n, 1) if n else None      # noqa: E731
-    return {"rows": n, "over_pick": pct(over), "under_pick": pct(under), "strong_enough": pct(n - under)}
-
-
 # --------------------------------------------------------------------------------------------- 3. test days
 def _brief(path) -> str:
     """The first user message of a helper file (its brief) plus its meta description, at most TEXT_CAP characters.
@@ -245,122 +218,3 @@ def test_flags(root=None, start=None) -> dict:
         if flagged:
             skip[day] = tuple(chats)
     return {"days": days, "skip": skip}
-
-
-def compare_hand(flags, hand) -> list:
-    """Each day his hand list or the rule names: hand, rule, and whether the rule names his chat on a day both name."""
-    out = []
-    for day in sorted(set(hand) | {d for d, v in flags.items() if v.get("flagged")}):
-        auto = flags.get(day, {})
-        rule = bool(auto.get("flagged"))
-        chat = str(hand.get(day, ""))[:8]
-        agree = day in hand and rule and any(chat and (c.startswith(chat) or chat.startswith(c))
-                                             for c in auto.get("chats", ()))
-        out.append({"date": day, "hand": day in hand, "rule": rule, "agree": bool(agree)})
-    return out
-
-
-# --------------------------------------------------------------------------------------------- together
-def build(days, rows, flags=None, hand=None, auto_days=None) -> dict:
-    """The score block. days: the dashboard's day rows; rows: msg_stats rows; flags: test_flags()["days"]; auto_days:
-    day rows replayed with the rule's test days left out (None: the dashboard's own rows are used)."""
-    weak = weak_turns(rows)
-    out = {"version": 1, "true": None, "accuracy": None, "test_days": None}
-    try:
-        use = list(days or ())
-        if auto_days is not None:
-            have = {d["date"]: d for d in auto_days}
-            use = [have.get(d["date"], d) for d in use] + [d for d in auto_days
-                                                            if d["date"] not in {x["date"] for x in use}]
-            use.sort(key=lambda d: d["date"])
-        out["true"] = true_saving(use, weak)
-        out["true"]["days_source"] = "rule" if auto_days is not None else "dashboard"
-    except Exception:
-        out["true"] = None
-    out["accuracy"] = accuracy(rows)
-    if flags is not None:
-        out["test_days"] = {"rule": "a day is flagged when chats whose helpers are mostly test helpers make up at least "
-                                    "half of that day's helper cost",
-                            "days": flags, "hand_list": compare_hand(flags, hand or {})}
-    return out
-
-
-def live(data_dir=None, root=None, db=None, replay=True) -> dict:
-    """The score from his own files: data/daily_savings.json, data/msg_stats.json, the transcripts. Read-only."""
-    import daily_savings as DS
-    data = Path(data_dir or budget.data_dir())
-    try:
-        dash = json.loads((data / "daily_savings.json").read_text(encoding="utf-8"))
-        days = dash.get("days") or []
-    except (OSError, ValueError, AttributeError):
-        days = []
-    try:
-        rows = json.loads((data / "msg_stats.json").read_text(encoding="utf-8")).get("rows") or []
-    except (OSError, ValueError, AttributeError):
-        rows = []
-    flags = auto = None
-    hand = {}
-    if replay:
-        try:
-            start = DS.start_time()
-            got = test_flags(root, start)
-            flags = got["days"]
-            hand = DS.left_out()
-            convs = DS.load(root)
-            DS.mark_helper_types(convs, root, DS.BASE["haiku_helper_types"])
-            auto, _ = DS.compute(convs, DS.relay_spend(db or budget.db_path(), start), DS.BASE, got["skip"], start)
-            for d in auto:
-                if d["date"] in got["skip"]:
-                    d["left_out"] = True
-        except Exception:
-            auto = None
-    return build(days, rows, flags, hand, auto)
-
-
-def text(score) -> str:
-    """Plain text, numbers only."""
-    lines = ["Relay score (replaces nothing; the dashboard figure is shown beside it)"]
-    t = (score or {}).get("true")
-    if t:
-        tot = t["total"]
-        lines.append("Saving, all days: dashboard %s%% | true, checked failures only %s%% | true, estimate %s%%" % (
-            tot["dashboard_pct"], tot["true_bound_pct"], tot["true_estimate_pct"]))
-        lines.append("Cheaper turns checked %d, failed %d (rate %s%%; checks favour turns with signs of trouble)" % (
-            tot["checked_weak"], tot["failed_turns"], tot["failure_rate_checked"]))
-        for d in t["days"]:
-            lines.append("  %s  dashboard %6s  bound %6s  estimate %6s  failed %d/%d%s" % (
-                d["date"], d["dashboard_pct"], d["true_bound_pct"], d["true_estimate_pct"], d["failed_turns"],
-                d["checked_weak"], "  (test runs left out)" if d.get("left_out") else ""))
-    else:
-        lines.append("Saving: no dashboard days yet")
-    a = (score or {}).get("accuracy")
-    if a:
-        lines.append("Picks judged %d of %d: strong enough %s%% | over-pick %s%% | under-pick %s%%" % (
-            a["judged"], a["rows"], a["strong_enough"], a["over_pick"], a["under_pick"]))
-        lines.append("Right picks: %d checked, %d right by rule alone (no check)" % (a["right_checked"],
-                                                                                    a["right_by_rule"]))
-    else:
-        lines.append("Accuracy: no judged Code messages yet")
-    td = (score or {}).get("test_days")
-    if td:
-        flagged = [d for d, v in td["days"].items() if v["flagged"]]
-        lines.append("Test days by the rule: %s" % (", ".join(flagged) or "none"))
-        for h in td["hand_list"]:
-            lines.append("  %s  hand list %s, rule %s%s" % (h["date"], "yes" if h["hand"] else "no",
-                                                            "yes" if h["rule"] else "no",
-                                                            ", same chat" if h["agree"] else ""))
-    return "\n".join(lines)
-
-
-def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="The honest scoreboard: true saving, over and under picks, test days.")
-    ap.add_argument("--json", action="store_true")
-    ap.add_argument("--no-replay", action="store_true", help="skip the transcript replay (faster; no test-day rule)")
-    args = ap.parse_args(argv)
-    s = live(replay=not args.no_replay)
-    print(json.dumps(s, indent=1) if args.json else text(s))
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

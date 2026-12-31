@@ -1,7 +1,7 @@
 """Fable as a real pick, only on his own evidence (owner, 4 Dec 2026: "why is Fable still not working on Relay?").
 
 Relay's routers know three models, and the grid's Fable cells are an estimate (choices.FABLE_GAIN), which never wins by
-itself (rule 131). This module adds the two free sources of real evidence and nothing else:
+itself (rule 131). This module adds the free sources of real evidence and nothing else:
 
 1. Stuck on Opus. In the same chat (a known chat key: the Code session, or the chat id the chip sends; never a
    guess) the last turn ran on Opus at high effort or above, within STUCK_WINDOW_S of this message by that turn's
@@ -9,22 +9,21 @@ itself (rule 131). This module adds the two free sources of real evidence and no
    learning.db). Then Fable is recommended for the next message, at an effort no lower than the Opus effort that
    failed (and never below high). Words in his message alone are no evidence (4 Dec 2026 fix: the stuck-words
    source was removed; only the two agreed sources remain).
-2. His own Fable turns. A Fable turn he did not mark bad counts for that kind of message (category only, never text).
-   After MIN_USES clean uses (one bad mark resets the count), Fable is recommended for that kind when Relay's own pick
-   is already Opus at high or above.
-3. Hardest messages (owner's choice, 4 Dec 2026; only with router_v5.fable_top true as well). Relay's own pick is
+2. Hardest messages (owner's choice, 4 Dec 2026; only with router_v5.fable_top true as well). Relay's own pick is
    already Opus at high or above and the message is one of the hardest: the router's own effort is xhigh or max, its
    class is "risk", its category is in HARDEST_CATEGORIES (writing only over 25 words or with something attached, 13
    Dec 2026), or level.explicit (words only, no call) says level 3 or
-   risky. Fable at the router's own effort (max only when that was max). Checked after sources 1 and 2.
+   risky. Fable at the router's own effort (max only when that was max). Checked after source 1.
 
-Never over a Haiku or Sonnet pick, never for a light or simple message, never from the estimate. The chip never
+What he chose to run is no evidence (owner: "Don't use my own choices as evidence"). Never while the plan's Fable
+week is used up (plan_meter.fable_full): the Opus pick stays. Never over a Haiku or Sonnet pick, never for a light or simple message, never from the
+estimate. The chip never
 switches to Fable by itself (rule 122): it is shown with the reason and what it costs against Opus, and he clicks.
 No API call anywhere here. One switch: config router_v5.fable_pick (true for the owner). Anything else, including a
 missing key, is off and leaves every pick and every file exactly as before.
 
 The ledger, data/fable_evidence.json (no text): chats {key: last turn {model, effort, task, ts, bad}}, last
-{surface: chat key}, tasks {task id: chat key}, kinds {category: {uses: [{task, ts, bad}], reset}}.
+{surface: chat key}, tasks {task id: chat key}.
 """
 from __future__ import annotations
 
@@ -37,7 +36,7 @@ import threading
 import time
 from pathlib import Path
 
-from code_rating import family
+import plan_meter
 
 FILE = "fable_evidence.json"
 STRONG = ("high", "xhigh", "max")
@@ -45,14 +44,11 @@ EFFORTS = ("low", "medium", "high", "xhigh", "max")
 FAIL = ("bad", "worst", "both_bad")    # his own marks only (judge "user"); never "claude_better", a comparison
                                        # verdict the model itself can send through the MCP tool
 MCP_NOTE = "[mcp]"               # mcp_server.tool_feedback starts its outcome note with this (the model made the call)
-MIN_USES = 3                     # clean Fable uses of a kind before it may be suggested for that kind
 STUCK_WINDOW_S = 45 * 60         # a bad mark counts for the chat's next message within this long
 KEEP_S = 90 * 86400              # older entries are dropped
 MAX_CHATS = 400
-MAX_USES = 50                    # per kind
-MAX_KINDS = 60                   # kinds kept (the newest use wins); categories are a short fixed list, this is a cap
 LIGHT_CLASSES = ("light",)       # router_v5_wire.message_class
-# Source 3 ("hardest", router_v5.fable_top): what counts as one of the hardest messages, from what is already known.
+# Source 2 ("hardest", router_v5.fable_top): what counts as one of the hardest messages, from what is already known.
 HARDEST_CLASSES = ("risk",)                # router_v5_wire.message_class: money, data loss, binding, another user's data
 HARDEST_EFFORTS = ("xhigh", "max")         # the router's own effort this high counts by itself
 HARDEST_CATEGORIES = {                     # learning.categorize kinds where the quality decides, or it is risky
@@ -77,8 +73,13 @@ def enabled(cfg) -> bool:
     return isinstance(cfg, dict) and (cfg.get("router_v5") or {}).get("fable_pick") is True
 
 
+def family(model) -> str | None:
+    m = str(model or "").lower()
+    return next((f for f in ("haiku", "sonnet", "opus", "fable") if f in m), None)
+
+
 def top_enabled(cfg) -> bool:
-    """Source 3 ("hardest"): router_v5.fable_top exactly true, and fable_pick true as well."""
+    """Source 2 ("hardest"): router_v5.fable_top exactly true, and fable_pick true as well."""
     return enabled(cfg) and (cfg.get("router_v5") or {}).get("fable_top") is True
 
 
@@ -100,7 +101,7 @@ def _path(data_dir) -> Path:
 
 
 def _empty() -> dict:
-    return {"chats": {}, "last": {}, "tasks": {}, "kinds": {}}
+    return {"chats": {}, "last": {}, "tasks": {}}
 
 
 def _num(v) -> bool:
@@ -121,11 +122,8 @@ def _clean(d) -> tuple:
             k = str(k)
             if name == "chats":
                 ok = isinstance(v, dict) and _num(v.get("ts") or 0)
-            elif name in ("last", "tasks"):
-                ok = isinstance(v, str)
             else:
-                ok = (isinstance(v, dict) and isinstance(v.get("uses", []), list) and _num(v.get("reset") or 0)
-                      and all(isinstance(u, dict) and _num(u.get("ts") or 0) for u in v.get("uses") or []))
+                ok = isinstance(v, str)
             if ok:
                 out[name][k] = v
             else:
@@ -163,15 +161,6 @@ def _save(data_dir, state: dict, now: float) -> None:
     state["chats"] = chats
     state["tasks"] = {t: k for t, k in state["tasks"].items() if k in chats}
     state["last"] = {s: k for s, k in state["last"].items() if k in chats}
-    for kind in list(state["kinds"]):
-        k = state["kinds"][kind]
-        k["uses"] = [u for u in k.get("uses") or [] if float(u.get("ts") or 0) >= cut][-MAX_USES:]
-        if not k["uses"] and float(k.get("reset") or 0) < cut:
-            del state["kinds"][kind]
-    if len(state["kinds"]) > MAX_KINDS:
-        def newest(kv):
-            return max([float(u.get("ts") or 0) for u in kv[1].get("uses") or []] + [float(kv[1].get("reset") or 0)])
-        state["kinds"] = dict(sorted(state["kinds"].items(), key=newest)[-MAX_KINDS:])
     p = _path(data_dir)
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -182,28 +171,14 @@ def _save(data_dir, state: dict, now: float) -> None:
         pass
 
 
-def _category_of(data_dir, task) -> str | None:
-    try:
-        con = sqlite3.connect(f"file:{(Path(data_dir) / 'learning.db').as_posix()}?mode=ro", uri=True, timeout=0.5)
-        try:
-            row = con.execute("SELECT category FROM tasks WHERE id=?", (int(task),)).fetchone()
-            return row[0] if row and row[0] else None
-        finally:
-            con.close()
-    except Exception:
-        return None
-
-
-def note_turn(data_dir, chat, model, effort, task=None, surface=None, category=None, now: float | None = None) -> bool:
-    """A reply ended in this chat on this model. A Fable reply also counts as a use for its kind. Never raises."""
+def note_turn(data_dir, chat, model, effort, task=None, surface=None, now: float | None = None) -> bool:
+    """A reply ended in this chat on this model. Never raises."""
     try:
         fam, chat = family(model), str(chat or "")[:120]
         if not fam or not chat:
             return False
         now = time.time() if now is None else float(now)
         task = task if isinstance(task, int) and not isinstance(task, bool) else None
-        if fam == "fable" and category is None and task is not None:
-            category = _category_of(data_dir, task)
         with _LOCK:
             state = load(data_dir)
             state["chats"][chat] = {"model": fam, "effort": effort_of(effort), "task": task, "ts": now, "bad": False}
@@ -211,42 +186,14 @@ def note_turn(data_dir, chat, model, effort, task=None, surface=None, category=N
                 state["last"][str(surface)[:20]] = chat
             if task is not None:
                 state["tasks"][str(task)] = chat
-            if fam == "fable" and category:
-                k = state["kinds"].setdefault(str(category)[:40], {"uses": [], "reset": 0})
-                if task is None or all(u.get("task") != task for u in k["uses"]):
-                    k["uses"].append({"task": task, "ts": now, "bad": False})
             _save(data_dir, state, now)
         return True
     except Exception:
         return False
 
 
-def note_use(data_dir, task, category=None, ts: float | None = None) -> bool:
-    """A Fable reply found later (msg_stats reads the transcripts): counts as a use for its kind, once per task. It
-    never changes the chat's last turn. Never raises."""
-    try:
-        if not isinstance(task, int) or isinstance(task, bool):
-            return False
-        category = category or _category_of(data_dir, task)
-        if not category:
-            return False
-        ts = time.time() if ts is None else float(ts)
-        with _LOCK:
-            state = load(data_dir)
-            k = state["kinds"].setdefault(str(category)[:40], {"uses": [], "reset": 0})
-            if any(u.get("task") == task for u in k["uses"]):
-                return False
-            k["uses"].append({"task": task, "ts": ts, "bad": False})
-            k["uses"].sort(key=lambda u: float(u.get("ts") or 0))
-            _save(data_dir, state, max(ts, time.time()))
-        return True
-    except Exception:
-        return False
-
-
 def note_bad(data_dir, task=None, chat=None, model=None, effort=None, now: float | None = None) -> bool:
-    """He marked a reply bad. Marks that chat's last turn (found by its task, or the chat key given) and, for a Fable
-    reply, resets the count for its kind. Never raises."""
+    """He marked a reply bad. Marks that chat's last turn (found by its task, or the chat key given). Never raises."""
     try:
         now = time.time() if now is None else float(now)
         task = task if isinstance(task, int) and not isinstance(task, bool) else None
@@ -256,23 +203,14 @@ def note_bad(data_dir, task=None, chat=None, model=None, effort=None, now: float
             key = key or (str(chat)[:120] if chat else None)
             turn = state["chats"].get(key) if key else None
             if turn is None or (task is not None and turn.get("task") not in (None, task)):
-                hit = False      # not that chat's last turn (or an unknown one): only a Fable use may still match
-            else:
-                hit = True
-                turn["bad"], turn["bad_ts"] = True, now
-                if not turn.get("effort") and effort_of(effort):
-                    turn["effort"] = effort_of(effort)
-                if family(model) and family(model) != turn.get("model") and turn.get("model") is None:
-                    turn["model"] = family(model)
-            for k in state["kinds"].values():
-                for u in k.get("uses") or []:
-                    if task is not None and u.get("task") == task and not u.get("bad"):
-                        u["bad"] = True
-                        k["reset"] = max(float(k.get("reset") or 0), float(u.get("ts") or now))
-                        hit = True
-            if hit:
-                _save(data_dir, state, now)
-            return hit
+                return False      # not that chat's last turn (or an unknown one)
+            turn["bad"], turn["bad_ts"] = True, now
+            if not turn.get("effort") and effort_of(effort):
+                turn["effort"] = effort_of(effort)
+            if family(model) and family(model) != turn.get("model") and turn.get("model") is None:
+                turn["model"] = family(model)
+            _save(data_dir, state, now)
+        return True
     except Exception:
         return False
 
@@ -299,21 +237,6 @@ def _user_bad(data_dir, tasks, own_only: bool = False) -> set:
             con.close()
     except Exception:
         return set()
-
-
-def clean_uses(data_dir, category, state: dict | None = None) -> int:
-    """His Fable replies of this kind since the last bad one, none of them marked bad."""
-    state = load(data_dir) if state is None else state
-    k = (state.get("kinds") or {}).get(str(category or ""))
-    if not k:
-        return 0
-    uses = k.get("uses") or []
-    bad = _user_bad(data_dir, [u.get("task") for u in uses])
-    reset = float(k.get("reset") or 0)
-    for u in uses:
-        if u.get("bad") or u.get("task") in bad:
-            reset = max(reset, float(u.get("ts") or 0))
-    return sum(1 for u in uses if float(u.get("ts") or 0) > reset and not u.get("bad") and u.get("task") not in bad)
 
 
 def _chat_key(req: dict, data_dir) -> str | None:
@@ -363,19 +286,22 @@ def _in_window(ts, now: float) -> bool:
 
 def decide(req: dict, rec_model, rec_effort, category, cfg: dict, data_dir, v5_class=None, now: float | None = None,
            last_turn: dict | None = None) -> dict | None:
-    """{"source": "stuck_bad" | "your_fable" | "hardest", "effort", ...} when Fable has real evidence for this
-    message, else None. "hardest" only with router_v5.fable_top true as well. last_turn: the chat's last reply when the caller already knows it (the Code hook; its "ts" is the reply's own
+    """{"source": "stuck_bad" | "hardest", "effort", ...} when Fable has real evidence for this message and he can
+    use it, else None. "hardest" only with router_v5.fable_top true as well. last_turn: the chat's last reply when the
+    caller already knows it (the Code hook; its "ts" is the reply's own
     time, never the time of this call)."""
     if not enabled(cfg) or rec_model != "opus":
         return None
     try:
         now = time.time() if now is None else float(now)
+        if plan_meter.fable_full(data_dir, now):     # the one availability check, for every surface
+            return None
         text = req.get("typed", req.get("text")) or ""
         import choices
         if v5_class in LIGHT_CLASSES or v5_class == "named" or not text.strip():
             return None
         if category in choices.LIGHT:
-            # A light kind never gets Fable, with one exception (source 3 only): the router itself marks the
+            # A light kind never gets Fable, with one exception (source 2 only): the router itself marks the
             # message risky. "Should I sign this lease with an unlimited personal guarantee?" reads as a plain
             # question by kind, and is exactly the advice where the quality of the answer decides.
             if top_enabled(cfg) and v5_class in HARDEST_CLASSES and _strong(rec_effort):
@@ -391,22 +317,11 @@ def decide(req: dict, rec_model, rec_effort, category, cfg: dict, data_dir, v5_c
         if turn and not first and turn.get("model") == "opus" and _in_window(turn.get("ts"), now):
             failed = effort_of(turn.get("effort"))
             # his own mark only: the ledger's flag (the dislike row) or a user outcome he made himself, never a row
-            # the model wrote through the MCP feedback tool. (The clean-use count below still lets any bad mark,
-            # MCP ones too, reset it: that direction only makes a Fable suggestion rarer.)
+            # the model wrote through the MCP feedback tool.
             bad = turn.get("bad") or (turn.get("task") in _user_bad(data_dir, [turn.get("task")], own_only=True))
             if bad and failed in STRONG:
                 return {"source": "stuck_bad", "effort": _max_effort(rec_effort, failed), "failed": failed}
-        # 2. his own clean Fable turns of this kind, when Relay's own pick is already Opus at high or above
-        if _strong(rec_effort) and category:
-            hooks = str(Path(__file__).resolve().parent / "hooks")
-            if hooks not in sys.path:
-                sys.path.insert(0, hooks)
-            import route_hook
-            if not route_hook.is_short_reply(text):
-                n = clean_uses(data_dir, category, state)
-                if n >= MIN_USES:
-                    return {"source": "your_fable", "effort": effort_of(rec_effort), "uses": n}
-        # 3. one of the hardest messages, when Relay's own pick is already Opus at high or above (router_v5.fable_top)
+        # 2. one of the hardest messages, when Relay's own pick is already Opus at high or above (router_v5.fable_top)
         if top_enabled(cfg) and _strong(rec_effort):
             return _hardest(text, effort_of(rec_effort), category, v5_class, short=_short(req, text))
         return None
@@ -424,7 +339,7 @@ def _short(req: dict, text: str) -> bool:
 
 
 def _hardest(text: str, effort: str, category, v5_class, short: bool = False) -> dict | None:
-    """Source 3 from what is already known (no API call, no network): the router's own effort, its class, the
+    """Source 2 from what is already known (no API call, no network): the router's own effort, its class, the
     category and the free words check. None for a short reply or a model named in the message. short: a
     SHORT_NOT_HARDEST category does not count (risk, Extra / Max effort and the free words still do)."""
     hooks = str(Path(__file__).resolve().parent / "hooks")
@@ -463,14 +378,11 @@ def _max_effort(*efforts) -> str:
     return EFFORTS[max(got + [EFFORTS.index("high")])]
 
 
-def reason(ev: dict, category=None) -> str:
+def reason(ev: dict) -> str:
     if ev["source"] == "stuck_bad":
         return f"Opus at {NAMES[ev['failed']]} was tried in this chat and you marked it bad"
-    if ev["source"] == "hardest":
-        what = ", ".join(ev.get("matched") or []) or "Relay's own pick is Opus at High or above"
-        return f"this is one of the hardest kinds of message ({what}), where the quality of the answer decides"
-    kind = str(category or "this kind of work").replace("_", " ")
-    return f"you used Fable for this kind of work ({kind}) {ev['uses']} times and never marked it bad"
+    what = ", ".join(ev.get("matched") or []) or "Relay's own pick is Opus at High or above"
+    return f"this is one of the hardest kinds of message ({what}), where the quality of the answer decides"
 
 
 def cost_line(fable_inr, opus_inr) -> str:
@@ -507,7 +419,7 @@ def apply(plan: dict, req: dict, cfg: dict, data_dir, now: float | None = None) 
         rec["rec"] = False
         cell["rec"] = True
         cost = cost_line(cell.get("cost_inr"), opus.get("cost_inr"))
-        why = "Fable suggested: " + reason(ev, plan.get("category")) + (". " + cost if cost else "") + "."
+        why = "Fable suggested: " + reason(ev) + (". " + cost if cost else "") + "."
         plan["fable"] = {"source": ev["source"], "effort": ev["effort"], "why": why,
                          "cost_inr": cell.get("cost_inr"), "opus_cost_inr": opus.get("cost_inr"),
                          "opus_effort": rec.get("effort")}

@@ -19,7 +19,6 @@ import activation  # noqa: E402
 import claude_code_update as cu  # noqa: E402
 import filelock  # noqa: E402
 import macos_ssl  # noqa: E402
-import message_share  # noqa: E402
 import pause  # noqa: E402
 import relay  # noqa: E402
 
@@ -164,17 +163,13 @@ class Dialogs(unittest.TestCase):
         ok = lambda cmd, **kw: seen.append(cmd) or SimpleNamespace(returncode=0)
         text = 'say "hi" \\ there'
         with mock.patch.object(sys, "platform", "darwin"), mock.patch("subprocess.run", ok):
-            self.assertTrue(message_share._message_box(text, "T"))
             pause._box(text)
         self.assertEqual(seen[0][0], "osascript")
         self.assertIn(text, seen[0])
-        self.assertEqual(seen[1][0], "osascript")
 
     def test_linux_shows_nothing(self):
         with mock.patch.object(sys, "platform", "linux"):
             pause._box("x")
-            with self.assertRaises(OSError):
-                message_share._message_box("x", "T")
 
 
 class MachineAndProcesses(unittest.TestCase):

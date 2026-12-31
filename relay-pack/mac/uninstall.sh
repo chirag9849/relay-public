@@ -54,7 +54,7 @@ fi
 
 say() { printf '%s\n' "$*"; }
 PART_NAME=""
-case "$PART" in code) PART_NAME="Relay in Claude Code (hooks, tools, status line)" ;;
+case "$PART" in code) PART_NAME="Relay inside Claude Code (its messages, tools and status line)" ;;
   extras) PART_NAME="the helpers for Claude Code (agents, skills, CLAUDE.md rules)" ;; browser) PART_NAME="the browser chip" ;; esac
 if [ "$YES" = 0 ] && [ -t 0 ]; then
   if [ -n "$PART" ]; then printf "Remove %s? Relay itself stays. [y/N] " "$PART_NAME"; else printf "Remove Relay from '%s'? [y/N] " "$TARGET"; fi
@@ -86,7 +86,7 @@ remove_extras() { # the CLAUDE.md block, then the agents and skills Relay put in
   mv "$TARGET/mac_extras.txt.left" "$TARGET/mac_extras.txt"
 }
 browser_steps() {
-  say "A browser extension can only be removed in the browser:"
+  say "Only you can remove the add-on from your browser:"
   say "  1. Open chrome://extensions (or brave://extensions)."
   say "  2. On the \"Relay model picker\" card, click Remove."
 }
@@ -105,9 +105,12 @@ if [ -n "$PART" ]; then
     [ -n "$left" ] || left=none
     "$PY" -I "$SETUP" parts-set --relay "$TARGET" --platform mac --parts "$left" >/dev/null || ok=0
   fi
-  if [ "$ok" = 1 ]; then say "Done: $PART_NAME is removed. Add it back: bash \"$TARGET/install.sh\" --parts ..."; exit 0; fi
+  if [ "$ok" = 1 ]; then say "Done: $PART_NAME is removed. To add it back, run the installer you downloaded again, with --parts."; exit 0; fi
   say "Not finished: see the lines above."; exit 1
 fi
+
+# what Relay added to what starts with the Mac (relay/startup_app.py), before its files go
+if [ -f "$TARGET/startup_app.py" ] && [ -x "$TARGET/bin/relay" ]; then "$TARGET/bin/relay" startup off >/dev/null || say "Could not undo Relay's start-up setting."; fi
 
 LABEL="com.relay.server"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
@@ -115,13 +118,22 @@ if command -v launchctl >/dev/null 2>&1; then
   launchctl bootout "gui/$(id -u)/$LABEL" >/dev/null 2>&1
   [ -f "$PLIST" ] && launchctl unload "$PLIST" >/dev/null 2>&1
 fi
-if [ -f "$PLIST" ]; then rm -f "$PLIST"; say "removed the LaunchAgent"; else say "no LaunchAgent"; fi
+if [ -f "$PLIST" ]; then rm -f "$PLIST"; say "Relay no longer starts when you sign in"; else say "Relay was not set to start at sign-in"; fi
+# ---- hidden claude (relay-pack/tests/test_mac_plan.py runs this block on its own)
+# The server's hidden Claude Code ends with the server: wait for it before its files go. Only this install's is matched
+# (by its plugin folder), never another claude.
+REAL_TARGET="$(cd "$TARGET" 2>/dev/null && pwd -P)"
+hidden_claude() { [ -n "$REAL_TARGET" ] && ps -axo pid=,command= 2>/dev/null | grep -F -- "--plugin-dir $REAL_TARGET/mod/relay-plan" | grep -v grep | awk '{print $1}'; }
+n=0; while [ -n "$(hidden_claude)" ] && [ "$n" -lt 10 ]; do n=$((n+1)); sleep 1; done
+for p in $(hidden_claude); do kill "$p" 2>/dev/null; done
+# ---- end hidden claude
 
 ok=1
 if [ -n "$PY" ] && [ -f "$SETUP" ]; then
   remove_code
-  "$PY" -I "$SETUP" claude-md-remove --file "$HOME/.claude/CLAUDE.md"
+  "$PY" -I "$SETUP" claude-md-remove --file "$HOME/.claude/CLAUDE.md" || ok=0
 else
+  ok=0
   say "Could not edit Claude Code's files (no Python or no relay_setup.py): remove Relay's hooks from ~/.claude/settings.json and the 'relay' entry from ~/.claude.json by hand."
 fi
 
@@ -196,12 +208,17 @@ for d in /usr/local/bin "$HOME/.local/bin"; do
   fi
 done
 if [ "$KEEP_KEY" = 0 ] && command -v security >/dev/null 2>&1; then
-  security delete-generic-password -s Relay -a RELAY_ANTHROPIC_API_KEY >/dev/null 2>&1 && say "removed the Keychain item" || say "no Keychain item"
+  security delete-generic-password -s Relay -a RELAY_ANTHROPIC_API_KEY >/dev/null 2>&1 && say "removed the saved API key from your Keychain" || say "no saved API key in your Keychain"
   for v in GROQ_API_KEY GEMINI_API_KEY OPENROUTER_API_KEY; do   # the free-model keys (13 Dec 2026)
-    security delete-generic-password -s Relay -a "$v" >/dev/null 2>&1 && say "removed the Keychain item $v"
+    security delete-generic-password -s Relay -a "$v" >/dev/null 2>&1 && say "removed the saved key $v from your Keychain"
   done
 fi
 
+if [ "$ok" = 0 ]; then   # Relay's entries are still in Claude Code's files: its folder stays, so this can run again
+  say "NOT FINISHED. Relay's folder is kept: $TARGET"
+  say "Fix what the lines above say, then run this again: bash \"$TARGET/uninstall.sh\""
+  exit 1
+fi
 if [ -d "$TARGET" ]; then
   if [ ! -f "$TARGET/relay.py" ]; then
     say "'$TARGET' does not look like Relay's folder; left it alone."
@@ -209,12 +226,12 @@ if [ -d "$TARGET" ]; then
     find "$TARGET" -mindepth 1 -maxdepth 1 ! -name data ! -name config.json -exec rm -rf {} +
     say "removed Relay's program files; kept data/ and config.json in $TARGET"
   else
-    rm -rf "$TARGET"; say "removed $TARGET"
+    rm -rf "$TARGET" && say "removed $TARGET" || { say "NOT FINISHED. Could not remove $TARGET. Delete that folder in Finder."; exit 1; }
   fi
 else
   say "no install folder"
 fi
-say "Relay is removed. A settings.json.bak-relay that matched your settings was removed; any other .bak-relay backup next to Claude Code's files was left in place."
-say "To do by hand: if you added the browser chip, remove it in the browser (chrome://extensions or brave://extensions,"
+say "Relay is removed. A backup file (.bak-relay) that was the same as your settings is deleted. Other backup files stay next to Claude Code's files."
+say "One step for you: if you added the browser chip, remove it in the browser (chrome://extensions or brave://extensions,"
 say "then Remove on the \"Relay model picker\" card)."
 exit 0

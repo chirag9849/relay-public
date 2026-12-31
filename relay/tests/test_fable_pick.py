@@ -26,6 +26,7 @@ import chat_capture  # noqa: E402
 import choices  # noqa: E402
 import fable_pick  # noqa: E402
 import learning  # noqa: E402
+import plan_meter  # noqa: E402
 import route_hook  # noqa: E402
 import turn_done_hook  # noqa: E402
 from tests.test_server_v4 import V4Case  # noqa: E402
@@ -49,7 +50,7 @@ KEY_A = web_key("A")
 
 def grid(opts=OPUS_HIGH, rec="opus", category="coding_agentic", req=None):
     req = req or {"text": TEXT, "typed": TEXT, "current": "opus", "chat_tokens": 30_000}
-    return choices.build_grid(opts, rec, category, req, {}, 88.0, ratings={})
+    return choices.build_grid(opts, rec, category, req, {}, 88.0)
 
 
 def picked(plan):
@@ -174,62 +175,6 @@ class StuckOnOpus(Base):
         self.assertEqual(picked(self.plan(self.req(surface="code", session="other"))), [("opus", "high")])
 
 
-class HisOwnFableTurns(Base):
-    """Source 2: MIN_USES clean Fable turns of a kind, and Relay's own pick already Opus at high or above."""
-
-    def req(self, text=TEXT):
-        return {"text": text, "typed": text, "current": "opus", "surface": "extension", "first": True,
-                "chat_tokens": 1}
-
-    def use(self, n, category="coding_agentic", start=NOW - 3600):
-        tasks = []
-        for i in range(n):
-            t = self.task(category)
-            fable_pick.note_turn(self.dir, f"chat:f{t}", "fable", "high", t, surface="web",
-                                 category=category, now=start + i)
-            tasks.append(t)
-        return tasks
-
-    def test_only_after_the_threshold(self):
-        self.use(fable_pick.MIN_USES - 1)
-        self.assertEqual(picked(self.plan(self.req())), [("opus", "high")])
-        self.use(1)
-        p = self.plan(self.req())
-        self.assertEqual(picked(p), [("fable", "high")])
-        self.assertEqual(p["fable"]["source"], "your_fable")
-        self.assertIn("you used Fable for this kind of work (coding agentic) 3 times", p["fable"]["why"])
-
-    def test_one_bad_mark_resets_the_count(self):
-        tasks = self.use(fable_pick.MIN_USES)
-        self.assertEqual(picked(self.plan(self.req())), [("fable", "high")])
-        fable_pick.note_bad(self.dir, task=tasks[-1], now=NOW)
-        self.assertEqual(fable_pick.clean_uses(self.dir, "coding_agentic"), 0)
-        self.assertEqual(picked(self.plan(self.req())), [("opus", "high")])
-        self.use(fable_pick.MIN_USES, start=NOW + 1)
-        self.assertEqual(fable_pick.clean_uses(self.dir, "coding_agentic"), fable_pick.MIN_USES)
-
-    def test_a_bad_mark_in_learning_db_resets_too(self):
-        tasks = self.use(fable_pick.MIN_USES)
-        self.learn.record_outcome(tasks[0], "user", "worst")
-        self.assertEqual(fable_pick.clean_uses(self.dir, "coding_agentic"), 2)
-
-    def test_uses_of_another_kind_do_not_count(self):
-        self.use(5, category="writing_long")
-        self.assertEqual(picked(self.plan(self.req())), [("opus", "high")])
-
-    def test_never_when_relays_own_pick_is_opus_below_high(self):
-        self.use(5)
-        opts = {**OPUS_HIGH, "opus": {"conf": 0.92, "effort": "medium"}}
-        self.assertEqual(picked(self.plan(self.req(), opts=opts)), [("opus", "medium")])
-
-    def test_msg_stats_uses_count_once_per_task(self):
-        t = self.task()
-        self.assertTrue(fable_pick.note_use(self.dir, t, ts=NOW))
-        self.assertFalse(fable_pick.note_use(self.dir, t, ts=NOW))
-        self.assertEqual(fable_pick.clean_uses(self.dir, "coding_agentic"), 1)
-        self.assertFalse(fable_pick.note_use(self.dir, "x"))
-
-
 class Never(Base):
     def req(self, text=TEXT, **kw):
         return {"text": text, "typed": text, "current": "opus", "surface": "extension", "first": False,
@@ -239,10 +184,6 @@ class Never(Base):
         t = self.task()
         fable_pick.note_turn(self.dir, KEY_A, "opus", "high", t, surface="web", now=NOW)
         fable_pick.note_bad(self.dir, task=t, now=NOW + 5)
-        for i in range(5):
-            fable_pick.note_turn(self.dir, f"chat:f{i}", "fable", "high", self.task(), surface="code",
-                                 category="coding_agentic", now=NOW - 100 + i)
-
     def test_never_from_the_estimate_the_28_nov_fault_stays_opus_high(self):
         # 28 Nov, his screenshot: "this message didn't require Fable Max". Switch on, no evidence: Opus high.
         opts = {"haiku": {"conf": 0.62, "effort": "high"}, "sonnet": {"conf": 0.78, "effort": "xhigh"},
@@ -283,23 +224,21 @@ class Never(Base):
         fable_pick.note_turn(self.dir, "chat:a", "opus", "high", self.task(), surface="web", now=NOW)
         raw = (self.dir / fable_pick.FILE).read_text(encoding="utf-8")
         self.assertNotIn(TEXT, raw)
-        self.assertEqual(set(json.loads(raw)), {"chats", "last", "tasks", "kinds"})
+        self.assertEqual(set(json.loads(raw)), {"chats", "last", "tasks"})
 
 
 class LedgerFile(Base):
-    """A junk ledger is repaired once with one log line; the number of kinds kept is capped."""
+    """A junk ledger is repaired once with one log line."""
 
     def test_junk_sections_are_dropped_with_one_log_line_and_notes_still_work(self):
         path = self.dir / fable_pick.FILE
         t = self.task()
-        path.write_text(json.dumps({"chats": {"x": "junk", KEY_A: {"ts": "soon"}}, "last": [], "tasks": {"1": 5},
-                                    "kinds": {"k": {"uses": "no"}, "j": {"uses": [{"ts": NOW, "task": 1}]}}}),
+        path.write_text(json.dumps({"chats": {"x": "junk", KEY_A: {"ts": "soon"}}, "last": [], "tasks": {"1": 5}}),
                         encoding="utf-8")
         with self.assertLogs("relay.fable_pick", level="WARNING") as logs:
             state = fable_pick.load(self.dir)
         self.assertEqual(len(logs.output), 1)
         self.assertEqual(state["chats"], {})
-        self.assertEqual(list(state["kinds"]), ["j"])
         with self.assertNoLogs("relay.fable_pick", level="WARNING"):      # repaired on disk: no second line
             fable_pick.load(self.dir)
         self.assertTrue(fable_pick.note_turn(self.dir, KEY_A, "opus", "high", t, surface="web", now=NOW))
@@ -313,16 +252,6 @@ class LedgerFile(Base):
             self.assertEqual(fable_pick.load(self.dir), fable_pick._empty())
         self.assertTrue(fable_pick.note_turn(self.dir, KEY_A, "opus", "high", self.task(), now=NOW))
 
-    def test_the_number_of_kinds_is_capped(self):
-        for i in range(fable_pick.MAX_KINDS + 15):
-            fable_pick.note_turn(self.dir, f"chat:k{i}", "fable", "high", self.task(), category=f"kind{i}",
-                                 now=NOW + i)
-        kinds = fable_pick.load(self.dir)["kinds"]
-        self.assertEqual(len(kinds), fable_pick.MAX_KINDS)
-        self.assertIn(f"kind{fable_pick.MAX_KINDS + 14}", kinds)      # the newest are kept
-        self.assertNotIn("kind0", kinds)
-
-
 TOP = {"router_v5": {"fable_pick": True, "fable_top": True}, "api_budget": {"inr_per_usd": 88}}
 
 
@@ -331,7 +260,7 @@ def opus_at(effort):
 
 
 class Hardest(Base):
-    """Source 3 (router_v5.fable_top, his choice of 4 Dec 2026): one of the hardest messages, Relay's own pick
+    """Source 2 (router_v5.fable_top, his choice of 4 Dec 2026): one of the hardest messages, Relay's own pick
     already Opus at high or above. Made-up text only; no ledger evidence unless a test adds it."""
 
     def req(self, text=TEXT, **kw):
@@ -488,7 +417,7 @@ class Hardest(Base):
             self.assertEqual(picked(p), [("opus", "max")])
             self.assertNotIn("fable", p)
 
-    def test_the_two_old_sources_still_win_first_with_their_own_reason(self):
+    def test_stuck_still_wins_first_with_its_own_reason(self):
         t = self.task()
         fable_pick.note_turn(self.dir, KEY_A, "opus", "high", t, surface="web", now=NOW)
         fable_pick.note_bad(self.dir, task=t, now=NOW + 5)
@@ -496,13 +425,6 @@ class Hardest(Base):
         p = self.plan(req, cfg=TOP, v5={"class": "risk"})
         self.assertEqual(p["fable"]["source"], "stuck_bad")
         self.assertIn("Opus at High was tried in this chat and you marked it bad", p["fable"]["why"])
-        self.assertNotIn("hardest kinds", p["fable"]["why"])
-        for i in range(fable_pick.MIN_USES):
-            fable_pick.note_turn(self.dir, f"chat:f{i}", "fable", "high", self.task(), surface="web",
-                                 category="legal_medical", now=NOW - 100 + i)
-        p = self.plan(self.req(), cfg=TOP, category="legal_medical", v5={"class": "risk"})
-        self.assertEqual(p["fable"]["source"], "your_fable")
-        self.assertIn("you used Fable for this kind of work (legal medical) 3 times", p["fable"]["why"])
         self.assertNotIn("hardest kinds", p["fable"]["why"])
 
     def test_the_code_tab_question_shows_the_same_source(self):
@@ -518,7 +440,7 @@ class Hardest(Base):
 
 
 class ServerRoute(V4Case):
-    """Through /turn_done, /event and route_plan, as the chips and the desk helper call them."""
+    """Through /turn_done and route_plan, as the Stop hook and the chips call them."""
 
     def set_cfg(self, cfg):
         p = mock.patch.object(self.httpd, "_v3_config", lambda: cfg)
@@ -530,10 +452,7 @@ class ServerRoute(V4Case):
         lr = learning.Learning(self.httpd.data_dir / "learning.db")
         t = lr.log_task("claude-code", "coding_agentic", "opus", "ask", "", session="s1")
         self.post_json("/turn_done", {"session": "s1", "model": "claude-opus-5-5", "effort": "high", "task": t})
-        self.post_json("/event", {"event": "dislike", "value": "bad", "model": "opus", "effort": "high",
-                                  "surface": "code", "task": t})
-        led = fable_pick.load(self.httpd.data_dir)
-        self.assertTrue(led["chats"]["code:s1"]["bad"])
+        self.assertTrue(fable_pick.note_bad(self.httpd.data_dir, task=t, now=self.httpd.clock()))
         req = {"text": TEXT, "typed": TEXT, "current": "opus", "surface": "code", "session": "s1",
                "first": False, "chat_tokens": 30_000, "effort": "high"}
         with mock.patch.object(self.httpd, "_pick", lambda r: {"rec": "opus", "options": dict(OPUS_HIGH),
@@ -542,7 +461,7 @@ class ServerRoute(V4Case):
         self.assertEqual(picked(plan), [("fable", "high")])
         self.assertEqual(plan["rec"], "opus")
         self.assertIn("marked it bad", plan["fable"]["why"])
-        # one pick in the grid and in the main choices
+        # one pick in the grid
         self.assertEqual(sum(1 for c in plan["grid"] if c["rec"]), 1)
 
     def test_switch_off_the_endpoints_write_no_ledger(self):
@@ -596,13 +515,9 @@ class SwitchOffIdentical(V4Case):
         return json.dumps(body, sort_keys=True, default=str)
 
     def evidence(self, d):
-        for i, kind in enumerate(learning.CATEGORIES):
-            for j in range(fable_pick.MIN_USES):     # evidence that would fire if the switch leaked
-                fable_pick.note_turn(d, f"chat:f{i}-{j}", "fable", "high", 1000 + 10 * i + j, surface="code",
-                                     category=kind, now=self.now[0] - 50)
         for surface in ("web", "desktop"):
-            fable_pick.note_turn(d, f"chat:{surface}", "opus", "high", 1, surface=surface, now=self.now[0] - 10)
-        fable_pick.note_bad(d, task=1, chat="chat:web", now=self.now[0] - 5)
+            fable_pick.note_turn(d, web_key("ab" * 32, surface), "opus", "high", 1, surface=surface, now=self.now[0] - 10)
+            fable_pick.note_bad(d, task=1, now=self.now[0] - 5)
 
     def compare(self, other):
         base = Path(self.tmp.name)
@@ -613,7 +528,7 @@ class SwitchOffIdentical(V4Case):
         for i, m in enumerate(MESSAGES):
             for cur in ("opus", "sonnet"):
                 req = {"text": m, "typed": m, "first": i % 4 == 0, "current": cur, "chat_tokens": 20_000 + 900 * i,
-                       "surface": ("extension", "desktop", "code")[i % 3], "effort": "high"}
+                       "surface": ("extension", "desktop", "code")[i % 3], "effort": "high", "chat": "ab" * 32}
                 if self.plan_json(self.BASE, a, dict(req)) != self.plan_json(other, b, dict(req)):
                     diffs.append((m, cur))
         return diffs

@@ -170,14 +170,6 @@ def offload_step(days, base_usd, path=None) -> dict:
         return zero
 
 
-def proof_summary(data: Path):
-    try:
-        got = json.loads((data / "proof_week.json").read_text(encoding="utf-8"))
-        return got if isinstance(got, dict) else None
-    except (OSError, ValueError):
-        return None
-
-
 def compute(convs, dash_days, spend, base, hand, rule_skip, start, rows) -> dict:
     """The payload from already loaded conversations (the caller's copy is not changed)."""
     import daily_savings as DS
@@ -192,13 +184,12 @@ def compute(convs, dash_days, spend, base, hand, rule_skip, start, rows) -> dict
             "accuracy": score.accuracy(rows)}
 
 
-def payload(days, weak, accuracy, proof, base) -> dict:
+def payload(days, weak, accuracy, base) -> dict:
     t = totals(days, weak)
     return {"generated_at": datetime.now(budget.IST).isoformat(timespec="seconds"), "version": VERSION,
             "base": {k: base[k] for k in ("main", "helpers", "window_k", "effort")},
-            "total": t["total"], "days": t["days"], "store": days, "accuracy": accuracy, "proof": proof,
-            "missing": {"redo": not t["total"]["checked_weak"], "accuracy": accuracy is None,
-                        "proof": not (proof and proof.get("weeks")), "friends": True}}
+            "total": t["total"], "days": t["days"], "store": days, "accuracy": accuracy,
+            "missing": {"redo": not t["total"]["checked_weak"], "accuracy": accuracy is None, "friends": True}}
 
 
 def stored(out: Path) -> list:
@@ -241,7 +232,7 @@ def refresh(convs, dash_days, root=None, db=None, base=None, start=None, out=Non
         got = compute(convs, dash_days, DS.relay_spend(db or budget.db_path(), start), base, DS.left_out(), rule,
                       start, rows)
         days = merge(stored(out), got["rows"])
-        body = payload(days, got["weak"], got["accuracy"], proof_summary(data), base)
+        body = payload(days, got["weak"], got["accuracy"], base)
         out.parent.mkdir(parents=True, exist_ok=True)
         tmp = out.with_name("%s.%d.tmp" % (out.name, os.getpid()))
         tmp.write_text(json.dumps(body, indent=1), encoding="utf-8")

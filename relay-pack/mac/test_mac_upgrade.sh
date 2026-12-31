@@ -26,12 +26,15 @@ mkdir -p "$T/data"; echo "keep me" > "$T/data/upgrade_marker.txt"
 printf '{"router": {"mode": "ask"}}\n' > "$T/config.local.json"
 P1="$(server_pid)"
 
-RELAY_ANTHROPIC_API_KEY="$DUMMY-new" bash "$HERE/install.sh" --source "$REPO/relay" --target "$T" --key-from-env --skip-key-test --no-link --yes > "$WORK/new.log" 2>&1 \
+fake_claude "$WORK/bin"
+bash "$HERE/install.sh" --source "$REPO/relay" --target "$T" --no-link --yes > "$WORK/new.log" 2>&1 \
   && pass "this version installs over it" || { fail "this version installs over it"; tail -n 15 "$WORK/new.log"; }
 [ "$(cat "$T/data/upgrade_marker.txt" 2>/dev/null)" = "keep me" ] && pass "  ... the data folder is kept" || fail "  ... the data folder is kept"
 [ -f "$T/config.local.json" ] && grep -q '"ask"' "$T/config.local.json" && pass "  ... his own settings (config.local.json) are kept" || fail "  ... config.local.json is kept"
 cmp -s "$REPO/relay/relay.py" "$T/relay.py" && pass "  ... relay.py is the new one" || fail "  ... relay.py is the new one"
-[ "$(security find-generic-password -s Relay -a RELAY_ANTHROPIC_API_KEY -w 2>/dev/null)" = "$DUMMY-new" ] && pass "  ... the Keychain item is updated, not doubled" || fail "  ... the Keychain item is updated"
+[ "$(security find-generic-password -s Relay -a RELAY_ANTHROPIC_API_KEY -w 2>/dev/null)" = "$DUMMY" ] && grep -q "no longer needs or uses your saved API key" "$WORK/new.log" \
+  && pass "  ... the saved key is left in place, and the log says it is not used" || fail "  ... the saved key is left in place"
+grep -q '"plan": true' "$T/config.local.json" && pass "  ... Relay now picks on the Claude plan" || fail "  ... the plan is switched on"
 wait_answers 40 && P2="$(server_pid)" && [ -n "$P2" ] && [ "$P2" != "$P1" ] && pass "  ... the server restarted on the new code (pid $P1 -> $P2)" || fail "  ... the server restarted on the new code ($P1 -> ${P2:-none})"
 c="$(grep -o 'route_hook.py' "$HOME/.claude/settings.json" | wc -l | tr -d ' ')"; [ "$c" = 1 ] && pass "  ... the hook is listed once" || fail "  ... the hook is listed once ($c)"
 bash "$T/check.sh" --target "$T" > "$WORK/c.log" 2>&1 && pass "  ... check.sh all PASS" || { fail "  ... check.sh all PASS"; cat "$WORK/c.log"; }

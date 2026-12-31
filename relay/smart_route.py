@@ -8,8 +8,7 @@ reply, a spent budget) just returns None and the rules stand.
   classify(text, ctx, config, timeout=2.5, opener=None) -> {"model", "effort", "confidence", "category", "why"}
                                                            or None
   handover(conversation, config, opener=None) -> a short handover note (at most 600 words) or None
-  first_answer(text) -> what Haiku said about the first message this thread just classified (router_v5_wire.refine):
-                        its answer, and the model of a second, think-first answer that ran beside it (followup.py)
+  first_answer(text) -> what Haiku said about the first message this thread just classified (router_v5_wire.refine)
 
 Safety:
   - The key is only RELAY_ANTHROPIC_API_KEY, read by relay.get_key (never ANTHROPIC_API_KEY), and sent only in the x-api-key header. It is
@@ -17,13 +16,14 @@ Safety:
   - Private messages are routed like any other (owner, 28 Nov: Haiku is Claude, where they go anyway).
     Handover notes still skip text flagged sensitive by privacy.py.
   - The monthly cap (budget.py) is checked with the call's worst-case cost before every call.
+  - smart_router.plan (off by default): the question goes to Relay's hidden Claude Code, on the person's own plan,
+    through the local server (plan_calls.py). No key, no money, nothing in the ledger, and no fallback to the key.
   - A hard wall-clock limit (a worker thread, not just a socket timeout) and a short pause after a failure
     keep a down or slow API from delaying every message.
   - Message text is never logged. `LAST` keeps only a reason code for the most recent call.
 """
 from __future__ import annotations
 
-import contextvars
 import http.client
 import json
 import math
@@ -59,7 +59,7 @@ DEFAULT_EFFORT = {"haiku": "low", "sonnet": "medium", "opus": "high"}
 DEFAULTS = {
     "enabled": True, "model": "claude-haiku-5-5", "base_url": "https://api.anthropic.com",
     "anthropic_version": "2026-10-21", "key_env": "ANTHROPIC_API_KEY", "max_tokens": 120,
-    "hook_timeout": 2.5, "server_timeout": 6.0, "handover_timeout": 40.0, "pause_seconds": 60,
+    "hook_timeout": 2.5, "server_timeout": 6.0, "handover_timeout": 40.0, "pause_seconds": 60, "plan": False,
     "price_per_mtok": {"input": 0.10, "output": 0.50, "cache_write_x": 1.25, "cache_read_x": 0.1},
 }
 MAX_TEXT_CHARS = 3000        # of the message itself; the head and the tail are kept
@@ -96,7 +96,7 @@ class _PerThread(MutableMapping):
 
 
 LAST = _PerThread()            # why this thread's most recent call returned None (a code, never message text)
-_FIRST = threading.local()     # this thread's latest first message: its text, Haiku's answer, the think-first call
+_FIRST = threading.local()     # this thread's latest first message: its text and Haiku's answer
 
 now_fn = time.time           # tests replace this with a fake clock
 
@@ -280,12 +280,62 @@ def _post(o: dict, key: str, body: dict, timeout: float, opener) -> tuple[str, o
     return out["r"]
 
 
+def _ask_plan(config: dict, body: dict, timeout: float) -> tuple[str, object]:
+    """('ok', reply) | ('failed', reason code): the question to Relay's hidden Claude Code, through the local server
+    (plan_calls.py). Hard wall-clock limit."""
+    out: dict = {}
+
+    def work():
+        conn = None
+        try:
+            port = int(((config or {}).get("server") or {}).get("port") or 8765)
+            # a server that is not running must not eat the call's time (Windows tries to connect for 2 s)
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=min(timeout, 0.5))
+            conn.connect()
+            conn.sock.settimeout(timeout + 1)      # the wall clock below ends it first, so it always reads "timeout"
+            text = json.dumps({"body": body, "timeout": timeout}, ensure_ascii=False)      # \u escapes would be six times longer
+            conn.request("POST", "/plan/call", text.encode("utf-8", "replace"),
+                         {"content-type": "application/json", "x-relay-client": "relay-plan"})
+            resp = conn.getresponse()
+            got = json.loads(resp.read(2_000_000).decode("utf-8", "replace"))
+            if resp.status == 200:
+                out["r"] = ("ok", got)
+            else:
+                out["r"] = ("failed", str(got.get("error")) if resp.status in (502, 504) else "plan_not_ready")
+        except Exception:
+            out["r"] = ("failed", "plan_not_ready")
+        finally:
+            if conn:
+                conn.close()
+
+    t = threading.Thread(target=work, daemon=True)
+    t.start()
+    t.join(timeout)
+    return out.get("r") or ("failed", "timeout")
+
+
 def _text_of(data: dict) -> str:
     parts = []
     for block in (data.get("content") or []) if isinstance(data, dict) else []:
         if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str):
             parts.append(block["text"])
     return "".join(parts)
+
+
+def _reply(payload: dict, last) -> str | None:
+    """The text of a Messages reply, or None with the reason in last."""
+    text = _text_of(payload)
+    stop = payload.get("stop_reason")
+    if stop == "refusal":
+        last["reason"] = "refusal"
+    elif stop == "schema_enforcement_failed":   # Opus 5.6: a 200 whose JSON is not to be read
+        last["reason"] = "bad_answer"
+    elif not text.strip():
+        last["reason"] = "empty"
+    else:
+        last["reason"] = None
+        return text
+    return None
 
 
 def _request(o: dict, config: dict, system: list, user: str, max_tokens: int, timeout: float, opener,
@@ -298,28 +348,32 @@ def _request(o: dict, config: dict, system: list, user: str, max_tokens: int, ti
 
     def _fail(reason: str):
         last["reason"] = reason
+    last.pop("via", None)
+    body = {"model": o["model"], "max_tokens": int(max_tokens), "system": system,
+            "messages": [{"role": "user", "content": user}], **(extra or {"thinking": {"type": "disabled"}})}
+    if o.get("plan") is True:      # the person's own plan only: a key is never used while this is on
+        status, got = _ask_plan(config, body, timeout)
+        if status != "ok":
+            return _fail(got)
+        try:      # what Relay takes of the plan (plan_meter.py)
+            import plan_meter
+            plan_meter.record(kind, got)
+        except Exception:
+            pass
+        last["via"], last["usd"] = "plan", 0.0
+        return _reply(got, last)
     key = _key(o["key_env"])
     if not key:
         return _fail("no_key")
     if _paused():
         return _fail("paused")
-    tracking = picker.shadowing()
-    if tracking:      # picker_shadow.py: paid from the learning money, and a failure never holds back a real pick
-        import picker_shadow
-        kind, o, pending = "judge-shadow-" + kind, {**o, "no_pause": True}, True
     hold = (lambda seconds: None) if o.get("no_pause") else _pause      # no_pause: this call never holds back the others
     budget_cfg = (config or {}).get("api_budget")
     sys_chars = sum(len(b.get("text", "")) for b in system)
     worst = worst_case_usd(sys_chars, len(user), max_tokens, o, cached)
     now = now_fn()
-    if tracking:
-        if not picker_shadow.may_spend(worst, config, now):
-            return _fail("budget")
-        budget_cfg = (config or {}).get("judge")
-    elif not budget.reserve(worst, now, cfg=budget_cfg):
+    if not budget.reserve(worst, now, cfg=budget_cfg):
         return _fail("budget")
-    body = {"model": o["model"], "max_tokens": int(max_tokens), "system": system,
-            "messages": [{"role": "user", "content": user}], **(extra or {"thinking": {"type": "disabled"}})}
     row = None
     try:
         if pending:
@@ -352,18 +406,9 @@ def _request(o: dict, config: dict, system: list, user: str, max_tokens: int, ti
         budget.record(worst if cost is None else cost, kind, now_fn(), cfg=budget_cfg, row=row)
         row = None
         last["usd"] = worst if cost is None else cost
-        if payload.get("stop_reason") == "refusal":
-            return _fail("refusal")
-        if payload.get("stop_reason") == "schema_enforcement_failed":   # Opus 5.6: a 200 whose JSON is not to be read
-            return _fail("bad_answer")
-        text = _text_of(payload)
-        if not text.strip():
-            return _fail("empty")
-        last["reason"] = None
-        return text
+        return _reply(payload, last)
     finally:
-        if not tracking:
-            budget.release(worst)
+        budget.release(worst)
         if row is not None:      # refused or never answered: nothing was billed
             budget.record(0.0, kind + "-failed", now_fn(), cfg=budget_cfg, row=row)
 
@@ -437,31 +482,10 @@ def parse_answer(text: str) -> dict | None:
     return {"model": model, "effort": effort, "confidence": round(conf, 3), "category": category, "why": why}
 
 
-def _start_think(text: str, config: dict, opener) -> dict:
-    """Starts the think-first call for a first message on its own thread (followup.first_think, its own 3 s limit)."""
-    import followup
-    import router_v5_wire
-    out: dict = {}
-    if not isinstance((config or {}).get("router_v5"), dict) or not router_v5_wire.settings(config).get("first_think"):
-        return {"out": out, "thread": None, "until": 0.0}
-    t = threading.Thread(target=contextvars.copy_context().run, args=(followup.first_think, text, config, out, opener),
-                         name="first_think", daemon=True)
-    t.start()
-    return {"out": out, "thread": t, "until": time.monotonic() + followup.FIRST_S}
-
-
-def first_answer(text: str, worth_waiting) -> tuple | None:
-    """(Haiku's answer, the think-first model or None) for the first message this thread just classified, once; None
-    when Haiku did not answer, and then nothing is waited for. worth_waiting(answer): wait for the second answer, at
-    most until its own limit. Its cost is added to the answer's "usd"."""
+def first_answer(text: str) -> dict | None:
+    """Haiku's answer for a first message the picker did not see (classify_ex), once; None when Haiku did not answer."""
     got, _FIRST.got = getattr(_FIRST, "got", None), None
-    if not got or got["text"] != text:
-        return None
-    if got["thread"] and worth_waiting(got["answer"]):
-        got["thread"].join(max(0.0, got["until"] - time.monotonic()))
-    ans, out = got["answer"], got["out"]
-    ans["usd"] = (ans.get("usd") or 0.0) + (out.get("usd") or 0.0)
-    return ans, out.get("model")
+    return got["answer"] if got and got["text"] == text else None
 
 
 def _files(ctx) -> int:
@@ -471,15 +495,8 @@ def _files(ctx) -> int:
         return 0
 
 
-def _other_picker(config: dict, text: str) -> str | None:
-    """"10p" or "17p" when that picker is on (picker.py) and may see this text, else None: 7p, as below."""
-    kind = picker.current()
-    private = ((config or {}).get("router_v5") or {}).get("send_private") is False and _sensitive(text)
-    return None if kind == "7p" or private else kind
-
-
 def picked(text: str) -> dict | None:
-    """What the 10p or 17p picker said about the first message this thread just classified, once; else None."""
+    """What the picker (picker.py) said about the first message this thread just classified, once; else None."""
     got, _FIRST.picked = getattr(_FIRST, "picked", None), None
     return got["answer"] if got and got["text"] == text else None
 
@@ -498,9 +515,11 @@ def classify_ex(text: str, ctx: dict, config: dict, *, timeout: float | None = N
             return _fail("empty_text")
         if ((config or {}).get("router_v5") or {}).get("send_private") is False and _private(text):
             return _fail("private")      # whatever the picker: the end of a long message was never scanned by the hook
-        kind = _other_picker(config, text) if (ctx or {}).get("first") else None
-        if kind:
-            ans, reason = picker.pick(text, kind, config, opener, files=_files(ctx))
+        first = bool((ctx or {}).get("first"))
+        # a friend's text over 40,000 characters with private words only in its middle (_private scans the two ends, and
+        # only parts of those are sent): the long prompt below reads it, not the picker
+        if first and not (((config or {}).get("router_v5") or {}).get("send_private") is False and _sensitive(text)):
+            ans, reason = picker.pick(text, config, opener, files=_files(ctx), chat=bool(ctx.get("chat")))
             if not ans:
                 return _fail(reason or "bad_answer")
             LAST["usd"] = ans["usd"]
@@ -514,7 +533,6 @@ def classify_ex(text: str, ctx: dict, config: dict, *, timeout: float | None = N
         system = [{"type": "text", "text": system_text, "cache_control": {"type": "ephemeral"}}]
         user = f"Header: {_header(ctx or {})}\n<<<\n{re.sub(r"(?m)^>>>[ \t]*$", "> > >", _clip(text))}\n>>>"
         started = time.monotonic()
-        think = _start_think(text, config, opener) if (ctx or {}).get("first") else None
         reply = _request(o, config, system, user, int(o["max_tokens"]), timeout, opener, "classify", True)
         if reply is None:
             return None
@@ -523,8 +541,8 @@ def classify_ex(text: str, ctx: dict, config: dict, *, timeout: float | None = N
             return _fail("bad_answer")
         ans["usd"] = LAST.get("usd")
         ans["seconds"] = round(time.monotonic() - started, 3)
-        if think:
-            _FIRST.got = {"text": text, "answer": ans, **think}
+        if first:
+            _FIRST.got = {"text": text, "answer": ans}
         return ans
     except Exception:  # nothing may reach the hook
         return _fail("internal_error")

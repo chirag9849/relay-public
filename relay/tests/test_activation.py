@@ -94,13 +94,6 @@ class TestPcId(unittest.TestCase):
         self.assertEqual(got, hashlib.sha256(b"relay-setup:made-up-guid").hexdigest())
         self.assertNotIn("made-up-guid", got)
 
-    def test_same_id_as_the_download_setup(self):
-        setup = (RELAY.parent / "relay-pack" / "invite" / "setup" / "Get-Relay.ps1")
-        if not setup.is_file():
-            self.skipTest("no download setup next to this relay folder")
-        self.assertIn("'" + activation.PC_PREFIX + "' + $guid", setup.read_text(encoding="utf-8"))
-        self.assertRegex(activation.pc_id(), r"^[0-9a-f]{64}$")
-
 
 class TestSignature(unittest.TestCase):
     def setUp(self):

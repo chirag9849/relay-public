@@ -10,7 +10,7 @@ OPTIONS = {m: {"conf": c, "effort": e} for m, c, e in
 
 def grid(rec, tokens, current, options=OPTIONS):
     req = {"text": "fix it", "chat_tokens": tokens, "current": current, "attachments": 0}
-    return choices.build_grid(options, rec, "code", req, {}, 88.0, ratings={}), req
+    return choices.build_grid(options, rec, "code", req, {}, 88.0), req
 
 
 def advise(rec, tokens, current, options=OPTIONS):
@@ -59,11 +59,11 @@ class SwitchAdviceTests(unittest.TestCase):
         # the router's own confidence on it is low and Haiku looks surer
         low = {**OPTIONS, "haiku": {"conf": 0.92, "effort": "low"}, "sonnet": {"conf": 0.16, "effort": "medium"}}
         req = {"text": "does it work now?", "chat_tokens": 150_000, "current": "sonnet", "attachments": 0}
-        cells = choices.build_grid(low, "sonnet", "code", req, {}, 88.0, ratings={}, keep_rec=True)
+        cells = choices.build_grid(low, "sonnet", "code", req, {}, 88.0, keep_rec=True)
         self.assertEqual(next(c for c in cells if c["rec"])["model"], "sonnet")
         self.assertIsNone(choices.switch_advice(cells, req, {}, 88.0))
         req["current"] = "haiku"
-        cells = choices.build_grid(low, "sonnet", "code", req, {}, 88.0, ratings={}, keep_rec=True)
+        cells = choices.build_grid(low, "sonnet", "code", req, {}, 88.0, keep_rec=True)
         self.assertEqual(choices.switch_advice(cells, req, {}, 88.0)["to"], "sonnet")
 
 

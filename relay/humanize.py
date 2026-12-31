@@ -15,6 +15,7 @@ MAX_CHARS = 100_000
 MAX_RESULT_CHARS = 2 * MAX_CHARS      # ChatGPT's answer may run a little longer than what it was given
 MAX_JOBS = 20
 TTL_SECONDS = 30 * 60
+GONE_SECONDS = 60      # the helper asks every 1.5 s, on a very busy PC far less often; longer than this: it is gone
 STATES = ("picked", "signin", "sent", "failed")
 
 
@@ -43,6 +44,7 @@ class Jobs:
     def __init__(self, clock=time.time):
         self.clock = clock
         self._jobs: dict = {}               # id -> job, oldest first
+        self._open = None                   # the id the helper waits for: the newest, until it closes it
         self._lock = threading.Lock()
 
     def _find(self, job_id):
@@ -58,7 +60,9 @@ class Jobs:
             self._find(None)
             while len(self._jobs) >= MAX_JOBS:
                 del self._jobs[next(iter(self._jobs))]
-            self._jobs[job_id] = {"made": self.clock(), "text": text, "chat": chat, "state": "waiting", "result": None, "n": 0}
+            self._jobs[job_id] = {"made": self.clock(), "text": text, "chat": chat, "state": "waiting", "result": None, "n": 0,
+                                  "asked": self.clock()}
+            self._open = job_id
         return job_id
 
     def todo(self, job_id):
@@ -77,10 +81,17 @@ class Jobs:
                 job["text"] = None          # ChatGPT has it: no reason to keep it
             return True
 
+    def close(self, job_id) -> bool:
+        with self._lock:
+            if self._open is None or job_id != self._open:
+                return False
+            self._open = None
+            return True
+
     def set_result(self, job_id, text: str) -> bool:
         with self._lock:
             job = self._find(job_id)
-            if job is None:
+            if job is None or job_id != self._open or self.clock() - job["asked"] > GONE_SECONDS:       # nobody would send it to Claude
                 return False
             job["result"], job["n"] = text, job["n"] + 1        # the newest wins
             return True
@@ -88,4 +99,7 @@ class Jobs:
     def result(self, job_id):
         with self._lock:
             job = self._find(job_id)
-            return {"state": job["state"], "text": job["result"], "n": job["n"]} if job else None
+            if job is None:
+                return None
+            job["asked"] = self.clock()
+            return {"state": job["state"], "text": job["result"], "n": job["n"]}

@@ -65,14 +65,13 @@ class Case(V4Case):
         return t
 
     def dislike(self, task):
-        self.post_json("/event", {"event": "dislike", "value": "bad", "model": "opus", "effort": "high",
-                                  "surface": "code", "task": task})
+        self.assertTrue(fable_pick.note_bad(self.httpd.data_dir, task=task, now=self.httpd.clock()))
 
     def web_turn(self, bad=True):
         """An Opus reply at high in the web chat HASH, with his own bad mark on it."""
         key = fable_pick._chat_key(dict(WEB), self.dir)
         t = self.learn.log_task("chat-web", "coding_agentic", "opus", "ask", "", session="chat:x")
-        fable_pick.note_turn(self.dir, key, "opus", "high", t, surface="web", category="coding_agentic",
+        fable_pick.note_turn(self.dir, key, "opus", "high", t, surface="web",
                              now=self.now[0] - 60)
         if bad:
             self.assertTrue(fable_pick.note_bad(self.dir, chat=key, now=self.now[0] - 30))

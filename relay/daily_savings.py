@@ -72,9 +72,12 @@ WINDOW_NOW_K = 300       # used when settings.json does not say
 
 # ------------------------------------------------------------------ load
 def start_time():
-    """START; on a friend PC (activation_policy.json is there) the moment Relay was activated, when that is later. If that
-    moment cannot be found, infinity: nothing counts."""
+    """START; on a friend PC (activation_policy.json is there, and the invite is not the owner's) the moment Relay was
+    activated, when that is later. If that moment cannot be found, infinity: nothing counts."""
     if not os.path.lexists(ROOT / activation.POLICY_NAME):
+        return START
+    import admin
+    if admin.is_owner(ROOT, budget.data_dir()):
         return START
     at = activation.activated_at(ROOT, budget.data_dir())
     return max(START, at) if at else float("inf")
@@ -393,7 +396,6 @@ def free_answer_savings(path=None):
         return None
 
 
-FREE_ESTIMATE_NAME = "free_estimate.json"
 SURFACE_RX = re.compile(r"^[a-z][a-z0-9_]{0,23}$")
 
 
@@ -408,37 +410,6 @@ def _by_surface(v, keys):
         if len(out) < 8 and isinstance(name, str) and SURFACE_RX.match(name) and isinstance(row, dict):
             out[name] = {k: _num(row.get(k)) for k in keys}
     return out
-
-
-def _flat(v, hi):
-    """{surface: number} with short lowercase surface ids, at most 8, numbers up to hi."""
-    return {n: _num(x, 0, hi) for n, x in list((v or {}).items())[:8]
-            if isinstance(v, dict) and isinstance(n, str) and SURFACE_RX.match(n) and _num(x, 0, hi) is not None}
-
-
-def free_estimate_block(path=None):
-    """The sample study's rough estimate (data/free_estimate.json, written by another helper): numbers and a date only,
-    rebuilt from a whitelist, never text. None when the file is missing or has no estimate."""
-    path = Path(path or budget.data_dir() / FREE_ESTIMATE_NAME)
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if not isinstance(raw, dict):
-        return None
-    est = _num(raw.get("estimate_inr_after_haircut"))
-    if est is None:
-        return None
-    gen = raw.get("generated_at")
-    return {"generated_at": gen if isinstance(gen, str) and len(gen) <= 40 else None,
-            "samples": _flat(raw.get("samples"), 10**7), "free_share": _flat(raw.get("free_share"), 1),
-            "part_share": _flat(raw.get("part_share"), 1),
-            "pass_rate": _num(raw.get("pass_rate"), 0, 1),
-            "monthly_inr_avoidable": _num(raw.get("monthly_inr_avoidable")),
-            "haircut": _num(raw.get("haircut"), 0, 1),
-            "estimate_pct_after_haircut": _num(raw.get("estimate_pct_after_haircut"), 0, 100),
-            "estimate_inr_after_haircut": est,
-            "basis": raw.get("basis") if raw.get("basis") in ("sample", "measured") else "sample"}
 
 
 def free_brain_block(days=30):
@@ -469,36 +440,6 @@ def offload_on() -> bool:
         return offload.enabled()
     except Exception:
         return False
-
-
-def score_on() -> bool:
-    """True only while config "score": {"enabled": true} (score.py, sprint 2 Dec 2026). Off, missing or unreadable:
-    False, and the file is exactly as before."""
-    try:
-        import config_file
-        import score
-        return score.enabled(config_file.load(ROOT))
-    except Exception:
-        return False
-
-
-def score_block(days, convs, root, db, start, base=None):
-    """The honest scoreboard under its own key; None on any failure (fails open: the rest of the file is written)."""
-    try:
-        import copy
-        import score
-        try:
-            rows = json.loads((budget.data_dir() / "msg_stats.json").read_text(encoding="utf-8")).get("rows") or []
-        except (OSError, ValueError, AttributeError):
-            rows = []
-        got = score.test_flags(root, start)
-        auto, _ = compute(copy.deepcopy(convs), relay_spend(db or budget.db_path(), start), base or BASE, got["skip"], start)
-        for d in auto:
-            if d["date"] in got["skip"]:
-                d["left_out"] = True
-        return score.build(days, rows, got["days"], left_out(), auto)
-    except Exception:
-        return None
 
 
 def run(root=None, db=None, out=None, base=None, window_now_k=None, details=None):
@@ -532,15 +473,9 @@ def _run(root, db, out, base, window_now_k, details):
     fa = free_answer_savings()                           # rule 237: only once the Free answer button was used
     if fa:
         payload["free_answer"] = fa
-    fe = free_estimate_block()                           # rough estimate from the sample study, labelled as one
-    if fe:
-        payload["free_estimate"] = fe
     fb = free_brain_block(30)
     if fb:
         payload["free_brain"] = fb
-    sc = score_block(days, convs, root, db, start, base) if score_on() else None   # sprint: only with "score" on
-    if sc:
-        payload["score"] = sc
     tmp = out.with_name("%s.%d.tmp" % (out.name, os.getpid()))
     tmp.write_text(json.dumps(payload, indent=1), encoding="utf-8")
     os.replace(tmp, out)

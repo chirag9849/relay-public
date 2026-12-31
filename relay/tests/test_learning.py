@@ -442,6 +442,26 @@ class StoreTests(TempCase):
         self.assertEqual(errors, [])
         self.assertEqual(len(lr.export_rows()), 90)
 
+    def test_first_opens_of_a_new_file_at_the_same_moment(self):
+        import threading
+        errors = []
+
+        def work(folder, gate):
+            gate.wait()
+            try:
+                make(folder)
+            except Exception as e:  # pragma: no cover
+                errors.append(e)
+
+        for n in range(20):
+            gate = threading.Barrier(8)
+            threads = [threading.Thread(target=work, args=(Path(self.tmp) / str(n), gate)) for _ in range(8)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        self.assertEqual(errors, [])
+
 
 def _proc_worker(path, n):
     lr = Learning(path=Path(path), clock=time.time)
@@ -685,30 +705,6 @@ class NeedsContextRecommendTests(TempCase):
 
     def test_claude_mode_still_claude(self):
         self.assertEqual(self.mk().recommend("chat", "claude", needs_context=True)["target"], "claude")
-
-
-class ShadowTests(TempCase):
-    def test_off_by_default(self):
-        self.assertFalse(self.mk().shadow_active())
-        self.assertFalse(self.mk(config={"learning": {}}).shadow_active())
-
-    def test_until_date(self):
-        clock = Clock()
-        lr = self.mk(config={"learning": {"shadow_until": "2026-11-30"}}, clock=clock)
-        self.assertTrue(lr.shadow_active())
-        clock.t = _dt.datetime(2026, 11, 30, 23, 0).timestamp()
-        self.assertTrue(lr.shadow_active())                         # today counts
-        clock.t = _dt.datetime(2026, 12, 1, 0, 30).timestamp()
-        self.assertFalse(lr.shadow_active())
-
-    def test_explicit_flags(self):
-        self.assertTrue(self.mk(config={"learning": {"shadow": True}}).shadow_active())
-        # rule 236: learning is closed for everyone, so a fresh install's first week never pays for two answers
-        self.assertFalse(self.mk(config={"learning": {"shadow_until": "2099-01-01", "closed": True}}).shadow_active())
-        self.assertFalse(self.mk(config={"learning": {"shadow": False, "shadow_until": "2099-01-01"}}).shadow_active())
-
-    def test_bad_date_is_off(self):
-        self.assertFalse(self.mk(config={"learning": {"shadow_until": "soon"}}).shadow_active())
 
 
 class ReportTests(TempCase):

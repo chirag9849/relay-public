@@ -68,18 +68,16 @@
     "_note": "The free models get his Claude memory: the local model all of it, Groq the non-sensitive part, other clouds only the style rules."
   },
   "learning": {
-    "shadow_until": "2026-12-06",
     "min_evidence": 5,
     "pass_rate": 0.8,
     "fail_rate": 0.6,
-    "_note": "Testing period (rule 32): until shadow_until, every routed task is also answered by Claude and compared. Set shadow to false to stop early.",
     "free_use_local": false,
     "closed": true,
-    "_closed_note": "Close switch (owner, 5 Dec 2026): true closes Relay's paid learning for good. The judge, the picker shadow (first and later messages), msg_stats' checks and the nightly retrain stop spending (judge.learning_closed); routing keeps working on what it has learnt. Run eval/text_learning.py (the last round) before setting it: that script refuses to spend once it is true.",
+    "_closed_note": "Close switch (owner, 5 Dec 2026): Relay's paid learning is closed for good; routing keeps working on what it has learnt.",
     "_free_use_local_note": "False: in Claude chats free mode uses the free cloud, then Haiku, then Sonnet (design decision)."
   },
   "shared": {
-    "_note": "Shared learning (rule 78): when enabled, about every 30 minutes sends anonymous rating and judge verdict counts (model, effort, task type, size, surface, good/ok/bad) to the relay-learning Worker and gets the pooled counts back. Never prompts, never names. Off in this copy: to pool counts, run your own Worker (cloud/README.md), set its address as endpoint and enabled to true.",
+    "_note": "Free counts (rules 84 and 117): when enabled, a friend's PC sends daily saving totals and daily use counts to the relay-learning Worker. Numbers only, never prompts, never names. The owner's PC sends nothing. Off in this copy: to pool counts, run your own Worker (cloud/README.md), set its address as endpoint and enabled to true.",
     "enabled": false,
     "endpoint": "https://relay-learning.example.invalid"
   },
@@ -89,12 +87,9 @@
     "inr_per_usd": 88
   },
   "judge": {
-    "_note": "Reply checks on the Anthropic API for two weeks, then none, ever (owner, 28 Nov). Week 1: at most Rs 400 in total, week 2: Rs 250, nothing carried over, no daily limit (rule 201). Picker tracking (picker_shadow.py, rule 198) is paid from the same money. The two weeks start at window_start (this copy only: build_pack never ships it). See judge.py.",
+    "_note": "The paid reply checks are over for good (learning.closed): judge.py calls no API.",
     "enabled": true,
-    "inr_per_usd": 88,
-    "window_days": 14,
-    "window_start": "2026-11-28T22:41:46+05:30",
-    "week_total_inr": [400, 250]
+    "inr_per_usd": 88
   },
   "router_v5": {
     "_note": "Trained router v5 (owner approved 28 Nov 2026). Code tab follow-ups: v5 picks the model, from the chat itself (followup.py, 29 Nov: Haiku reads the last turns, about Rs 0.04, counted in api_budget; 'rag' is the older way with 8 examples; offline v5 when no key, no budget or a failure), never below Sonnet except a plain light message. Everywhere else the rules keep the model and v5 sets the effort. enough_conf below 0.9 never goes below the rules' model. enabled false gives the old behaviour exactly.",
@@ -104,8 +99,9 @@
     "code_followups": "chat",
     "risk": "balanced",
     "first_effort": {"haiku": "high"},
+    "send_private": true,
     "fable_pick": false,
-    "_fable_pick": "Rule 221 (4 Dec 2026): Relay may suggest Fable over its own Opus pick, only from his own evidence: the chat's last Opus turn at high effort or above was marked bad by him (his own mark in that same chat, within 45 minutes; a mark written through the MCP feedback tool does not count), or 3 clean Fable turns of his in that kind of task. Never from the estimate, never over Haiku or Sonnet, never switched by itself. fable_pick.py. false gives the old behaviour exactly.",
+    "_fable_pick": "Rule 221 (4 Dec 2026): Relay may suggest Fable over its own Opus pick, only from his own evidence: the chat's last Opus turn at high effort or above was marked bad by him (his own mark in that same chat, within 45 minutes; a mark written through the MCP feedback tool does not count). Never from what he chose to run, never from the estimate, never over Haiku or Sonnet, never while the plan's weekly Fable limit is used up, never switched by itself. fable_pick.py. false gives the old behaviour exactly.",
     "fable_top": false,
     "_fable_top": "Rule 221, his choice 'Hardest messages too' (4 Dec 2026): with fable_pick also true, Fable is suggested when Relay's own pick is already Opus at high or above and the message is one of the hardest: Relay's own effort is xhigh or max, the message class is risk, the kind is a deck/assignment/case answer, long writing, finance or valuation, legal or medical, a judgement or analysis question, or advice on a decision or plan, or his words alone ask for the best (level.explicit, no call). Fable at Relay's own effort (max only when that was max). Never over Haiku or Sonnet, never for light, named, short or empty messages, never switched by itself. No API call. Anything but true gives the old behaviour exactly."
   },
@@ -148,10 +144,6 @@
   },
   "true_savings": {
     "_readme": "True savings (4 Dec 2026): true_savings.py writes data/true_savings.json next to daily_savings.json, for the True savings page. It counts the full re-read of a mid-chat switch, failed cheaper turns, the test-day rule and Relay's own spend. Read-only, no API call. false = the file is not written and the page says so. The dashboard figure is never changed by this.",
-    "enabled": false
-  },
-  "proof": {
-    "_readme": "Weekly proof (4 Dec 2026): a quarter of judged messages are sealed (never trained on); once a week proof_weekly.py scores the router's rule fixed the week before on them, next to always-Sonnet and a same-cost Sonnet and Opus mix. No API call of its own; the judged messages come from the judge's weekly money. false = nothing is sealed and nothing is scored.",
     "enabled": false
   },
   "offload": {

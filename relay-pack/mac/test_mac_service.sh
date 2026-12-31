@@ -1,5 +1,5 @@
 #!/bin/bash
-# The background server as launchd runs it (CI VM, real user, dummy key): it starts, comes back after a crash, stops
+# The background server as launchd runs it (CI VM, real user, a fake claude): it starts, comes back after a crash, stops
 # and starts with bootout / bootstrap, writes its logs where check.sh says, listens only on this Mac, and check.sh
 # tells the truth at each point.
 #   bash relay-pack/mac/test_mac_service.sh
@@ -10,9 +10,10 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/relay-svc.XXXXXX")"
 T="$HOME/Library/Application Support/Relay Svc Test"
 D="gui/$(id -u)"; PL="$HOME/Library/LaunchAgents/$LABEL.plist"
 backup_claude "$WORK/bk"
-trap 'bash "$HERE/uninstall.sh" --target "$T" --yes >/dev/null 2>&1; security delete-generic-password -s Relay -a RELAY_ANTHROPIC_API_KEY >/dev/null 2>&1; restore_claude "$WORK/bk"; rm -rf "$WORK"' EXIT
+trap 'bash "$HERE/uninstall.sh" --target "$T" --yes >/dev/null 2>&1; restore_claude "$WORK/bk"; rm -rf "$WORK"' EXIT
 
-RELAY_ANTHROPIC_API_KEY="$DUMMY" bash "$HERE/install.sh" --source "$REPO/relay" --target "$T" --key-from-env --skip-key-test --no-link --yes > "$WORK/inst.log" 2>&1 \
+fake_claude "$WORK/bin"
+bash "$HERE/install.sh" --source "$REPO/relay" --target "$T" --no-link --yes > "$WORK/inst.log" 2>&1 \
   && pass "install with the server" || { fail "install with the server"; tail -n 20 "$WORK/inst.log"; }
 wait_answers 30 && pass "server answers after install" || fail "server answers after install"
 plutil -lint "$PL" >/dev/null && pass "the LaunchAgent file is valid (plutil -lint)" || fail "the LaunchAgent file is valid"
@@ -20,6 +21,10 @@ P1="$(server_pid)"; [ -n "$P1" ] && pass "launchd runs the server (pid $P1)" || 
 L="$(lsof -nP -a -p "${P1:-0}" -iTCP -sTCP:LISTEN 2>/dev/null | awk 'NR>1 {print $9}' | sort -u | tr '\n' ' ')"
 case "$L" in "127.0.0.1:8765 ") pass "listens only on 127.0.0.1:8765" ;; *) fail "listens only on 127.0.0.1:8765 (found: $L)" ;; esac
 [ -f "$T/data/logs/server.err.log" ] && [ -f "$T/data/logs/server.out.log" ] && pass "logs are in data/logs/ (server.out.log, server.err.log)" || fail "logs are in data/logs/"
+# the menu bar icon (tray.py): one osascript child of the server
+n=0; while [ $n -lt 15 ] && ! pgrep -f RelayTarget >/dev/null; do sleep 1; n=$((n+1)); done
+[ "$(pgrep -f RelayTarget | wc -l | tr -d ' ')" = 1 ] && pass "one menu bar icon runs" || fail "one menu bar icon runs"
+fact "menu bar icon memory: $(ps -o rss= -p "$(pgrep -f RelayTarget | head -n 1)" 2>/dev/null | tr -d ' ') KB"
 bash "$T/check.sh" --target "$T" > "$WORK/c.log" 2>&1 && pass "check.sh: all PASS while it runs" || { fail "check.sh: all PASS while it runs"; cat "$WORK/c.log"; }
 
 # a crash: kill -9 (launchd counts it as a failed exit and starts it again, at most every 30 s)

@@ -1,7 +1,7 @@
 #!/bin/bash
 # A person's whole path with the released Mac download of the public edition, on a real Mac, with a picture at every
 # step they see. Only for GitHub's throwaway Macs (the public copy's .github/workflows/macos.yml): it moves Python aside,
-# edits /etc/hosts, installs, uninstalls. Pictures and Terminal transcripts go to $SHOTS. The Anthropic key is made up.
+# edits /etc/hosts, installs, uninstalls. Pictures and Terminal transcripts go to $SHOTS. The saved key is made up; there is no Claude Code here.
 # PASS / FAIL are checks, FACT is what the Mac did.
 # PART=first (download, install, install again, check, uninstall) and PART=rest (app, sign-in, extension, update, a home
 # with a space) run side by side on two Macs of each kind: one after another they took 13 minutes.
@@ -48,17 +48,15 @@ term_front() { osa -e 'tell application "Terminal"' -e "set index of window id $
 last_line() { printf '%s\n' "$1" | sed '/^[[:space:]]*$/d' | tail -n 1; }
 
 # answer PROMPT: what a beginner types at this line (REPLY). Fails when the line is not a question.
-KEYS_TYPED=0; MODE=first
+MODE=first
 answer() {
   case "$1" in
     *"Press Return to open this page"*) [ "$MODE" = first ] && REPLY="" || REPLY="s" ;;
-    *"Paste your key here"*)
-      KEYS_TYPED=$((KEYS_TYPED+1)); REPLY=""
-      case "$MODE:$KEYS_TYPED" in first:1) REPLY="abc123" ;; first:2|again:1) REPLY="$FAKE_KEY" ;; esac ;;
+    *"A box is open on your screen"*) pkill -f "Finish later"; return 1 ;;   # closing the box is "Finish later"
     *"type numbers to switch parts"*|*"Install Relay into"*|*"Set up free models now"*|*"Link 'relay' into"*) REPLY="" ;;
     *"Add Relay to Chrome"*) [ "$MODE" = first ] && REPLY="" || REPLY="s" ;;
     *"Add Relay to "*) REPLY="s" ;;
-    *"Press Return when the card"*|*"Press Return to close this window"*) REPLY="" ;;
+    *"When you see a card"*|*"Press Return to close this window"*) REPLY="" ;;
     *"Remove Relay from"*) REPLY="y" ;;
     *) return 1 ;;
   esac
@@ -114,12 +112,6 @@ NEW_TAG="${RELEASE_TAG:-$(printf '%s\n' "$TAGS" | sed -n 1p)}"; OLD_TAG="$(print
 [ -n "$OLD_TAG" ] || { echo "FAIL  two releases could not be listed"; exit 1; }
 fact "the newest release is $NEW_TAG, the one before it $OLD_TAG"
 pack_url() { echo "https://github.com/$GITHUB_REPOSITORY/releases/download/$1/RelayPack-mac-public.zip"; }
-# The made-up key reaches the real Anthropic service once per run (Apple chip, the first install), to see a refused key
-# and a new Python's certificates. Everywhere else Anthropic is pointed at this Mac, so nothing leaves.
-block_anthropic() { grep -q api.anthropic.com /etc/hosts || echo "127.0.0.1 api.anthropic.com" | sudo tee -a /etc/hosts >/dev/null; }
-REFUSAL="does not accept this key"
-[ "$(uname -m)" = arm64 ] || { REFUSAL="Could not reach Anthropic"; block_anthropic; }
-
 phase "1. a clean Mac: no Homebrew or python.org Python, zsh, no shell files"
 mkdir -p "$W/hidden"
 for f in /Library/Frameworks/Python.framework /opt/homebrew/bin/python3* /usr/local/bin/python3*; do
@@ -170,7 +162,7 @@ fi
 
 phase "3. the steps as written, on a Mac with no Python"
 quit_apps Safari "Google Chrome" Terminal
-MODE=first; KEYS_TYPED=0
+MODE=first
 run nopython 60 "$INSTALL"
 { [ "$EXIT" = 1 ] && grep -q "python.org/downloads/macos" "$SHOTS/terminal-nopython.txt" && [ ! -e "$T/relay.py" ]; } \
   && pass "no Python: it stops, says where to get it, installs nothing" || fail "no Python: it stops and says where to get it"
@@ -198,32 +190,31 @@ snapshot > "$W/before"
 if [ "$PART" = first ]; then
 phase "5. installed as a beginner"
 quit_apps Safari "Google Chrome" Terminal
-MODE=first; KEYS_TYPED=0
+MODE=first
 run install 200 "$INSTALL"
-[ "$EXIT" = 0 ] && grep -q "DONE. RELAY IS INSTALLED." "$SHOTS/terminal-install.txt" && pass "install ends with DONE" || fail "install ends with DONE"
-grep -q "not a key" "$SHOTS/terminal-install.txt" && pass "text that is not a key is refused at once" || fail "text that is not a key is refused at once"
-grep -q "$REFUSAL" "$SHOTS/terminal-install.txt" && pass "a key that does not work is explained: $REFUSAL" || fail "a key that does not work is explained: $REFUSAL"
+[ "$EXIT" = 0 ] && grep -q "RELAY IS INSTALLED." "$SHOTS/terminal-install.txt" && pass "install ends with INSTALLED" || fail "install ends with INSTALLED"
+grep -q "It needs no API key." "$SHOTS/terminal-install.txt" && grep -q "Claude Code is not on this Mac yet" "$SHOTS/terminal-install.txt" \
+  && pass "it says no key is needed and that Claude Code is missing" || fail "it says no key is needed and that Claude Code is missing"
 fact "clipboard after 'Add Relay to Chrome': $(pbpaste)"
 network_question && fail "macOS does not ask about devices on the local network" || pass "macOS does not ask about devices on the local network"
 quit_apps Safari "Google Chrome"
 
-phase "6. run the installer again (Anthropic is now unreachable, so the key is saved without a test)"
-block_anthropic
-MODE=again; KEYS_TYPED=0
+phase "6. run the installer again, over a key an older Relay saved"
+security add-generic-password -U -s Relay -a RELAY_ANTHROPIC_API_KEY -w "$FAKE_KEY"
+MODE=again
 run again 150 "$INSTALL"
 [ "$EXIT" = 0 ] && pass "second run of the installer exits 0" || fail "second run of the installer exits 0"
-[ "$(security find-generic-password -s Relay -a RELAY_ANTHROPIC_API_KEY -w 2>/dev/null)" = "$FAKE_KEY" ] && pass "the key is in the login Keychain" || fail "the key is in the login Keychain"
+[ "$(security find-generic-password -s Relay -a RELAY_ANTHROPIC_API_KEY -w 2>/dev/null)" = "$FAKE_KEY" ] && pass "the saved key is left alone" || fail "the saved key is left alone"
 
 phase "7. check.sh and the server"
 MODE=again; run check 60 '"$HOME/Library/Application Support/Relay/check.sh"'
-[ "$EXIT" = 0 ] && pass "check.sh: every row passes" || fail "check.sh: every row passes ($(grep '^FAIL' "$SHOTS/terminal-check.txt" | tr '\n' ' '))"
+[ "$(grep '^FAIL' "$SHOTS/terminal-check.txt" | grep -vc "Claude plan")" = 0 ] && pass "check.sh: only the Claude plan row fails (no Claude Code here)" || fail "check.sh: only the Claude plan row fails ($(grep '^FAIL' "$SHOTS/terminal-check.txt" | tr '\n' ' '))"
 t "the server answers on 127.0.0.1:8765" wait_answers 20
 
 uninstall_check
 finish; exit
 fi
 
-block_anthropic
 curl -sSL -o "$W/new.zip" "$(pack_url "$NEW_TAG")"; ditto -x -k "$W/new.zip" "$DL"
 cp "$DL/RelayPack-mac/Relay/pack_version.json" "$W/new_version.json"
 bash "$DL/RelayPack-mac/install.sh" --yes --no-key > "$SHOTS/rest-install.txt" 2>&1 || fail "the newest release installs"
@@ -257,8 +248,6 @@ item "Check Relay" check-relay 20; dialog OK
 item "Free models on/off" free-models 6; dialog Close
 item "Free model key" free-model-key 4; dialog Skip
 item "Browsers" browsers 6; events 'key code 53' >/dev/null; sleep 2
-item "Change API key" change-key 6
-term_found; term_front; printf '%s\n' "$(term_text)" > "$SHOTS/terminal-change-key.txt"; term_send ""; sleep 4; snap app-change-key-skipped; term_send ""; quit_apps Terminal
 phase "9. sign out and in again (the LaunchAgent is unloaded and loaded)"
 quit_apps Safari "Google Chrome" Terminal
 UIDN="$(id -u)"; launchctl bootout "gui/$UIDN/$LABEL" >/dev/null 2>&1; wait_silent 15
@@ -325,7 +314,7 @@ sleep 4; snap old-release-installed
 network_question && fact "$OLD_TAG: macOS asks about devices on the local network" || fact "$OLD_TAG: no question about the local network"
 echo kept > "$T/data/rehearsal-marker"
 quit_apps Safari "Google Chrome" Terminal
-MODE=update; KEYS_TYPED=0
+MODE=update
 run update 200 "$INSTALL"
 [ "$EXIT" = 0 ] && cmp -s "$W/new_version.json" "$T/pack_version.json" && pass "the newest release updates it" || fail "the newest release updates it"
 [ "$(cat "$T/data/rehearsal-marker" 2>/dev/null)" = kept ] && pass "the data folder is kept" || fail "the data folder is kept"
