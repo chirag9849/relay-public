@@ -111,17 +111,22 @@ class TestRouteCosts(V4Case):
 
 
 class TestPauseEndpoints(V4Case):
+    def state(self):
+        body = self.get_json("/api/pause")[2]
+        self.assertRegex(body.pop("install"), r"^[0-9a-f]{16}$")     # GET also says which installed copy answers
+        return body
+
     def test_default_state(self):
-        status, _, body = self.get_json("/api/pause")
-        self.assertEqual((status, body), (200, {"paused": False, "until": None}))
+        self.assertEqual(self.get_json("/api/pause")[0], 200)
+        self.assertEqual(self.state(), {"paused": False, "until": None})
 
     def test_pause_for_minutes_then_expiry_on_the_fake_clock(self):
         status, _, body = self.post_json("/api/pause", {"minutes": 15})
         self.assertEqual((status, body), (200, {"paused": True, "until": T0 + 900}))
         self.assertTrue((Path(self.tmp.name) / "pause.json").exists())
-        self.assertEqual(self.get_json("/api/pause")[2], {"paused": True, "until": T0 + 900})
+        self.assertEqual(self.state(), {"paused": True, "until": T0 + 900})
         self.now[0] = T0 + 901
-        self.assertEqual(self.get_json("/api/pause")[2], {"paused": False, "until": None})
+        self.assertEqual(self.state(), {"paused": False, "until": None})
 
     def test_pause_until_resumed_with_null_or_missing_minutes(self):
         for body in ({"minutes": None}, {}):
@@ -135,7 +140,7 @@ class TestPauseEndpoints(V4Case):
         self.post_json("/api/pause", {})
         status, _, out = self.post_json("/api/resume", {})
         self.assertEqual((status, out), (200, {"paused": False, "until": None}))
-        self.assertEqual(self.get_json("/api/pause")[2], {"paused": False, "until": None})
+        self.assertEqual(self.state(), {"paused": False, "until": None})
 
     def test_bad_minutes_give_400(self):
         for bad in (0, -1, "soon", True):

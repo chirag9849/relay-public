@@ -1,12 +1,12 @@
 #!/bin/bash
 # Relay installer for macOS (bash 3.2 compatible). No sudo, no admin. Only a copy from an invite sends anything: why an
 # install went wrong, to the person who invited you (see "failure report" below).
-#   bash install.sh [--source DIR] [--target DIR] [--no-key] [--key-from-env] [--skip-key-test] [--no-start] [--no-link] [--pin XXXX-XXXX] [--parts LIST] [--free yes|no] [--yes]
+#   bash install.sh [--source DIR] [--target DIR] [--no-start] [--no-link] [--pin XXXX-XXXX] [--parts LIST] [--free yes|no] [--yes]
+# Relay picks on your own Claude plan: no API key is asked for, tested or stored.
 # --source DIR       folder holding Relay's files (default: ../../relay in the repo, or ./Relay inside a built pack)
 # --target DIR       install folder (default "$HOME/Library/Application Support/Relay")
-# --no-key           do not ask for or store an API key
-# --key-from-env     read RELAY_ANTHROPIC_API_KEY from the environment instead of asking
-# --skip-key-test    store the key without testing it online
+# --no-key           ask nothing about your plan or the free models (an update passes it)
+# --key-from-env, --skip-key-test   accepted and ignored (older commands)
 # --no-start         do not load the background server (the LaunchAgent file is still written)
 # --no-link          do not link the relay command into /usr/local/bin (if writable) or ~/.local/bin
 # --pin XXXX-XXXX    the invite PIN (8 characters) (only a copy from an invite asks for one; the public edition never does)
@@ -20,15 +20,14 @@ set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SOURCE=""
 TARGET="$HOME/Library/Application Support/Relay"
-PIN=""; PARTS=""; FREE=""; NO_KEY=0; KEY_ENV=0; SKIP_TEST=0; NO_START=0; NO_LINK=0; ANY_OS=0; YES=0
+PIN=""; PARTS=""; FREE=""; NO_KEY=0; NO_START=0; NO_LINK=0; ANY_OS=0; YES=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --source) [ -n "${2:-}" ] || { echo "$1 needs a value" >&2; exit 2; }; SOURCE="$2"; shift 2 ;;
     --target) [ -n "${2:-}" ] || { echo "$1 needs a value" >&2; exit 2; }; TARGET="$2"; shift 2 ;;
     --no-key) NO_KEY=1; shift ;;
-    --key-from-env) KEY_ENV=1; shift ;;
-    --skip-key-test) SKIP_TEST=1; shift ;;
+    --key-from-env|--skip-key-test) shift ;;
     --no-start) NO_START=1; shift ;;
     --no-link) NO_LINK=1; shift ;;
     --pin) [ -n "${2:-}" ] || { echo "$1 needs a value" >&2; exit 2; }; PIN="$2"; shift 2 ;;
@@ -83,7 +82,7 @@ use strict; use warnings; use Encode qw(decode); use JSON::PP;
 sub env { my $v = $ENV{$_[0]}; decode("UTF-8", defined $v ? $v : "") }
 sub clean {
     my $t = shift;
-    for (split /\n/, env("R_SECRETS")) {        # the PIN and the key of this run, however they are written
+    for (split /\n/, env("R_SECRETS")) {        # the PIN of this run, however it is written
         my $p = join "[\\s-]*", map { quotemeta } grep { !/[\s-]/ } split //;
         $t =~ s/$p/(hidden)/gi if length $p;
     }
@@ -134,12 +133,11 @@ $(scutil --get ComputerName 2>/dev/null)
 $(scutil --get LocalHostName 2>/dev/null)"
   body="$(R_ERROR="$1" R_LOG="$2" R_INSTALLED="$3" R_STEP="$STEP" R_VERSION="${label:+$label ($ver)}" R_SYSTEM="$system" \
     R_INVITE="$(sed -n 's/.*invite[\\": ]*\([0-9a-f]\{32\}\).*/\1/p' "$TARGET/data/activation.json" 2>/dev/null)" \
-    R_SECRETS="$PIN
-${KEY:-}" R_NAMES="$names" perl -e "$REPORT_PL" 2>/dev/null)"
+    R_SECRETS="$PIN" R_NAMES="$names" perl -e "$REPORT_PL" 2>/dev/null)"
   [ -n "$body" ] || return 0
   printf '%s' "$body" | curl -fs -m 10 -A Relay-Setup -H 'Content-Type: application/json; charset=utf-8' -H 'Expect:' \
     --data-binary @- "$url" 2>/dev/null | grep -q '"ok": *true' &&
-    say "What went wrong was sent to the person who invited you, without your keys or PIN."
+    say "We told the person who invited you what went wrong. Your keys and PIN were not sent."
   return 0
 }
 # ---- end failure report
@@ -149,7 +147,7 @@ die()  {
     printf '%sNOT FINISHED. RELAY IS NOT INSTALLED YET.%s\n' "$BOLD" "$PLAIN"
     printf 'STOPPED: %s\n' "$1"
     printf 'What to do:\n%s\n' "${2:-Read the line above, then run this installer again.}"
-    printf 'Running the installer again is safe: what is already done is kept.\n'
+    printf 'It is safe to run the installer again. What is already done stays.\n'
     bar "$RED"; } >&2
   # a stop by the person and a refused PIN are not faults
   [ "$THEIRS" = 1 ] || report "${REASON:-$1}" "$DONE_LIST$SKIP_LIST$SAID
@@ -162,36 +160,18 @@ if [ "$IS_MAC" = 0 ]; then
   [ "$ANY_OS" = 1 ] || die "This installer is for macOS." "On Windows use Install-Relay.cmd. For a test run elsewhere, add --any-os."
   say "Not macOS: test run. The Keychain, certificates, background server and Relay app steps are skipped."
 fi
+# Claude Code needs macOS 13. An update of a Relay that is already there is left to run.
+if [ "$IS_MAC" = 1 ] && [ "$UPDATE" = 0 ]; then
+  case "$(sw_vers -productVersion 2>/dev/null)" in 10.*|11|11.*|12|12.*) THEIRS=1
+    die "Relay needs macOS 13 or newer." "Update your Mac in System Settings, General, Software Update, then run the installer again." ;; esac
+fi
 ask_yes() { # ask_yes "question" : default yes; no terminal = yes
   [ "$YES" = 1 ] && return 0
   [ -t 0 ] || return 0
   printf '%s [Y/n] ' "$1"; read -r a; case "$a" in n|N|no|NO) return 1 ;; *) return 0 ;; esac
 }
 
-# ---- key helpers (relay-pack/tests/test_mac_beginner.py runs this block on its own)
-KEY_PAGE="https://platform.claude.com/keys/api-keys"
-BILL_PAGE="https://platform.claude.com/spending/billing"
-KEY_PREFIX="sk-""ant-"   # written in two halves: the pack's secret scan refuses the plain prefix in any file
-key_problem() { # key_problem KEY : says why this text cannot be a key; says nothing when it can
-  case "$1" in
-    *[[:space:]]*|*\"*|*\'*|*\\*) say "The key has a space, quote or backslash in it; it was probably pasted wrongly." ;;
-    "$KEY_PREFIX"*) ;;
-    *) say "That is not a key. A key starts with $KEY_PREFIX. Nothing was sent." ;;
-  esac
-}
-ask_key() { # reads a key into KEY, hidden. Return alone = skip. Text that cannot be a key is asked for again.
-  local why
-  while :; do
-    printf 'Paste your key here (or press Return to skip for now): '
-    read -r -s KEY || KEY=""
-    printf '\n'
-    [ -n "$KEY" ] || return 0
-    why="$(key_problem "$KEY")"
-    [ -n "$why" ] || return 0
-    say "$why"
-    say "Copy the whole key and paste it again."
-  done
-}
+# ---- pages (relay-pack/tests/test_mac_beginner.py runs this block on its own)
 offer_page() { # offer_page URL : OFFER is 1 only when a person is at a Mac, never in an unattended or test run
   [ "$OFFER" = 1 ] || return 0
   local a
@@ -200,79 +180,122 @@ offer_page() { # offer_page URL : OFFER is 1 only when a person is at a Mac, nev
   case "$a" in s|S) return 0 ;; esac
   open "$1" >/dev/null 2>&1 || say "     The page did not open. Type the address into your browser."
 }
-key_guide() {
-  say "What is a key? It is like a password that lets Relay ask Anthropic which model fits."
-  say "It is separate from your Claude plan. It costs a few paise per message, and Relay stops at Rs 300 a month."
-  say ""
-  say "Get your key in three steps:"
-  say "  1. Open $KEY_PAGE and sign in (make an account if you have none)."
-  offer_page "$KEY_PAGE"
-  say "  2. Open $BILL_PAGE and press Buy credits (at least 5 US dollars, by card)."
-  offer_page "$BILL_PAGE"
-  say "  3. Go back to the first page and press Create key. If it first shows other ways to connect, press"
-  say "     Somewhere else. Give the key a name, for example Relay, and pick no end date. Copy the key straight"
-  say "     away (it is shown only once) and paste it here."
-  say ""
-  say "Nothing shows while you paste. That is normal. Press Return after pasting."
-  say "Relay keeps the key in your Mac's Keychain (its safe place for passwords), not in a file."
-  say "If you saved a key in an earlier run, just press Return: the saved key stays."
+# ---- end pages
+
+# ---- plan helpers (relay-pack/tests/test_mac_plan.py runs this block on its own)
+# Relay's picks run on the person's own Claude plan (smart_router.plan), through a hidden Claude Code that the server
+# starts. No API key is asked for or stored. Nothing here reads a sign-in: relay_setup.py asks `claude`.
+claude_path() { "$PY" -I "$SETUP" plan-exe 2>/dev/null | tr -d '\r'; }   # one finder: claude_code_update.find_claude
+login_cmd() { # the whole path: a fresh Terminal window does not know `claude` after Anthropic's installer
+  local c; c="$(claude_path)"; printf '"%s" auth login' "${c:-$HOME/.local/bin/claude}"
 }
-# The test is one tiny call to the cheapest model (1 token out), as on Windows: the only way to see "no credit".
-# It prints an HTTP code, "nocredit" or "net". The key goes in the environment, never on a command line.
-IFS= read -r -d '' KEYTEST_PY <<'PYEOF' || true
-import json, os, urllib.request, urllib.error
-body = {"model": "claude-haiku-5-5", "max_tokens": 1, "messages": [{"role": "user", "content": "hi"}]}
-req = urllib.request.Request("https://api.anthropic.com/v1/messages", data=json.dumps(body).encode(),
-    headers={"x-api-key": os.environ["RELAY_TEST_KEY"], "anthropic-version": "2023-06-01",
-             "content-type": "application/json"})
-try:
-    print(urllib.request.urlopen(req, timeout=20).status)
-except urllib.error.HTTPError as e:
-    why = e.read().decode("utf-8", "replace").lower() if e.code == 400 else ""
-    print("nocredit" if e.code == 402 or "credit" in why or "billing" in why else e.code)
-except Exception:
-    print("net")
-PYEOF
-test_key() {
-  (
-    if [ -s "$TARGET/macos_ca.pem" ]; then export SSL_CERT_FILE="$TARGET/macos_ca.pem"; fi
-    RELAY_TEST_KEY="$KEY" "$PY" -I -c "$KEYTEST_PY" 2>/dev/null
-  )
+saved_key() { # an earlier Relay stored a key (this looks for the Keychain item, it never reads the key)
+  [ "$IS_MAC" = 1 ] && perl -e 'alarm shift @ARGV; exec @ARGV or exit 127' 10 security find-generic-password -s Relay -a RELAY_ANTHROPIC_API_KEY >/dev/null 2>&1
 }
-check_key() { # tests KEY and sets KEY_RESULT: ok, untested, "no credit yet", or none (the person skipped)
-  local code a
-  while [ -n "$KEY" ]; do
-    say "Testing your key with one tiny call to Anthropic (it costs a fraction of a paisa)..."
-    code="$(test_key)"
-    case "$code" in
-      200) say "The key works."; KEY_RESULT="ok"; return 0 ;;
-      401|403)
-        [ "$CAN_ASK" = 1 ] || die "Anthropic says this key is not valid (HTTP $code). Nothing was stored." "Check it at $KEY_PAGE and run the installer again."
-        say "Anthropic does not accept this key: it is wrong, cut short or was deleted. Nothing was stored."
-        say "Next: make a new key at $KEY_PAGE and paste it here."
-        KEY_RESULT="none"; ask_key ;;
-      nocredit)
-        say "The key is real, but your Anthropic account has no credit, so Anthropic will not answer."
-        say "Next: open $BILL_PAGE and press Buy credits (at least 5 US dollars)."
-        KEY_RESULT="no credit yet"
-        [ "$CAN_ASK" = 1 ] || return 0
-        offer_page "$BILL_PAGE"
-        printf 'Press Return to test again, type s to save the key and add credit later, or n to paste another key: '
-        read -r a || a=s
-        case "$a" in s|S) return 0 ;; n|N) KEY_RESULT="none"; ask_key ;; esac ;;
-      429|5??)
-        say "Anthropic is busy right now. Your key is not the problem. It is saved without a test."
-        KEY_RESULT="untested"; return 0 ;;
-      net)
-        say "Could not reach Anthropic. Check your internet connection. Your key is saved without a test."
-        KEY_RESULT="untested"; return 0 ;;
-      *)
-        say "Anthropic gave an answer Relay does not understand (${code:-none}). Your key is saved without a test."
-        KEY_RESULT="untested"; return 0 ;;
-    esac
+plan_check() { # PLAN_STATE: ok, not_found, signed_out, not_plan, old or failed. PLAN_EMAIL is only ever put in a box
+  local out n
+  for n in 1 2; do
+    out="$("$PY" -I "$SETUP" plan-check | tr -d '\r')"
+    PLAN_STATE="$(printf '%s\n' "$out" | sed -n 's/^PLAN: //p')"
+    case "$PLAN_STATE" in ok|not_found|signed_out|not_plan|old) break ;; *) PLAN_STATE=failed ;; esac
   done
+  PLAN_EMAIL="$(printf '%s\n' "$out" | sed -n 's/^EMAIL: //p')"
 }
-# ---- end key helpers
+plan_test() { # one tiny real question: only its answer lets setup say it is finished
+  local out
+  PLAN_TESTED=no; TEST_WHY=""
+  [ "$PLAN_STATE" = ok ] || return 0
+  say "     Asking your Claude plan one tiny test question..."
+  out="$("$PY" -I "$SETUP" plan-test | tr -d '\r')"
+  case "$out" in *"TEST: ok"*) PLAN_TESTED=ok ;; *) TEST_WHY="$(printf '%s\n' "$out" | sed -n 's/^TEST: failed *//p')" ;; esac
+}
+plan_missing() { # what is missing and how to fix it
+  case "$PLAN_STATE" in
+    not_found) say "Claude Code is not on this Mac yet. To get it, open Terminal and type: curl -fsSL https://claude.ai/install.sh | bash  (or see https://claude.com/claude-code). Then type: $(login_cmd)" ;;
+    signed_out) say "Claude Code is not signed in. In Terminal type: $(login_cmd)" ;;
+    not_plan) say "Relay needs a paid Claude plan. This Claude Code is signed in with a free account, or one that charges for each use."
+      say "    Relay starts by itself once you upgrade. To sign in with another account, type in Terminal: $(login_cmd)" ;;
+    old) say "Claude Code on this Mac is too old for Relay. To update it, open Terminal and type: curl -fsSL https://claude.ai/install.sh | bash" ;;
+    failed) say "Claude Code did not answer. Run this installer again in a few minutes." ;;
+    ok) say "Your Claude plan did not answer the test question${TEST_WHY:+ ($TEST_WHY)}. Run this installer again in a few minutes." ;;
+  esac
+}
+claude_app() { [ -d "/Applications/Claude.app" ] || [ -d "$HOME/Applications/Claude.app" ]; }
+tick() { printf '  %s\xe2\x9c\x93%s %s\n' "${GREEN:-}" "${PLAIN:-}" "$1"; }
+button() { # button TEXT NAME [OTHER]: a real Mac box; true only when NAME is clicked. OTHER is "Finish later"
+  local other="${3:-Finish later}"
+  say "     A box is open on your screen. Click $2 or $other."
+  CLICKED="$(osascript -e 'on run a' -e 'activate' -e 'display dialog (item 1 of a) with title "Relay setup" buttons {item 3 of a, item 2 of a} default button 2' -e 'return button returned of result' -e 'end run' "$1" "$2" "$other" 2>/dev/null)"
+  [ "$CLICKED" = "$2" ]
+}
+not_done() { FAILED="$1 "; say "     $1"; }   # said here, and again in the next box
+install_claude_code() { # Anthropic's own installer, only after the click. Control+C stops it, not the setup
+  say "     Installing Claude Code. This can take a few minutes, and nothing shows while it downloads. To stop, press Control+C."
+  trap : INT
+  curl -fsSL --max-time 900 https://claude.ai/install.sh | bash
+  trap - INT
+  plan_check
+  case "$PLAN_STATE" in not_found|old) not_done "Claude Code did not install." ;; esac
+}
+sign_in() { # Claude Code's own sign-in, in the browser. It ends after 10 minutes, or with Control+C
+  local c; c="$(claude_path)"
+  [ -n "$c" ] || { not_done "Claude Code could not be found to sign in."; return 0; }
+  say "     Your browser will open. Setup waits 10 minutes. To stop waiting, press Control+C."
+  trap : INT
+  perl -e 'alarm shift @ARGV; exec @ARGV or exit 127' 600 "$c" auth login --claudeai || not_done "The sign-in did not finish."
+  trap - INT
+  plan_check
+}
+offer_app() { # the Claude app is an extra: offered once, never required, never waited for
+  local d
+  { claude_app || [ -n "${APP_ASKED:-}" ]; } && return 0
+  APP_ASKED=1
+  button "Extra: the Claude app from Anthropic. Relay does not need it. It opens an install window that may ask for your Mac password." "Install Claude" || return 0
+  say "     Downloading the Claude app. To stop, press Control+C."
+  trap : INT
+  d="$(mktemp -d)" && curl -fL --max-time 1800 --progress-bar -o "$d/Claude.pkg" https://claude.ai/api/desktop/darwin/universal/pkg/latest/redirect && open "$d/Claude.pkg" &&
+    say "     Follow the steps in the install window. Setup goes on; you do not need to wait." ||
+    say "     The Claude app did not download. Relay does not need it. You can get it from https://claude.com/download"
+  trap - INT
+}
+plan_help() { # sets PLAN_STATE, PLAN_TESTED and PLAN_SET; a person at the keyboard (ASK=1) gets a button for each step
+  local what
+  FAILED=""
+  plan_check
+  if [ "$ASK" = 1 ]; then
+    what=""
+    case "$PLAN_STATE" in
+      not_found) what="Claude Code is not on this Mac yet. Relay needs it." ;;
+      old) what="Claude Code on this Mac is too old for Relay." ;;
+    esac
+    [ -z "$what" ] || ! button "$what Install Claude gets it from Anthropic, the company that makes Claude. Nothing is installed unless you click it." "Install Claude" || install_claude_code
+    [ "$PLAN_STATE" != signed_out ] || ! button "${FAILED}The Claude app and browser sign-in do not sign in Claude Code, so Relay needs you to sign in once more. Sign in to Claude opens Claude's page in your browser. Setup never asks for, sees or stores your password or a code." "Sign in to Claude" || sign_in
+    # whose account: shown in a box on this screen only, never printed (the failure report holds what is printed)
+    case "$PLAN_STATE" in
+      ok) if [ -n "$PLAN_EMAIL" ]; then
+          button "Claude Code is signed in as $PLAN_EMAIL. Is this the one with your paid plan? Signing in with another account also changes Claude Code on this Mac for your other work." "Yes" "Sign in with another account"
+          [ "$CLICKED" != "Sign in with another account" ] || sign_in
+        fi ;;
+      not_plan) ! button "Relay needs a paid Claude plan. Claude Code is signed in${PLAN_EMAIL:+ as $PLAN_EMAIL}, with a free account or one that charges for each use. Signing in with another account also changes Claude Code on this Mac. Your browser may offer the same account: sign out on claude.ai first." "Sign in to Claude" || sign_in ;;
+    esac
+    offer_app
+  fi
+  plan_test
+  if claude_app; then tick "Claude app"; fi
+  case "$PLAN_STATE" in ok|signed_out|not_plan) tick "Claude Code" ;; esac
+  case "$PLAN_STATE" in ok|not_plan) tick "Signed in" ;; esac
+  if [ "$PLAN_TESTED" = ok ]; then tick "Paid plan"; else skip "$(plan_missing)"; fi
+  # no saved key: on, and Relay starts by itself later (the server refuses an account that could be billed).
+  # A saved key is never deleted here and no longer used. Setup never writes "off": an "off" beside a saved key is the
+  # person's own choice (relay key), and only an install run by hand with a plan that answers changes it.
+  local was=""
+  ! saved_key || was="$("$PY" -I "$SETUP" plan-get --relay "$TARGET" | tr -d '\r')"
+  if [ "$was" = "PLAN-SWITCH: off" ] && { [ "$UPDATE" = 1 ] || [ "$PLAN_TESTED" != ok ]; }; then PLAN_SET=""
+  else PLAN_SET=on
+    ! saved_key || say "Relay no longer needs or uses your saved API key. To remove it: \"$TARGET/bin/relay\" key remove"
+  fi
+}
+# ---- end plan helpers
 
 # ---- source folder
 if [ -z "$SOURCE" ]; then
@@ -299,7 +322,9 @@ if [ "$UPDATE" = 0 ]; then
   say "  Haiku:  small and quick, for simple questions."
   say "  Sonnet: the everyday one."
   say "  Opus:   the strongest, uses up your plan fastest."
-  say "You do not have to know which one to use: Relay tells you, on every message."
+  say "You do not need to know which one to use. Relay tells you, on every message."
+  say ""
+  say "Relay uses your own Claude plan (a paid plan, with Claude Code signed in). It needs no API key."
 fi
 
 # ---- 1. Python 3.12+
@@ -346,24 +371,17 @@ PYVER="$("$PY" -c 'import sys; print("%d.%d.%d" % sys.version_info[:3])')"
 say "Using $PY (Python $PYVER)"
 did "Python $PYVER found ($PY)"
 
-# ---- 2. API key (read now, stored after the folder exists)
-step "2. API key"
-KEY=""; CAN_ASK=0; OFFER=0
-if [ "$NO_KEY" = 1 ]; then
-  skip "API key (--no-key). Add it later: security add-generic-password -U -s Relay -a RELAY_ANTHROPIC_API_KEY -w"
-elif [ "$KEY_ENV" = 1 ]; then
-  KEY="${RELAY_ANTHROPIC_API_KEY:-}"
-  [ -n "$KEY" ] || die "--key-from-env was given but RELAY_ANTHROPIC_API_KEY is empty."
-  WHY="$(key_problem "$KEY")"
-  [ -z "$WHY" ] || die "$WHY Nothing was changed."
-elif [ -t 0 ]; then
-  CAN_ASK=1; [ "$YES" = 0 ] && [ "$IS_MAC" = 1 ] && OFFER=1
-  key_guide
-  ask_key
-  [ -n "$KEY" ] || skip "API key (you pressed Return)"
-else
-  skip "API key (no terminal to ask in; use --key-from-env or --no-key)"
-fi
+# ---- 2. Your Claude plan (the switch is written after the folder exists)
+step "2. Your Claude plan"
+ASK=0; OFFER=0; PLAN_SET=""; PLAN_STATE=""
+if [ -t 0 ] && [ "$YES" = 0 ] && [ "$NO_KEY" = 0 ]; then ASK=1; [ "$IS_MAC" = 1 ] && OFFER=1; fi
+[ "$UPDATE" = 1 ] || say "On Claude Pro, 15,000 messages use about 1% of your week. You will run out of things to say first. If you reach your plan's limit, Relay makes its own simple guess until the limit resets. You are not charged."
+plan_help
+
+ca_export() { # the Mac's own certificates into Relay's folder (python.org's Python has none of its own)
+  security find-certificate -a -p /System/Library/Keychains/SystemRootCertificates.keychain > "$TARGET/macos_ca.pem.tmp" 2>/dev/null &&
+    [ -s "$TARGET/macos_ca.pem.tmp" ] && mv "$TARGET/macos_ca.pem.tmp" "$TARGET/macos_ca.pem" || { rm -f "$TARGET/macos_ca.pem.tmp"; return 1; }
+}
 
 # ---- 2b. Invite copies only: activate this Mac with the PIN before anything changes (as on Windows).
 # The public edition has no activation_policy.json, so it never asks.
@@ -371,6 +389,11 @@ if [ -f "$SOURCE/activation_policy.json" ]; then
   step "2b. Activating Relay on this Mac with your PIN"
   act_state() { "$PY" -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import activation; print(activation.status(sys.argv[1], sys.argv[2]))' "$SOURCE" "$TARGET/data" 2>/dev/null; }
   mkdir -p "$TARGET/data" || die "Cannot create $TARGET/data."
+  # the PIN check is the first thing that needs certificates; macos_ssl says whether this Python has none
+  if [ "$IS_MAC" = 1 ] && command -v security >/dev/null 2>&1 && ca_export; then
+    CA="$("$PY" -I -c 'import os,sys; sys.path.insert(0,sys.argv[1]); import macos_ssl; macos_ssl.ensure_ca(sys.argv[2]) and print(os.environ["SSL_CERT_FILE"])' "$SOURCE" "$TARGET" 2>/dev/null)"
+    [ -z "$CA" ] || export SSL_CERT_FILE="$CA"
+  fi
   STATE="$(act_state)"
   if [ "$STATE" = "ok" ]; then
     did "already activated on this Mac (no PIN needed)"
@@ -385,14 +408,14 @@ if [ -f "$SOURCE/activation_policy.json" ]; then
       REASON="$(printf '%s\n' "$SAID" | tail -n 1)"
       # nothing typed, or a PIN the service refused (PinProblem in setup_exe/Pages.cs)
       case "$REASON" in ""|*"not accepted"*|*"never uses"*|*"oo many"*|*paused*|*"ype the 8 characters"*|*"No PIN was typed"*) THEIRS=1 ;; esac
-      die "Relay was not activated, so I stopped. Nothing else was installed or changed." \
+      die "Your PIN did not switch Relay on, so setup stopped. Relay was not installed." \
 "Check the PIN (8 characters like ABCD-2345, from the person who invited you)
 and run the installer again:
-  bash install.sh --pin XXXX-XXXX"; fi
+  bash \"$HERE/install.sh\" --pin XXXX-XXXX"; fi
   fi
 fi
 
-# ---- 2c. The parts you want (owner, 10 Dec 2026). Relay itself (the server, the Relay app and your key) is always
+# ---- 2c. The parts you want (owner, 10 Dec 2026). Relay itself (the server and the Relay app) is always
 # installed. A first install asks; an update keeps the saved choice (data/parts.json). An install made before parts
 # existed had every part, so every part stays. --parts sets them in any run. The desktop app chip is Windows-only.
 FRESH=0; [ -f "$TARGET/config.json" ] || FRESH=1
@@ -408,8 +431,8 @@ else
 fi
 if [ -z "$PARTS" ] && [ "$YES" = 0 ] && [ -t 0 ]; then
   step "2c. Which parts of Relay you want"
-  say "Relay itself (the server, the Relay app and your key) is always installed. You choose the rest."
-  say "You can add or remove a part later: run this installer again."
+  say "Relay and the Relay app are always installed. You choose the extra parts."
+  say "To add or remove a part later, run this installer again."
   n=0
   while [ $n -lt 8 ]; do
     parts_say parts-menu --current "$PARTS_NOW"
@@ -426,7 +449,7 @@ say "Parts: $PARTS_NOW"
 
 # ---- 3. Install folder
 step "3. Copying Relay to $TARGET"
-ask_yes "Install Relay into '$TARGET'?" || { THEIRS=1; die "Cancelled. Nothing was changed."; }
+ask_yes "Install Relay into '$TARGET'? If you say yes, setup copies Relay there." || { THEIRS=1; die "You said no. Nothing was changed."; }
 mkdir -p "$TARGET/data/logs" "$TARGET/bin" || die "Cannot create $TARGET."
 # ---- update notice
 # On an update, before the new files go in: the build being replaced, so the new one can say "Relay is updated" once.
@@ -435,28 +458,36 @@ if [ "$FRESH" = 0 ] && [ ! -f "$TARGET/data/update_seen.json" ]; then
     "$TARGET/pack_version.json" "$TARGET/data/update_seen.json" 2>/dev/null || true
 fi
 # ---- end update notice
+# ---- version kept (relay-pack/tests/test_mac_plan.py runs this block on its own)
+# The new files bring the new version number with them. An update that fails or is stopped puts the old number back, so
+# Update offers the new version again instead of saying this Mac already has it.
+UPDATE_OK=0; OLD_VERSION=""
+if [ "$UPDATE" = 1 ] && [ -f "$TARGET/pack_version.json" ]; then
+  OLD_VERSION="$TARGET/data/pack_version.before-update"
+  cp "$TARGET/pack_version.json" "$OLD_VERSION" || die "Cannot write in $TARGET/data."
+  trap '[ "$UPDATE_OK" = 1 ] || cp "$OLD_VERSION" "$TARGET/pack_version.json"; rm -f "$OLD_VERSION"' EXIT
+fi
+# ---- end version kept
 OUT="$("$PY" -I "$COPIER" "$SOURCE" "$TARGET")" || die "Copying Relay's files failed." "$OUT"
 say "$OUT"
-cp "$SETUP" "$TARGET/relay_setup.py"
+cp "$SETUP" "$TARGET/relay_setup.py" || die "Could not copy relay_setup.py into $TARGET."
 for f in install.sh uninstall.sh check.sh copy_relay.py README-mac.md; do
-  if [ -f "$HERE/$f" ] && [ "$HERE/$f" != "$TARGET/$f" ]; then cp "$HERE/$f" "$TARGET/$f"; fi
+  if [ -f "$HERE/$f" ] && [ "$HERE/$f" != "$TARGET/$f" ]; then cp "$HERE/$f" "$TARGET/$f" || wrong "could not copy $f into $TARGET"; fi
 done
 chmod +x "$TARGET/install.sh" "$TARGET/uninstall.sh" "$TARGET/check.sh" 2>/dev/null
-printf '%s\n' "$PY" > "$TARGET/python.path"
+printf '%s\n' "$PY" > "$TARGET/python.path" || die "Cannot write $TARGET/python.path."
 # files copied from a downloaded folder must not carry the browser's quarantine mark
 command -v xattr >/dev/null 2>&1 && xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null
 did "Relay's files copied to $TARGET ($OUT; your data/ and config.json are kept)"
 # A part that was installed and is no longer chosen goes now (uninstall.sh --part), then the choice is saved.
 for p in code extras browser; do
-  case ",$PARTS_BEFORE," in *",$p,"*) has_part "$p" || bash "$TARGET/uninstall.sh" --part "$p" --target "$TARGET" --yes ;; esac
+  case ",$PARTS_BEFORE," in *",$p,"*) has_part "$p" || bash "$TARGET/uninstall.sh" --part "$p" --target "$TARGET" --yes || wrong "could not remove the part $p" ;; esac
 done
 parts_say parts-set --relay "$TARGET" --parts "$PARTS_NOW" >/dev/null || die "Could not save the parts you chose."
 did "parts: $PARTS_NOW (saved; an update keeps them)"
 
-# config: a new install gets the testing period; an update only gains new settings
-if [ "$FRESH" = 1 ]; then
-  "$PY" -I "$SETUP" config-init --config "$TARGET/config.json" --days 7 --shared off || die "Could not prepare config.json."
-else
+# config: an update only gains new settings
+if [ "$FRESH" != 1 ]; then
   "$PY" -I "$SETUP" config-upgrade --config "$TARGET/config.json" --defaults "$SOURCE/config.json" || die "Your config.json could not be updated."
 fi
 # the Mac edition sends nothing: shared learning and the daily saving totals are off
@@ -471,7 +502,7 @@ sh["enabled"] = False
 sh["savings"] = False
 json.dump(c, open(p, "w", encoding="utf-8"), indent=2, ensure_ascii=False)
 PYEOF
-did "shared learning and saving totals are OFF (no counts are sent)"
+did "sharing is off: nothing about how you use Relay is counted and sent"
 
 # wrapper scripts (the paths are written quoted, so spaces are fine)
 cat > "$TARGET/bin/relay-python" <<WRAP
@@ -495,15 +526,7 @@ echo
 read -r -p "Press Return to close this window. " _
 exit \$status
 WRAP
-# The Relay app's "Change API key" opens this one the same way: the key is typed in Terminal, never in a dialog.
-cat > "$TARGET/bin/Change Key.command" <<WRAP
-#!/bin/bash
-"$TARGET/bin/relay" key
-status=\$?
-echo
-read -r -p "Press Return to close this window. " _
-exit \$status
-WRAP
+rm -f "$TARGET/bin/Change Key.command"   # an older install's "Change API key"
 # "Free model key" in the Relay app: a file per provider (now only Groq), since 'open' passes no arguments. free_keys.py
 # guides the sign-up there and the key goes to the Keychain through standard input.
 for fp in groq; do
@@ -517,53 +540,28 @@ exit \$status
 WRAP
   chmod +x "$TARGET/bin/Free Key $fp.command"
 done
-chmod +x "$TARGET/bin/relay-python" "$TARGET/bin/relay" "$TARGET/bin/Update Relay.command" "$TARGET/bin/Change Key.command"
+chmod +x "$TARGET/bin/relay-python" "$TARGET/bin/relay" "$TARGET/bin/Update Relay.command" || die "Cannot make the relay command in $TARGET/bin."
 did "the 'relay' command: $TARGET/bin/relay"
 
 # ---- 4. TLS roots
 step "4. Certificates for HTTPS"
 if [ "$IS_MAC" = 1 ] && command -v security >/dev/null 2>&1; then
-  if security find-certificate -a -p /System/Library/Keychains/SystemRootCertificates.keychain > "$TARGET/macos_ca.pem.tmp" 2>/dev/null && [ -s "$TARGET/macos_ca.pem.tmp" ]; then
-    mv "$TARGET/macos_ca.pem.tmp" "$TARGET/macos_ca.pem"
-    did "Apple's root certificates exported to macos_ca.pem (so python.org Python can check HTTPS)"
+  if ca_export; then
+    did "your Mac's security certificates copied to macos_ca.pem (so Relay can use secure internet connections)"
   else
-    rm -f "$TARGET/macos_ca.pem.tmp"; wrong "certificate export failed; if HTTPS errors appear, run Python's 'Install Certificates.command'"
+    wrong "could not copy your Mac's security certificates; if you see HTTPS errors, run Python's 'Install Certificates.command'"
   fi
 else
   skip "certificate export (not macOS)"
 fi
 
-# ---- 5. Key: test, then Keychain
-step "5. Storing the key"
-KEY_RESULT="none"
-if [ -n "$KEY" ]; then
-  if [ "$SKIP_TEST" = 0 ]; then check_key; else KEY_RESULT="untested"; fi
-fi
-if [ -n "$KEY" ]; then
-  if [ "$IS_MAC" = 1 ] && command -v security >/dev/null 2>&1; then
-    # 'security -i' reads its command from stdin, so the key never shows in the process list.
-    # A locked keychain makes macOS ask for its password; wait for that at most KC_WAIT seconds, then stop clearly
-    # (perl's alarm: macOS has no 'timeout'). Exit 142 = the time ran out.
-    KC_WAIT="${RELAY_KEYCHAIN_WAIT:-90}"
-    kc() { perl -e 'alarm shift @ARGV; exec @ARGV or exit 127' "$KC_WAIT" "$@"; }
-    say "Storing the key in your login Keychain (if macOS asks for your Mac password to unlock it, type it)."
-    printf 'add-generic-password -U -s Relay -a RELAY_ANTHROPIC_API_KEY -w "%s"\n' "$KEY" | kc security -i >/dev/null 2>&1; rc=$?
-    [ "$rc" = 142 ] && die "The Keychain did not answer within $KC_WAIT seconds (it is locked, or macOS is waiting for you to allow it). Nothing was stored." \
-      "Unlock it (Keychain Access, or: security unlock-keychain), then run the installer again."
-    BACK="$(kc security find-generic-password -s Relay -a RELAY_ANTHROPIC_API_KEY -w 2>/dev/null)"
-    if [ "$BACK" != "$KEY" ]; then
-      # fallback: -w on the command line is visible to 'ps' (same machine) for a moment
-      kc security add-generic-password -U -s Relay -a RELAY_ANTHROPIC_API_KEY -w "$KEY" >/dev/null 2>&1
-      BACK="$(kc security find-generic-password -s Relay -a RELAY_ANTHROPIC_API_KEY -w 2>/dev/null)"
-    fi
-    if [ "$BACK" = "$KEY" ]; then did "API key stored in your login Keychain (item 'Relay', $KEY_RESULT)"
-    else die "The Keychain would not store the key." "Add it by hand: security add-generic-password -U -s Relay -a RELAY_ANTHROPIC_API_KEY -w"; fi
-    BACK=""
-  else
-    skip "API key not stored: no Keychain here (not macOS)"
-  fi
-  KEY=""
-fi
+# ---- 5. The plan switch
+step "5. Saving how Relay chooses a model"
+save_plan() { [ -z "$PLAN_SET" ] || "$PY" -I "$SETUP" plan-set --relay "$TARGET" "$PLAN_SET" || die "Could not save how Relay chooses a model (config.local.json)."; }
+save_plan
+if [ "$PLAN_SET" != on ]; then skip "the way Relay chooses a model is left as it was (your saved API key stays)"
+elif [ "$PLAN_TESTED" = ok ]; then did "Relay uses your own Claude plan to choose a model (no API key)"
+else did "Relay will use your Claude plan once Claude Code is signed in with a paid one (no API key)"; fi
 
 # ---- 5b. Free AI models: "Free models (optional)" (a first install only; owner, 13 Dec 2026: the same choice as on
 # Windows; "You can ask people to set it up or skip it"). A yes with a working key writes data/free_models.json, the
@@ -582,9 +580,9 @@ if [ "$FRESH" = 1 ] || [ -n "$FREE" ]; then
       # shellcheck disable=SC2086
       "$PY" -I "$TARGET/free_keys.py" install --relay "$TARGET" --free "$FREE" $FREE_ARGS
     )
-    if [ "$FREE" = "no" ]; then skip "free models (left off; relay key --provider groq, then relay free on)"
-    elif [ -f "$TARGET/data/free_models.json" ] && grep -q '"on": true' "$TARGET/data/free_models.json" 2>/dev/null; then did "free models are switched on (see the lines above; relay free off turns them off)"
-    else skip "free models stay off (skipped or no working key; relay key --provider groq, then relay free on)"; fi
+    if [ "$FREE" = "no" ]; then skip "free models (left off; to turn on: \"$TARGET/bin/relay\" key --provider groq, then \"$TARGET/bin/relay\" free on)"
+    elif [ -f "$TARGET/data/free_models.json" ] && grep -q '"on": true' "$TARGET/data/free_models.json" 2>/dev/null; then did "free models are switched on (see the lines above; \"$TARGET/bin/relay\" free off turns them off)"
+    else skip "free models stay off (skipped or no working key; to turn on: \"$TARGET/bin/relay\" key --provider groq, then \"$TARGET/bin/relay\" free on)"; fi
   else
     skip "free AI models (free_keys.py is not in this pack)"
   fi
@@ -636,11 +634,11 @@ except relay_setup.SetupError as e:
 PYEOF
 mkdir -p "$CLAUDE_DIR"
 "$PY" -I "$SETUP" settings-add --settings "$CLAUDE_DIR/settings.json" --python "$PY" --relay "$TARGET" --backup || die "Could not add Relay's hooks to Claude Code's settings.json (it was left as it was)."
-did "Claude Code hooks and the Code tab add-on added to ~/.claude/settings.json"
+did "Relay is now connected to Claude Code (changed: ~/.claude/settings.json)"
 "$PY" -I "$SETUP" mcp-add --file "$HOME/.claude.json" --python "$PY" --relay "$TARGET" || die "Could not add the Relay tools to ~/.claude.json (left as it was)."
 # Terminal (4 Dec 2026): Relay's status line for the `claude` command, only where there is none (yours is kept).
 [ "${RELAY_NO_STATUSLINE:-}" = 1 ] || "$PY" -I "$SETUP" statusline-add --settings "$CLAUDE_DIR/settings.json" --python "$PY" --relay "$TARGET" || true
-did "Relay tools (MCP server 'relay') added to ~/.claude.json"
+did "Relay's tools are added to Claude Code (changed: ~/.claude.json)"
 else
   skip "Claude Code hooks, tools and status line (the Claude Code part is not chosen)"
 fi
@@ -654,7 +652,7 @@ if ! has_part extras; then
   skip "helper agents, skills and CLAUDE.md rules (the helpers part is not chosen)"
 else
 if [ -f "$EXTRAS/claude-md-section.md" ]; then
-  "$PY" -I "$SETUP" claude-md-add --file "$CLAUDE_DIR/CLAUDE.md" --section "$EXTRAS/claude-md-section.md" && did "Relay's working rules added to ~/.claude/CLAUDE.md"
+  "$PY" -I "$SETUP" claude-md-add --file "$CLAUDE_DIR/CLAUDE.md" --section "$EXTRAS/claude-md-section.md" && did "Relay's working rules added to ~/.claude/CLAUDE.md" || wrong "could not add Relay's working rules to ~/.claude/CLAUDE.md"
 else
   skip "CLAUDE.md rules (optional extra, only in a built pack; Relay works without it)"
 fi
@@ -662,7 +660,7 @@ if [ -d "$EXTRAS/agents" ]; then
   mkdir -p "$CLAUDE_DIR/agents"
   for a in Explore.md quick-edit.md builder.md architect.md; do
     if [ -f "$CLAUDE_DIR/agents/$a" ]; then say "$a: you already have one, kept yours"
-    elif [ -f "$EXTRAS/agents/$a" ]; then cp "$EXTRAS/agents/$a" "$CLAUDE_DIR/agents/$a"; say "$a: installed"; note_extra "$CLAUDE_DIR/agents/$a"; fi
+    elif [ -f "$EXTRAS/agents/$a" ]; then if cp "$EXTRAS/agents/$a" "$CLAUDE_DIR/agents/$a"; then say "$a: installed"; note_extra "$CLAUDE_DIR/agents/$a"; else wrong "could not copy the helper $a"; fi; fi
   done
   did "helper agents in place"
 else skip "helper agents (optional extra, only in a built pack)"; fi
@@ -671,19 +669,25 @@ if [ -d "$EXTRAS/skills" ]; then
     [ -d "$s" ] || continue
     n="$(basename "$s")"
     if [ -e "$CLAUDE_DIR/skills/$n" ]; then say "skill $n: you already have one, kept yours"
-    else mkdir -p "$CLAUDE_DIR/skills" && cp -R "$s" "$CLAUDE_DIR/skills/$n" && say "skill $n: installed" && note_extra "$CLAUDE_DIR/skills/$n"; fi
+    elif mkdir -p "$CLAUDE_DIR/skills" && cp -R "$s" "$CLAUDE_DIR/skills/$n"; then say "skill $n: installed"; note_extra "$CLAUDE_DIR/skills/$n"
+    else wrong "could not copy the skill $n"; fi
   done
   did "skills in place"
 else skip "skills (optional extra, only in a built pack)"; fi
 fi
 
 # ---- 7. Background server (LaunchAgent)
-step "7. Starting Relay's server at sign-in"
+step "7. Setting Relay to start when you sign in"
+# launchd gives a very short PATH. Relay looks for `claude` in the usual places itself; the folder it was found in here
+# covers the others (and the node beside an npm install).
+SERVER_PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+CLAUDE_BIN="$(claude_path)"
+[ -z "$CLAUDE_BIN" ] || SERVER_PATH="$(dirname "$CLAUDE_BIN"):$SERVER_PATH"
 LABEL="com.relay.server"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 mkdir -p "$HOME/Library/LaunchAgents"
-cat > "$PLIST" <<PL
+cat > "$PLIST" <<PL || die "Cannot write $PLIST."
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -703,27 +707,33 @@ cat > "$PLIST" <<PL
   <key>StandardErrorPath</key><string>$(xml "$TARGET/data/logs/server.err.log")</string>
   <key>EnvironmentVariables</key>
   <dict>
-    <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <key>PATH</key><string>$(xml "$SERVER_PATH")</string>
   </dict>
 </dict>
 </plist>
 PL
 if command -v plutil >/dev/null 2>&1; then plutil -lint "$PLIST" >/dev/null || die "The LaunchAgent file is not valid: $PLIST"; fi
-did "LaunchAgent file written: $PLIST"
+did "Relay is set to start when you sign in (file: $PLIST)"
 if [ "$NO_START" = 1 ]; then
   skip "server not started (--no-start)"
 elif [ "$IS_MAC" = 1 ] && command -v launchctl >/dev/null 2>&1; then
   UIDN="$(id -u)"
   launchctl bootout "gui/$UIDN/$LABEL" >/dev/null 2>&1
-  if launchctl bootstrap "gui/$UIDN" "$PLIST" >/dev/null 2>&1; then did "server loaded (starts now and at every sign-in)"
+  if launchctl bootstrap "gui/$UIDN" "$PLIST" >/dev/null 2>&1; then did "Relay is started (it also starts every time you sign in)"
   else
     launchctl unload "$PLIST" >/dev/null 2>&1
-    if launchctl load -w "$PLIST" >/dev/null 2>&1; then did "server loaded with launchctl load (older macOS)"
-    else wrong "server could not be loaded; sign out and in again, or run: launchctl bootstrap gui/$UIDN \"$PLIST\""; fi
+    if launchctl load -w "$PLIST" >/dev/null 2>&1; then did "Relay is started (the way older macOS does it)"
+    else wrong "Relay could not be started. Allow it in System Settings, General, Login Items & Extensions, then type in Terminal: launchctl bootstrap gui/$UIDN \"$PLIST\""; fi
   fi
 else
   skip "server not started (no launchctl: not macOS)"
 fi
+
+# ---- startup (relay-pack/tests/test_mac_plan.py runs this block on its own)
+if [ "$IS_MAC" = 1 ] && [ "$NO_START" = 0 ] && [ "$UPDATE" = 0 ] && [ -f "$TARGET/startup_app.py" ]; then
+  "$TARGET/bin/relay" startup on || wrong "could not check what starts with your Mac"
+fi
+# ---- end startup
 
 # ---- 8. relay command on PATH
 step "8. The relay command"
@@ -750,11 +760,12 @@ if [ "$IS_MAC" = 1 ] && command -v osacompile >/dev/null 2>&1 && [ -f "$APPSRC" 
   TMPAS="$(mktemp "${TMPDIR:-/tmp}/relayapp.XXXXXX")"
   esc="$(printf '%s' "$TARGET" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/[&|]/\\&/g')"
   sed "s|@@TARGET@@|$esc|" "$APPSRC" > "$TMPAS"
-  rm -rf "$APP"
-  if OSAERR="$(osacompile -o "$APP" "$TMPAS" 2>&1 >/dev/null)"; then
+  NEWAPP="$HOME/Applications/Relay.new.app"; rm -rf "$NEWAPP"   # the old app goes only once the new one is built
+  if OSAERR="$(osacompile -o "$NEWAPP" "$TMPAS" 2>&1 >/dev/null)" && rm -rf "$APP" && mv "$NEWAPP" "$APP"; then
     xattr -dr com.apple.quarantine "$APP" 2>/dev/null
     did "Relay app built on this Mac: $APP (open it from Finder or Launchpad)"
   else
+    rm -rf "$NEWAPP"
     OSAERR="$(printf '%s\n' "$OSAERR" | head -n 1)"   # its first line names the place in the script
     wrong "the Relay app could not be built (osacompile: $OSAERR)"
     later "The Relay app could not be built. Run this installer again later."
@@ -766,11 +777,18 @@ fi
 
 # ---- 10. Wait for the server
 if [ "$NO_START" = 0 ] && [ "$IS_MAC" = 1 ]; then
-  n=0; while [ $n -lt 20 ]; do curl -s -m 2 -o /dev/null http://127.0.0.1:8765/ && break; n=$((n+1)); sleep 1; done
-  if [ $n -lt 20 ]; then did "the chat server answers at http://127.0.0.1:8765"
+  # an answer on the port is not enough: it must come from this person's own Relay, not another program or Mac user
+  ours() { pid="$(launchctl print "gui/$(id -u)/$LABEL" 2>/dev/null | awk '$1 == "pid" {print $3; exit}')"
+           [ -n "$pid" ] && lsof -a -p "$pid" -nP -iTCP:8765 -sTCP:LISTEN >/dev/null 2>&1; }
+  answers() { curl -s -m 2 -o /dev/null http://127.0.0.1:8765/; }
+  n=0; while [ $n -lt 20 ]; do ours && answers && break; n=$((n+1)); sleep 1; done
+  if [ $n -lt 20 ]; then did "Relay is working: its chat page is at http://127.0.0.1:8765"
+  elif answers; then
+    wrong "another program, or another person signed in to this Mac, already uses port 8765, so your Relay could not start"
+    later "Close the other program (or have the other person close Relay or sign out), then restart your Mac."
   else
-    wrong "the server did not answer yet; see $TARGET/data/logs/server.err.log"
-    later "Relay's server has not answered yet. Sign out of your Mac and sign in again, then open Relay."
+    wrong "Relay is not answering yet; the reason may be in $TARGET/data/logs/server.err.log"
+    later "Relay has not started yet. In System Settings, General, Login Items & Extensions, allow it. Then sign out of your Mac, sign in again and open Relay."
   fi
 fi
 
@@ -787,7 +805,7 @@ printf '\nRelay is in: %s\n' "$TARGET"
 say "Check it any time:  \"$TARGET/check.sh\""
 say "Remove it:          \"$TARGET/uninstall.sh\"   (one part only: add --part code, extras or browser)"
 if has_part browser; then
-  say "The browser extension may open claude.ai and chatgpt.com. chatgpt.com is used only when you click Humanize."
+  say "Relay's browser add-on may open claude.ai and chatgpt.com. It uses chatgpt.com only when you click Humanize."
   # A first install with a person at the keyboard offers every Chromium browser profile found, one after another, each
   # skippable (13 Dec 2026). A browser cannot take an unpacked extension silently: the step copies the folder's path and
   # opens that profile's extensions page. Anything else (an update, no terminal, none found) prints the steps once.
@@ -797,24 +815,26 @@ if has_part browser; then
     if [ -n "$MENU" ]; then
       OFFERED=1
       step "Add the Relay chip to your browsers"
-      say "Relay found these browser profiles. Add the extension to each one you use, and skip any."
+      say "Relay found these browser profiles. Say yes for each one you use. You add Relay's add-on there with a few clicks."
       TAB="$(printf '\t')"
       printf '%s\n' "$MENU" > "${TMPDIR:-/tmp}/relay-menu.$$"
       while IFS="$TAB" read -r _id _folder _label _state <&3; do
         [ -n "$_id" ] || continue
-        [ "$_state" = seen ] && { say "$_label: Relay already saw the extension. Skipped."; ADDED=1; continue; }
+        [ "$_state" = seen ] && { say "$_label: Relay already saw the add-on there. Skipped."; ADDED=1; continue; }
         printf '  Add Relay to %s? [Y/n, s = skip the rest] ' "$_label"; read -r a
         case "$a" in s|S) break ;; n|N|no|NO) continue ;; esac
         "$PY" -I "$TARGET/browsers.py" add "$_id" "$_folder" --text --relay "$TARGET"
-        printf '  Press Return when the card "Relay model picker" is there. '; read -r _
-        ADDED=1
+        printf '  When you see a card called "Relay model picker", press Return. '; read -r _
+        # counted only when Relay has heard from the add-on there
+        "$PY" -I "$TARGET/browsers.py" list --menu --relay "$TARGET" 2>/dev/null | tr -d '\r' |
+          awk -F'\t' -v i="$_id" -v f="$_folder" '$1 == i && $2 == f && $4 == "seen" {ok = 1} END {exit !ok}' && ADDED=1
       done 3< "${TMPDIR:-/tmp}/relay-menu.$$"
       rm -f "${TMPDIR:-/tmp}/relay-menu.$$"
       say "More profiles any time: the Relay app, item Browsers."
     fi
   fi
   if [ "$OFFERED" = 0 ] && [ "$UPDATE" = 1 ]; then
-    say "The browser chip is added in the browser itself: open chrome://extensions (or brave://extensions),"
+    say "To add Relay's small box (the chip) to your browser: open chrome://extensions (or brave://extensions),"
     say "turn on Developer mode, click Load unpacked, press Cmd+Shift+G and type: $TARGET/ext"
   elif [ "$OFFERED" = 0 ]; then
     later "If the Relay chip is not in your browser yet: open chrome://extensions (or brave://extensions),
@@ -824,35 +844,43 @@ if has_part browser; then
   fi
 fi
 
-if [ "$UPDATE" = 1 ]; then say "Restart Claude Code so it picks up the new hooks."; exit 0; fi
+if [ "$UPDATE" = 1 ]; then
+  UPDATE_OK=1      # the new files are in: one failed small step must not offer the same update for ever
+  [ -z "$WRONG" ] || { report "$WRONG" "$DONE_LIST$SKIP_LIST" 1; say "The update finished with problems: $WRONG"; exit 0; }
+  say "Close Claude Code and open it again to finish the update."; exit 0
+fi
 
-# ---- the end: one block that cannot be misread
-case "$KEY_RESULT" in
-  "no credit yet") later "Add credit to your Anthropic account (your key is saved): $BILL_PAGE" ;;
-  untested) later "Your key is saved but was not tested. If Relay does not work, make a new key and run: \"$TARGET/bin/relay\" key" ;;
-  none)
-    # no key in this run; say nothing when an earlier run saved one (this looks for the item, never reads the key)
-    if ! { [ "$IS_MAC" = 1 ] && perl -e 'alarm shift @ARGV; exec @ARGV or exit 127' 10 security find-generic-password -s Relay -a RELAY_ANTHROPIC_API_KEY >/dev/null 2>&1; }; then
-      later "Add your Anthropic key, so that Relay can ask which model fits. Run: \"$TARGET/bin/relay\" key"
-    fi ;;
-esac
+# the last page: what is left comes with its button once more
+if [ "$PLAN_TESTED" != ok ] && [ "$ASK" = 1 ]; then step "One step is left"; plan_help; save_plan; fi
+
+# ---- the end: one block that cannot be misread. "Finished" only when the plan answered and nothing failed
 printf '\n'; bar "$GREEN"
-printf '%sDONE. RELAY IS INSTALLED.%s\n' "$BOLD" "$PLAIN"
-say "You are finished. You can close this window."
+if [ "$PLAN_TESTED" = ok ] && [ -z "$WRONG" ]; then
+  printf '%sDONE. RELAY IS INSTALLED.%s\n' "$BOLD" "$PLAIN"
+  say "You are finished. You can close this window."
+else
+  printf '%sRELAY IS INSTALLED. SOMETHING IS STILL LEFT.%s\n' "$BOLD" "$PLAIN"
+  [ -z "$WRONG" ] || say "This did not work: $WRONG"
+  if [ "$PLAN_TESTED" != ok ]; then
+    case "$PLAN_SET:$PLAN_STATE" in on:signed_out|on:not_found) say "Relay is installed. Sign in to Claude to start. Relay starts by itself once you do." ;; esac
+    plan_missing
+    if [ "$PLAN_SET" = on ]; then say "Until then Relay makes its own simple guess, and you are not charged."; fi
+  fi
+fi
 say ""
 say "How to use it:"
 if has_part code; then
   say "  1. If Claude is open, quit it and open it again."
   say "  2. Write a message."
-  say "  3. Look for Relay's pick."
+  say "  3. Relay shows which model to use."
 elif has_part browser; then
   say "  1. Open claude.ai in your browser, with the Relay chip added."
   say "  2. Write a message."
-  say "  3. Look for Relay's pick."
+  say "  3. Relay shows which model to use."
 else
   say "  Open the Relay app: it is in the Applications folder inside your home folder."
 fi
-has_part browser && say "Humanize: click it under a Claude answer and your own ChatGPT makes it sound human."
+has_part browser && say "Humanize: click it under a Claude answer. Your own ChatGPT rewrites it to sound more human."
 if [ -n "$LATER" ]; then printf '\nWhen you have time:\n%s' "$LATER"; fi
 if has_part browser && [ "$NO_START" = 0 ]; then
   printf '\n%sTake the tour:%s http://127.0.0.1:8765/tour\n' "$BOLD" "$PLAIN"

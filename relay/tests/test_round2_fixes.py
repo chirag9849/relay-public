@@ -118,7 +118,8 @@ class ConfigLocalDeep(unittest.TestCase):
         d = pathlib.Path(tempfile.mkdtemp())
         (d / "config.json").write_text('{"judge": {"a": 1}}')
         (d / "config.local.json").write_text("[" * 200000)
-        self.assertEqual(config_file.load(d, strict=False), {"judge": {"a": 1}})
+        # a broken local file: the plan, never his key (config_file.load)
+        self.assertEqual(config_file.load(d, strict=False), {"judge": {"a": 1}, "smart_router": {"plan": True}})
         with self.assertRaises(ValueError):
             config_file.load(d, strict=True)
 

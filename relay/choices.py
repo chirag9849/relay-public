@@ -2,26 +2,23 @@
 
 build_grid() gives all 20 cells: Haiku, Sonnet, Opus and Fable, each at low, medium, high, extra and max, with
 a confidence and a cost. Nothing is capped (rule 75): the chips show every cell he can pick and the recommendation
-may land on any of them. pick_main() takes 4 to 6 of them as quick picks (rule 71). extra_tokens() counts what a
+may land on any of them. extra_tokens() counts what a
 pasted block and attached files add, so cost and pick see them (rule 72).
 
 How a confidence is found:
 - The router gives a confidence for Haiku, Sonnet and Opus at that model's own effort (learning.effort_for).
-  Fable has no router evidence yet: its estimate is the best of the other three plus FABLE_GAIN (basis "estimate").
+  Fable has no router evidence yet: its estimate is the best of the other three plus FABLE_GAIN.
 - Each effort step below the model's own costs confidence, more for hard kinds of work; each step above adds a
-  little (STEP_DOWN, STEP_UP). Estimates until his ratings for that kind of task, model and effort reach
-  MIN_RATINGS (data/effort_ratings.json, written by training); then his good-rate is blended in ("your ratings").
+  little (STEP_DOWN, STEP_UP). His own choices are no evidence: which model or cell he used moves no number.
 - The recommendation: the router's own pick when that cell is at least CONF_OK sure; otherwise the cheapest cell
-  at least CONF_OK sure that has real evidence (and, when the router named a model, no weaker than it): his ratings,
-  or a router model at its own effort or below. A Fable
-  estimate or extra effort alone never counts (28 Nov: both offered Fable max). When no cell qualifies, the router's
-  own pick stands (with no router pick: the surest cell with real evidence).
-Pure standard library; build_grid and pick_main never raise.
+  at least CONF_OK sure that has real evidence (and, when the router named a model, no weaker than it): a router model
+  at its own effort or below. A Fable estimate or extra effort alone never counts (28 Nov: both offered Fable max), so
+  only fable_pick.py moves a pick to Fable. When no cell qualifies, the router's own pick stands (with no router pick:
+  the surest cell with real evidence).
+- No cell of a model weaker than the pick shows more than the pick (cap_weaker).
+Pure standard library; build_grid never raises.
 """
 from __future__ import annotations
-
-import json
-from pathlib import Path
 
 MODELS = ("haiku", "sonnet", "opus", "fable")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
@@ -34,15 +31,10 @@ STEP_DOWN = {"hard": 0.12, "normal": 0.06, "light": 0.03}
 STEP_UP = {"hard": 0.04, "normal": 0.02, "light": 0.0}
 FABLE_GAIN = 0.02
 CONF_OK = 0.85
-MIN_CONF = 0.5
-MIN_RATINGS = 5
-MAX_CHOICES = 6
-MIN_CHOICES = 4
 CONF_TOP = 0.98
 
 # Tokens an attachment adds when its size is not known (a typical file of that kind).
 FILE_TOKENS = {"image": 1600, "pdf": 6000, "text": 3000, "sheet": 4000, "doc": 4000, "other": 3000}
-RATINGS_PATH = Path(__file__).resolve().parent / "data" / "effort_ratings.json"
 
 
 def _kind_group(category: str) -> str:
@@ -97,30 +89,11 @@ def extra_tokens(req: dict) -> int:
     return min(total, 1_000_000)
 
 
-def load_ratings(path: Path | None = None) -> dict:
-    """{"category|model|effort": {"good": n, "n": n}} or {} (missing or broken file)."""
-    try:
-        data = json.loads(Path(path or RATINGS_PATH).read_text(encoding="utf-8"))
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
-
-
-def effort_conf(base: float, model_effort: str, effort: str, category: str, model: str,
-                ratings: dict) -> tuple[float, str]:
+def effort_conf(base: float, model_effort: str, effort: str, category: str) -> float:
     group = _kind_group(category)
     step = EFFORTS.index(effort) - EFFORTS.index(model_effort)
     est = base - STEP_DOWN[group] * (-step) if step < 0 else base + STEP_UP[group] * step
-    est = max(0.05, min(CONF_TOP, est))
-    r = ratings.get(f"{category}|{model}|{effort}") if isinstance(ratings, dict) else None
-    try:
-        n, good = int(r["n"]), float(r["good"])
-    except Exception:
-        return round(est, 2), "estimate"
-    if n < MIN_RATINGS:
-        return round(est, 2), "estimate"
-    blended = (est * MIN_RATINGS + good) / (MIN_RATINGS + n)
-    return round(max(0.05, min(CONF_TOP, blended)), 2), "your ratings"
+    return round(max(0.05, min(CONF_TOP, est)), 2)
 
 
 def _cost(model: str, effort: str, req: dict, cfg: dict, turn_cost, rate: float, extra: int) -> float:
@@ -156,13 +129,12 @@ def _bases(options: dict) -> dict:
 
 
 def build_grid(options: dict, rec, category: str, req: dict, cfg: dict, rate: float,
-               ratings: dict | None = None, keep_rec: bool = False) -> list:
+               keep_rec: bool = False) -> list:
     """All model and effort cells, Haiku to Fable and low to max, sorted, exactly one rec: true.
-    Each: {model, effort, effort_label, conf, basis, cost_inr, cost_text, own, rec}. [] when it cannot tell.
+    Each: {model, effort, effort_label, conf, cost_inr, cost_text, own, rec}. [] when it cannot tell.
     keep_rec: the router's model stands even when its cell looks unsure (a floor or a forced pick)."""
     try:
         import turn_cost
-        ratings = load_ratings() if ratings is None else ratings
         extra = extra_tokens(req)
         bases = _bases(options)
         cells = []
@@ -171,16 +143,16 @@ def build_grid(options: dict, rec, category: str, req: dict, cfg: dict, rate: fl
                 continue
             base, own = bases[m]
             for e in EFFORTS:
-                conf, basis = effort_conf(base, own, e, category, m, ratings)
+                conf = effort_conf(base, own, e, category)
                 inr = _cost(m, e, req, cfg, turn_cost, rate, extra)
-                cells.append({"model": m, "effort": e, "effort_label": LABEL[e], "conf": conf, "basis": basis,
+                cells.append({"model": m, "effort": e, "effort_label": LABEL[e], "conf": conf,
                               "cost_inr": inr, "cost_text": cost_text(inr), "own": e == own, "rec": False})
         if not cells:
             return []
         pick = next((c for c in cells if c["model"] == rec and c["own"]), None)
         if pick is None or (pick["conf"] < CONF_OK and not keep_rec):
-            real = [c for c in cells if c["basis"] == "your ratings"
-                    or (c["model"] != "fable" and EFFORTS.index(c["effort"]) <= EFFORTS.index(bases[c["model"]][1]))]
+            real = [c for c in cells
+                    if c["model"] != "fable" and EFFORTS.index(c["effort"]) <= EFFORTS.index(bases[c["model"]][1])]
             sure = [c for c in real if c["conf"] >= CONF_OK]
             if rec in MODELS:   # unsure the pick is strong enough: never answer that with a weaker model
                 sure = [c for c in sure if MODELS.index(c["model"]) >= MODELS.index(rec)]
@@ -189,9 +161,18 @@ def build_grid(options: dict, rec, category: str, req: dict, cfg: dict, rate: fl
             elif pick is None:
                 pick = max(real or cells, key=lambda c: (c["conf"], -c["cost_inr"]))
         pick["rec"] = True
+        cap_weaker(cells)
         return cells
     except Exception:
         return []
+
+
+def cap_weaker(grid: list) -> None:
+    """No cell of a model weaker than the picked one shows more than the pick, at any effort."""
+    pick = next((c for c in grid if c.get("rec")), None)
+    for c in grid if pick else ():
+        if MODELS.index(c["model"]) < MODELS.index(pick["model"]):
+            c["conf"] = min(c["conf"], pick["conf"])
 
 
 # A chat this long (the chips' own count of its tokens) gets "should you switch?" when the pick is another model.
@@ -253,31 +234,3 @@ def real_steps(req: dict, cfg: dict) -> int | None:
     except Exception:
         return None
 
-
-def pick_main(grid: list) -> list:
-    """4 to 6 quick picks from the grid: the recommended cell, each model's own effort, then the best of the
-    rest (a cell that costs more and is no surer than another is left out). Sorted Haiku to Fable, low to max."""
-    try:
-        if not grid:
-            return []
-        keep = [c for c in grid if c["rec"]]
-        own = sorted((c for c in grid if c["own"] and not c["rec"]), key=lambda c: (-c["conf"], c["cost_inr"]))
-        for c in own:
-            if len(keep) < MAX_CHOICES:
-                keep.append(c)
-
-        def dominated(c):
-            return any(d is not c and d["conf"] >= c["conf"] and d["cost_inr"] < c["cost_inr"] for d in grid)
-        rest = sorted((c for c in grid if c not in keep and c["conf"] >= MIN_CONF and not dominated(c)),
-                      key=lambda c: (-c["conf"], c["cost_inr"]))
-        for c in rest:
-            if len(keep) >= MAX_CHOICES:
-                break
-            keep.append(c)
-        if len(keep) < MIN_CHOICES:
-            spare = sorted((c for c in grid if c not in keep), key=lambda c: (-c["conf"], c["cost_inr"]))
-            keep += spare[:MIN_CHOICES - len(keep)]
-        keep.sort(key=lambda c: (MODELS.index(c["model"]), EFFORTS.index(c["effort"])))
-        return [dict(c) for c in keep]
-    except Exception:
-        return []

@@ -8,8 +8,8 @@ import {
 // types into the box, never sends and never answers in Claude's place; it does nothing while the switch is off.
 
 const slashed = (p: unknown): string => String(p ?? '').split('\\').join('/')
-const ON = JSON.stringify({ port: 8765, free_answer: { enabled: true, max_chars: 12000 } })
-const OFF = JSON.stringify({ port: 8765, free_answer: { enabled: false } })
+const ON = JSON.stringify({ server: { port: 8765 }, free_answer: { enabled: true, max_chars: 12000 } })
+const OFF = JSON.stringify({ server: { port: 8765 }, free_answer: { enabled: false } })
 const BAND = { plugin: 'relay-router', component: 'AbovePrompt',
   props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, bodyColumns: 80, scroll: { offset: 0, bodyRows: 10 },
     view: {} } } as const
@@ -72,7 +72,7 @@ test('the_pure_rules', () => {
   expect(readSwitch(OFF).enabled).toBe(false)
   expect(readSwitch('not json').enabled).toBe(false)
   expect(readSwitch(JSON.stringify({ free_answer: { enabled: 'yes' } })).enabled).toBe(false)
-  expect(readSwitch(JSON.stringify({ port: 9999, free_answer: { enabled: true } })).port).toBe(9999)
+  expect(readSwitch(JSON.stringify({ server: { port: 9999 }, free_answer: { enabled: true } })).port).toBe(9999)
   expect(readSwitch(OFF, JSON.stringify({ on: true, providers: ['groq'] })).enabled).toBe(true)   // a friend's own yes
   expect(readSwitch(OFF, JSON.stringify({ on: false })).enabled).toBe(false)
   expect(readSwitch(OFF, JSON.stringify({ on: 'yes' })).enabled).toBe(false)

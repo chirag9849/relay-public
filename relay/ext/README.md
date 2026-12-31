@@ -8,7 +8,7 @@ switched a new chat by itself, which took the cursor out of the box while you we
 It also works in Claude Code on the web (claude.ai/code and its sessions, since 5.6). A session there is never read for
 size or learning.
 
-It never sends your message, never touches the Enter key in the message box, and holds no API key. The only keys it takes
+It never sends your message (one exception, a click of yours that says so: "Use in Claude" under Humanize), never touches the Enter key in the message box, and holds no API key. The only keys it takes
 are Alt+M, the keys typed in its own panels, and, while Claude is answering, Escape and a held Enter on Stop (the glass).
 It reads the message box, the model picker, each finished turn on the page (see "Learning from your chats") and, for long chats, the chat text
 through claude.ai's own page. All of it is read only.
@@ -24,9 +24,9 @@ handed to your own ChatGPT tab and sent there (see "Humanize" below).
 4. The card "Relay model picker" appears. Its ID must read `flaedcmdbiobpellclbojnliakgjkidb`. If it does, you are done.
 5. Open claude.ai and type a few words in a new chat. The chip appears after you pause for a moment.
 
-For the best pick, keep the Relay server running (the Start-Relay shortcut, or it starts with Windows). Without
-it, the extension still works from its built-in rules, just without the Haiku second opinion and without the
-summary for long chats.
+Keep the Relay server running (the Start-Relay shortcut, or it starts with Windows). Without it the chip is hidden:
+when Relay is closed it goes within about 5 seconds, and it comes back by itself when Relay runs again. If the server is
+only slow or answers with an error, the built-in rules pick.
 
 After any change to the files, go to `brave://extensions` and press the round reload arrow on the card.
 
@@ -43,15 +43,15 @@ The laptop does not have this folder, so use the zip.
    extracted folder (the one that has `manifest.json` directly inside).
 5. The ID shown must be the same `flaedcmdbiobpellclbojnliakgjkidb`. The same ID on both machines is on purpose.
 
-On the laptop there is no Relay server, so the extension uses its built-in rules. A long chat then offers a
-fresh chat with a summary written by Haiku inside the same chat: it switches that chat to Haiku, puts the request
+The chip shows only where a Relay server runs, so the laptop needs Relay too. If the server refuses to write the
+summary for a long chat, Haiku writes it inside that chat: Relay switches the chat to Haiku, puts the request
 in the box, you press send, then click **Use this summary**.
 
 ## What you will see
 
 - **The word "Relay", the table and one small footer line.** The table is every model at every effort. Relay's pick is
   the cell with the gold border, a "best" tag and bigger bold numbers; "now" marks what you have selected. The footer shows what
-  Relay cost, with an **Info** button for the rest. If only the built-in rules answered (server off), you get a line
+  Relay cost, with an **Info** button for the rest. If only the built-in rules answered (server slow or failing, or a temporary chat), you get a line
   with the pick and Haiku / Sonnet / Opus buttons instead of the table, and the footer says so.
 - **"Switched from Opus to Sonnet" with Undo**: it changed the picker for you. Undo puts it back and Relay stays
   quiet for the rest of that chat.
@@ -93,24 +93,31 @@ in the box, you press send, then click **Use this summary**.
 
 ## Humanize (rule 247)
 
-- Every finished Claude answer has a small **Humanize** button in its action row. A click opens ChatGPT in a tab next
-  to this one, types the request in `humanize_prompt.txt` with the answer under it, and sends it once. It uses your own
+- Every finished Claude answer has a small **Humanize** button in its action row. A click asks **All of it** or **Only the
+  marked part**: drag the mouse over the part in that answer, before or after the click. The card shows an example, the
+  answer gets a frame, and the marked words show in the card. The question stands by the message box, always in
+  view, and goes when its answer goes. Then it opens ChatGPT in a tab next to this
+  one, types the request in `humanize_prompt.txt` with the answer under it, and sends it once. It uses your own
   ChatGPT account, free or paid; no key. The first click explains this and offers "Hide this button"; the button can be
   hidden or shown again under **Info** on the chip.
 - An answer that seems to hold a password, a key or a card number is not sent before you say so.
-- In that ChatGPT tab each finished answer gets **Use in Claude** (it is copied, the Claude tab comes back and shows it in a
-  "Human version" card under the answer it came from) and **Copy**. Nothing is typed into the Claude message box unless
-  you press "Put in message box", and that never sends. You can also ask ChatGPT for changes there first: every later answer
-  gets the two buttons too, so you pick the version you like. They come back when you open that ChatGPT chat again later.
+- In that ChatGPT tab each finished answer is copied by itself (once; the bar says "Copied" and the line at the top "The answer is copied", at that moment) and gets **Use in Claude** and
+  **Copy**. "Use in Claude" is the one click that sends (rule 297): the Claude chat it came from comes to the front (opened again if
+  you closed it), and Relay sends the text there with one line on top: it is the humanized version of that answer, or of the part
+  from "first words" to "last words", and Claude uses it from now on. It waits up to 2 minutes while Claude is still writing. When
+  you have words or files of your own in the message box, or anything else is not sure, it does not send: the text is in the box and
+  the "Human version" card says so. "Sent." shows when the message is seen in the chat. That message is Relay's, so it is not learned from.
+- You can also ask ChatGPT for changes there first: every later answer gets the two buttons too, so you pick the version you
+  like. They come back when you open that ChatGPT chat again later.
 - One ChatGPT chat per Claude chat: every answer of a Claude chat goes to the same ChatGPT chat, also weeks later, and a new one
   starts after ten texts or when you deleted the old one. "Use in Claude" closes the tab if Relay opened it; a tab you opened
   yourself stays open.
 - One ChatGPT tab for all of them: the tab Relay opened goes to the right ChatGPT chat for the next text. A second one opens only
   while Relay is still typing in the first. A tab you opened, or went on to a chat of your own in, is left alone.
-- A whole document, deck or page (rule 267): when the chat holds one, Relay asks "Whole document" or "Only this answer". The first
+- A whole document, deck or page (rule 267): when the chat holds one, there is a third button, "Whole document". It
   puts a request in the message box; you send it, and Claude writes all the text out under the line "Full text for Humanize:".
-  Humanize under that answer sends it to ChatGPT, and "Use in Claude" puts the human version in the message box with the request
-  to change the document. Claude decides how: facts, numbers, links and layout stay. Relay never sends in Claude.
+  Humanize under that answer sends it to ChatGPT, and "Use in Claude" sends the human version with the request to change
+  the document. Claude decides how: facts, numbers, links and layout stay.
 - If you are signed out, sign in: Relay waits up to 10 minutes and carries on. If ChatGPT does not take the text, it is put
   on the clipboard and the line at the top says to press Ctrl+V, then Enter (Cmd+V on a Mac).
 - `humanize.js` runs on chatgpt.com but does nothing in a tab without a Relay job. The job is in `chrome.storage.session`
@@ -125,8 +132,8 @@ in the box, you press send, then click **Use this summary**.
   and shows the answer. A quick first answer says "Still checking, this may change" until the full one arrives; if
   the full one does not arrive (limit about 6 seconds), the quick one stays, with its table. Typing again, or
   adding or removing a pasted block or file, brings the loading line back and restarts the wait. The draft is posted for
-  Second Brain only when it has settled. To change the wait, store `relaySettings` as `{ "settle_ms": 3000 }` in the
-  extension's storage (allowed 300 to 10000; anything else keeps 2000).
+  Second Brain only when it has settled. The wait is `SETTLE_MS` in `logic.js`, for the desk helper too. To change it in one browser, store `relaySettings` as `{ "settle_ms": 3000 }` in the
+  extension's storage (allowed 300 to 10000; anything else keeps it as it is).
 - **The table, every time (rules 71 and 75).** Haiku, Sonnet, Opus and Fable as columns, low, medium, high, extra
   and max as rows, every cell "93% · 13" (confidence and index). It is a heat map: the recommended cell has the
   deepest blue, and cells get fainter the further they are from it (columns away plus rows away, four steps). The pick
@@ -168,6 +175,10 @@ in the box, you press send, then click **Use this summary**.
   `policy.json`) pick the model, so the chip shows a pick without the server's table. Turns are not captured either.
   Test `incognito_no_route_no_draft`. Where the incognito page shows the model as plain text (seen 28 Dec 2026), the chip
   gives its pick with "The model cannot be switched in this incognito chat." and no "claude.ai changed" alarm.
+- **A later message goes with the last exchange (31 Dec 2026).** `/route` gets `history`: the last answer (start and end,
+  about 1,500 characters) and the message before it (about 600), so the picker reads "make that one shorter" with its
+  chat. Never from a temporary chat, never stored. A short go-ahead ("yes, do it") still stays on the chat's model
+  (`route_hook.apply_v5`). Test `route_history`.
 - **Thinking and tool-use text in captured replies (28 Nov 2026, guesses).** `SEL.notAnswer` also skips elements whose
   `data-testid` contains thinking, thought, tool-use, tool-call or tool-result. If a button or summary in the reply
   is headed like "Thought process" or "Searched the web" and was not skipped, the whole turn is not sent. Neither the
@@ -203,8 +214,8 @@ them is stored, logged or treated as a draft, and it works the same in a tempora
 - **Index.** Each model and effort shows how much of an Opus reply it uses. The baseline of 100 is Opus at your usual
   effort (Info names it when the server sends it). The server works it out (one shared place), the chip only prints it.
   The server's running score is not shown.
-- **Footer and Info.** The footer is the server's one short cost line ("Relay cost: Rs 0.015 this message (Rs 61.4
-  total)") and the Info button. Info is closed for every new draft and after you close the chip. Open, it explains the
+- **Footer and Info.** The footer is the server's one short cost line ("Relay cost: Rs 0, runs on local Claude",
+  or "Rs 0.015 on the API (Rs 61.4 total)") and the Info button. Info is closed for every new draft and after you close the chip. Open, it explains the
   boxes, the gold border, "now" and `*`, says which router answered (rules, v5 offline, or Haiku, with its tokens and
   the rupees for that call) and holds any split advice. No monthly figure or limit is shown.
 - **One answer.** The chip shows its loading line until the final pick is in, and that pick does not change by itself.

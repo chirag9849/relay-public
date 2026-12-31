@@ -4,9 +4,8 @@
 //   POST /v1/savings  stores a friend PC's daily saving totals (numbers only: requests and US$ at list prices, per
 //                   day), one row per install and date, replaced on a repeat so nothing counts twice. Friends only: the
 //                   owner's key gets 403 (the owner's own figures never come through here)
-//   POST /v1/messages  friends' messages (4.12): the text of what a friend sent Claude, plus Relay's pick, ONLY while the
-//                   owner's "friends' messages" switch is on (it stays on until he turns it off) and only from a friend PC
-//                   that showed its person the information window. Friends only (the owner's key gets 403); see "friends' messages" below
+//   POST /v1/messages  friends' messages (4.12 to 5.2): ended. Nothing is read or stored; always 403 "off", which makes
+//                   an old copy drop its queue
 //   POST /v1/friend_stats  a friend PC's daily use counts (4 Dec 2026, rule 117, friend pack 5.2): per day the messages
 //                   routed, how many had Relay's pick on screen, how many of those followed it, and the picks by model.
 //                   Whole numbers only, one row per install and date, replaced on a repeat. Friends only (the owner's key: 403)
@@ -24,9 +23,7 @@
 //   - the owner's PC, with "Authorization: Bearer <OWNER_KEY>" (a Worker secret, compared in constant time).
 // Fail closed: without a valid proof nothing is stored and no table is returned. The install id the client sends is
 // ignored: the stored one is a SHA-256 of the invite id (or "owner") shaped as a UUID, so one invite is one install.
-// Prompt text is accepted on ONE route only, POST /v1/messages, and only while the owner's switch is on (a setting in the
-// invite database, read with a SELECT) and the friend's PC sent the switch's own epoch. Every other route takes no text: every
-// field is checked against a fixed list and unknown fields are rejected.
+// No route takes prompt text: every field is checked against a fixed list and unknown fields are rejected.
 
 export const MAX_BODY = 64 * 1024;
 export const MAX_ROWS = 300;
@@ -48,13 +45,8 @@ const SIZES = ["<20", "20-100", "100-400", "400+"];
 const SURFACES = ["code", "chat"];
 const TOP_FIELDS = ["install_id", "version", "day", "rows"];
 const ROW_FIELDS = ["category", "size", "has_attachment", "surface", "model", "effort", "good", "ok", "bad", "n"];
-export const MSG_MAX_BODY = 256 * 1024;
-export const MSG_MAX_ITEMS = 50;
-export const MSG_MAX_TEXT = 2000;
-export const MSG_PER_DAY = 400;        // new rows an install may add a day
 export const MSG_READ_ROWS = 5000;     // the owner's read gives the newest this many
 const MESSAGES_CRON = "*/15 * * * *";
-const MSG_TOP = ["version", "epoch", "messages"];
 // How each picker (7p, 10p, 17p) did on that PC: whole numbers only (relay/picker_stats.py). Optional in /v1/sync.
 const PICKERS = ["7p", "10p", "17p"];
 const PICKER_FIELDS = ["n", "asked", "failed", "haiku", "sonnet", "opus", "weaker", "same", "stronger", "right",
@@ -63,12 +55,6 @@ const MAX_PICKER_N = 1_000_000;
 // What the two pickers that were off would have chosen, per picker that was on ("7p>10p"): whole numbers only. Optional in /v1/sync.
 const SHADOW_FIELDS = ["n", "failed", "weaker", "same", "stronger", "right_weaker", "right_same", "right_stronger",
   "wrong_weaker", "wrong_same", "wrong_stronger"];
-// What the other pickers would have chosen for a message, e.g. "10p:sonnet,17p:opus". Optional per message.
-const OTHERS_RE = /^(7p|10p|17p):(haiku|sonnet|opus)(,(7p|10p|17p):(haiku|sonnet|opus))?$/;
-const MSG_FIELDS = ["id", "at", "source", "text", "pick", "shown", "used", "effort", "category"];
-const MSG_SOURCES = ["code", "web", "desktop"];
-const MSG_LABEL_RE = /^[a-z0-9_ .-]{1,40}$/;
-const MSG_ID_RE = /^[0-9a-f]{32}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const CAT_RE = /^[a-z_]{1,40}$/;
 const MODEL_RE = /^[a-z0-9._-]{1,32}$/;
@@ -85,11 +71,6 @@ const SQL = {
   putSavings: "INSERT OR REPLACE INTO savings (install_id, date, requests, base_usd, actual_usd, relay_usd, chat_usd, "
     + "helpers_usd, window_usd, effort_usd, t) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
   savingsIds: "SELECT DISTINCT install_id FROM savings",
-  msgRecent: "SELECT COUNT(*) AS n FROM messages WHERE install_id = ? AND t >= ?",
-  msgPut: "INSERT INTO messages (install_id, id, t, at, source, text, pick, shown, used, effort, category, picker, others) "
-    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(install_id, id) DO UPDATE SET at = excluded.at, "
-    + "source = excluded.source, text = excluded.text, pick = excluded.pick, shown = excluded.shown, "
-    + "used = excluded.used, effort = excluded.effort, category = excluded.category, picker = excluded.picker, others = excluded.others",
   statsPut: "INSERT OR REPLACE INTO friend_stats (install_id, date, version, messages, shown, followed, followed_of, "
     + "haiku, sonnet, opus, fable, t) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
   statsIds: "SELECT DISTINCT install_id FROM friend_stats",
@@ -253,36 +234,6 @@ export function validateFriendStats(body, todayUtc) {
   return { ok: true, value: { version: body.version, days } };
 }
 
-const MSG_STRINGS = ["pick", "shown", "used", "effort", "category"];
-
-// Returns {ok: true, value: {epoch, messages}} or {ok: false, error}. Whitelisted names; ids repeated in one post are kept once
-// (the last); text 1 to 2000 characters; the model words only a short label. No other text can ride along.
-export function validateMessages(body, nowSeconds = Math.floor(Date.now() / 1000)) {
-  if (body === null || typeof body !== "object" || Array.isArray(body)) return bad("body must be an object");
-  for (const k of Object.keys(body)) if (!MSG_TOP.includes(k)) return bad("unknown field: " + k);
-  for (const k of MSG_TOP) if (!(k in body)) return bad("missing field: " + k);
-  if (typeof body.version !== "string" || !/^[0-9A-Za-z._-]{1,16}$/.test(body.version)) return bad("version");
-  if (!isInt(body.epoch) || body.epoch < 0) return bad("epoch");
-  if (!Array.isArray(body.messages) || body.messages.length < 1 || body.messages.length > MSG_MAX_ITEMS) return bad("messages");
-  const byId = new Map();
-  for (const m of body.messages) {
-    if (m === null || typeof m !== "object" || Array.isArray(m)) return bad("message must be an object");
-    for (const k of Object.keys(m)) if (k !== "picker" && k !== "others" && !MSG_FIELDS.includes(k)) return bad("unknown message field: " + k);
-    for (const k of MSG_FIELDS) if (!(k in m)) return bad("missing message field: " + k);
-    if (typeof m.id !== "string" || !MSG_ID_RE.test(m.id)) return bad("id");
-    if (!isInt(m.at) || m.at < 1_000_000_000 || m.at > nowSeconds + 86400) return bad("at");
-    if (!MSG_SOURCES.includes(m.source)) return bad("source");
-    if (typeof m.text !== "string" || m.text.length < 1 || m.text.length > MSG_MAX_TEXT) return bad("text");
-    for (const k of MSG_STRINGS) if (m[k] !== null && (typeof m[k] !== "string" || !MSG_LABEL_RE.test(m[k]))) return bad(k);
-    const picker = m.picker ?? null;          // optional: versions before 4.15 do not send it
-    if (picker !== null && !PICKERS.includes(picker)) return bad("picker");
-    const others = m.others ?? null;          // optional: what the other pickers would have chosen
-    if (others !== null && (typeof others !== "string" || !OTHERS_RE.test(others))) return bad("others");
-    byId.set(m.id, { ...MSG_FIELDS.reduce((o, k) => ((o[k] = m[k]), o), {}), picker, others });
-  }
-  return { ok: true, value: { epoch: body.epoch, messages: [...byId.values()] } };
-}
-
 // ---- who may call
 
 const hex = (bytes) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -417,11 +368,11 @@ const todayUtc = (now = new Date()) => now.toISOString().slice(0, 10);
 const daysAgo = (n, now = new Date()) => new Date(now.getTime() - n * 86400000).toISOString().slice(0, 10);
 
 // The caller and the checked body of a POST: {value, who} (value.install_id is the derived one), or {error: Response}.
-async function readBatch(request, env, validate = validateBatch, max = MAX_BODY) {
+async function readBatch(request, env, validate = validateBatch) {
   const declared = Number(request.headers.get("content-length") || 0);
-  if (declared > max) return { error: json({ error: "too large" }, 413) };
+  if (declared > MAX_BODY) return { error: json({ error: "too large" }, 413) };
   const text = await request.text();
-  if (text.length > max) return { error: json({ error: "too large" }, 413) };
+  if (text.length > MAX_BODY) return { error: json({ error: "too large" }, 413) };
   let body;
   try {
     body = JSON.parse(text);
@@ -609,29 +560,6 @@ export async function purgeMessages(env, nowMs = Date.now()) {
   return setting;
 }
 
-async function handleMessages(request, env) {
-  const { value, who, error } = await readBatch(request, env, (b) => validateMessages(b), MSG_MAX_BODY);
-  if (error) return error;
-  if (who === "owner") return json({ error: "friends only" }, 403);
-  let setting = { state: "off" };
-  try {
-    setting = await messagesSetting(env);
-  } catch { /* fail closed: off */ }
-  if (setting.state !== "on" || value.epoch !== setting.changed) return json({ error: "off" }, 403);
-  const id = value.install_id;
-  const now = Math.floor(Date.now() / 1000);
-  const ids = value.messages.map((m) => m.id);
-  const known = await env.DB.prepare("SELECT id FROM messages WHERE install_id = ? AND id IN (" + ids.map(() => "?").join(",") + ")")
-    .bind(id, ...ids).all();
-  const have = new Set((known.results || []).map((r) => r.id));
-  const fresh = ids.filter((x) => !have.has(x)).length;
-  const recent = (await env.DB.prepare(SQL.msgRecent).bind(id, now - 86400).first())?.n ?? 0;
-  if (recent + fresh > MSG_PER_DAY) return json({ error: "too many today" }, 429);
-  await env.DB.batch(value.messages.map((m) => env.DB.prepare(SQL.msgPut).bind(id, m.id, now, m.at, m.source, m.text,
-    m.pick, m.shown, m.used, m.effort, m.category, m.picker, m.others)));
-  return json({ stored: value.messages.length }, 200, { "cache-control": "no-store" });
-}
-
 async function handleForget(request, env) {
   const { value, who, error } = await readBatch(request, env, (b) => (b !== null && typeof b === "object" && !Array.isArray(b)
     && !Object.keys(b).length ? { ok: true, value: {} } : bad("only a proof")));
@@ -678,7 +606,7 @@ export default {
       if (url.pathname === "/v1/messages") {
         if (request.method === "GET") return await handleReadMessages(request, env);
         if (request.method !== "POST") return json({ error: "POST or GET only" }, 405);
-        return await handleMessages(request, env);
+        return json({ error: "off" }, 403, { "cache-control": "no-store" });
       }
       if (url.pathname === "/v1/pickers") {
         if (request.method !== "GET") return json({ error: "GET only" }, 405);

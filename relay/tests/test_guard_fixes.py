@@ -38,7 +38,8 @@ class BrokenLocalFile(unittest.TestCase):
 
     def test_broken_local_file_gives_config_json_alone(self):
         (self.dir / "config.local.json").write_text("{not json", "utf-8")
-        self.assertEqual(config_file.load(self.dir, strict=False), {"helpers": {"handoff": True}, "port": 1})
+        self.assertEqual(config_file.load(self.dir, strict=False),
+                         {"helpers": {"handoff": True}, "port": 1, "smart_router": {"plan": True}})    # no key is spent
         with self.assertRaises(ValueError):
             config_file.load(self.dir)
 

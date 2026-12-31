@@ -50,23 +50,42 @@ for f in relay.py server.py mcp_server.py router_v5.py config.json hooks/route_h
 done
 [ -z "$missing" ] && row PASS "Files" "Relay's files are in $TARGET" || row FAIL "Files" "missing:$missing"
 
-if command -v security >/dev/null 2>&1; then
-  # a locked keychain or a macOS question waits for the user: give it 10 s (perl's alarm: macOS has no 'timeout')
+login_cmd() { # the whole path: a fresh Terminal window does not know `claude`
+  local c; c="$("$PY" -I "$TARGET/relay_setup.py" plan-exe 2>/dev/null | tr -d '\r')"
+  printf '"%s" auth login' "${c:-$HOME/.local/bin/claude}"
+}
+PLAN=""
+if [ -n "$PY" ] && [ -x "$PY" ] && [ -f "$TARGET/relay_setup.py" ]; then PLAN="$("$PY" -I "$TARGET/relay_setup.py" plan-get --relay "$TARGET" 2>/dev/null)"; fi
+[ "$PLAN" != "PLAN-SWITCH: unset" ] || PLAN="PLAN-SWITCH: on"   # config.json ships it on
+kc=44   # "no such item"
+if [ "$PLAN" != "PLAN-SWITCH: on" ] && command -v security >/dev/null 2>&1; then
+  # only for a key an older Relay saved. A locked keychain or a macOS question waits for the user: give it 10 s
+  # (perl's alarm: macOS has no 'timeout')
   perl -e 'alarm shift @ARGV; exec @ARGV or exit 127' 10 security find-generic-password -s Relay -a RELAY_ANTHROPIC_API_KEY -w >/dev/null 2>&1; kc=$?
-  if [ "$kc" = 0 ]; then row PASS "API key" "Relay can read its key from the login Keychain (item Relay)"
-  elif [ "$kc" = 142 ] || [ "$kc" = 36 ] || [ "$kc" = 51 ] || [ "$kc" = 128 ]; then row FAIL "API key" "the Keychain did not answer (locked, or macOS is asking for permission); unlock it with: security unlock-keychain, then click Allow if macOS asks"
-  else row FAIL "API key" "no Keychain item Relay / RELAY_ANTHROPIC_API_KEY; add it with: security add-generic-password -U -s Relay -a RELAY_ANTHROPIC_API_KEY -w"; fi
-else
-  row SKIP "API key" "no Keychain here (not macOS)"
 fi
+if [ "$PLAN" = "PLAN-SWITCH: on" ]; then
+  # asked with the server's own PATH (from its LaunchAgent): the Relay app's PATH is shorter than Terminal's
+  P="$(sed -n 's|.*<key>PATH</key><string>\(.*\)</string>.*|\1|p' "$HOME/Library/LaunchAgents/com.relay.server.plist" 2>/dev/null)"
+  # only the PLAN line is read: the other lines hold the account's e-mail, which never goes into this report
+  case "$(PATH="${P:-$PATH}" "$PY" -I "$TARGET/relay_setup.py" plan-check 2>/dev/null | tr -d '\r' | sed -n 's/^PLAN: //p')" in
+    ok) row PASS "Claude plan" "Relay uses your own Claude plan; Claude Code is signed in" ;;
+    not_found) row FAIL "Claude plan" "Relay cannot find Claude Code. In Terminal type: curl -fsSL https://claude.ai/install.sh | bash" ;;
+    signed_out) row FAIL "Claude plan" "Claude Code is not signed in. In Terminal type: $(login_cmd)" ;;
+    not_plan) row FAIL "Claude plan" "Relay needs a paid Claude plan. This Claude Code is signed in with a free account, or one that charges for each use. To sign in with another account, type in Terminal: $(login_cmd)" ;;
+    old) row FAIL "Claude plan" "Claude Code is too old for Relay. To update it, type in Terminal: curl -fsSL https://claude.ai/install.sh | bash" ;;
+    *) row FAIL "Claude plan" "Claude Code did not answer. Run this check again in a few minutes." ;;
+  esac
+elif [ "$kc" = 0 ]; then row PASS "API key" "Relay uses your API key; to use your Claude plan instead, type in Terminal: \"$TARGET/bin/relay\" key plan"
+elif [ "$kc" = 142 ] || [ "$kc" = 36 ] || [ "$kc" = 51 ] || [ "$kc" = 128 ]; then row FAIL "API key" "your Keychain did not answer (it is locked, or macOS is asking you for permission); unlock it by typing: security unlock-keychain, then click Allow if macOS asks"
+else row FAIL "Claude plan" "Relay is not using your Claude plan. Run the Relay installer again."; fi
 
 if [ "$SKIP_AGENT" = 1 ]; then
   row SKIP "LaunchAgent" "not required (--skip-agent)"; row SKIP "Server" "not required (--skip-agent)"
 else
-  if command -v launchctl >/dev/null 2>&1 && launchctl print "gui/$(id -u)/com.relay.server" >/dev/null 2>&1; then row PASS "LaunchAgent" "com.relay.server is loaded"
-  else row FAIL "LaunchAgent" "com.relay.server is not loaded; run: launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.relay.server.plist (if it will not stay on, allow 'python3' in System Settings > General > Login Items & Extensions)"; fi
+  if command -v launchctl >/dev/null 2>&1 && launchctl print "gui/$(id -u)/com.relay.server" >/dev/null 2>&1; then row PASS "LaunchAgent" "Relay is set to start when you sign in"
+  else row FAIL "LaunchAgent" "Relay is not set to start when you sign in; in Terminal type: launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.relay.server.plist (if it turns itself off, allow 'python3' in System Settings > General > Login Items & Extensions)"; fi
   code="$(curl -s -m 3 -o /dev/null -w '%{http_code}' http://127.0.0.1:8765/ 2>/dev/null)"
-  case "$code" in ""|000) row FAIL "Server" "nothing answers at http://127.0.0.1:8765 (log: $TARGET/data/logs/server.err.log)" ;; *) row PASS "Server" "answers at http://127.0.0.1:8765 (HTTP $code)" ;; esac
+  case "$code" in ""|000) row FAIL "Server" "Relay is not answering at http://127.0.0.1:8765 (the reason may be in: $TARGET/data/logs/server.err.log)" ;; *) row PASS "Server" "answers at http://127.0.0.1:8765 (HTTP $code)" ;; esac
 fi
 
 # Only the parts chosen at install are checked (data/parts.json; no file = an older install with every part).
@@ -74,7 +93,7 @@ PARTS_NOW="code,extras,browser"
 if [ -n "$PY" ] && [ -x "$PY" ] && [ -f "$TARGET/relay_setup.py" ]; then
   got="$("$PY" -I "$TARGET/relay_setup.py" parts-get --relay "$TARGET" --platform mac 2>/dev/null)" && [ -n "$got" ] && PARTS_NOW="$got"
 fi
-row PASS "Parts" "$PARTS_NOW (add or remove one: run install.sh --parts ..., or uninstall.sh --part NAME)"
+row PASS "Parts" "$PARTS_NOW (add one: run the installer you downloaded with --parts; remove one: uninstall.sh --part NAME)"
 # One row per Chromium browser profile (13 Dec 2026): did Relay hear from the extension in it? Never a FAIL: adding it to a
 # profile is the person's choice (the Relay app's Browsers item, or run: relay-python browsers.py add BROWSER FOLDER).
 case ",$PARTS_NOW," in *,browser,*)
@@ -95,13 +114,13 @@ fi
 esac
 S="$HOME/.claude/settings.json"
 case ",$PARTS_NOW," in *,code,*)
-if [ -f "$S" ] && grep -qF "$TARGET/hooks/route_hook.py" "$S" && grep -qF "$TARGET/hooks/turn_done_hook.py" "$S"; then row PASS "Claude Code hooks" "Relay's hooks are in ~/.claude/settings.json"
-else row FAIL "Claude Code hooks" "Relay's hooks are not in ~/.claude/settings.json; run the installer again"; fi
+if [ -f "$S" ] && grep -qF "$TARGET/hooks/route_hook.py" "$S" && grep -qF "$TARGET/hooks/turn_done_hook.py" "$S"; then row PASS "Claude Code hooks" "Relay is connected to Claude Code"
+else row FAIL "Claude Code hooks" "Relay is not connected to Claude Code; run the installer again"; fi
 # Terminal status line (4 Dec 2026): information only. Yours is never replaced.
 if [ -n "$PY" ] && [ -f "$TARGET/relay_setup.py" ]; then
   case "$("$PY" -I "$TARGET/relay_setup.py" statusline-check --settings "$S" --relay "$TARGET" 2>/dev/null)" in
-    "STATUSLINE: relay") row PASS "Terminal" "the status line shows Relay's pick" ;;
-    "STATUSLINE: relay-wrapped") row PASS "Terminal" "your status line first, Relay's pick under it" ;;
+    "STATUSLINE: relay") row PASS "Terminal" "the status line shows the model Relay suggests" ;;
+    "STATUSLINE: relay-wrapped") row PASS "Terminal" "your status line first, Relay's suggestion under it" ;;
     "STATUSLINE: other") row PASS "Terminal" "your own status line is kept; each message still shows Relay's line" ;;
     "STATUSLINE: none") row PASS "Terminal" "status line off; each message still shows Relay's line" ;;
   esac
@@ -129,14 +148,12 @@ fi
 if [ "$REAL" = 1 ]; then
   ms() { perl -MTime::HiRes=time -e 'printf "%d\n", time()*1000'; }
   if [ -n "$PY" ] && [ -x "$PY" ]; then
-    a="$(ms)"; got="$(env -u RELAY_ANTHROPIC_API_KEY "$PY" -I -c 'import sys; sys.path.insert(0, sys.argv[1]); import relay; print("yes" if relay.get_key("RELAY_ANTHROPIC_API_KEY") else "no")' "$TARGET" 2>/dev/null)"; b="$(ms)"
-    [ "$got" = yes ] && [ $((b - a)) -lt 3000 ] && row PASS "Key read by Relay" "$((b - a)) ms, no prompt" || row FAIL "Key read by Relay" "got '$got' in $((b - a)) ms (a prompt, a locked keychain or no key)"
     a="$(ms)"; echo '{"session_id":"realmac","prompt":"write a haiku about tea","hook_event_name":"UserPromptSubmit","cwd":"/tmp"}' \
       | perl -e 'alarm shift @ARGV; exec @ARGV or exit 127' 15 "$PY" "$TARGET/hooks/route_hook.py" >/dev/null 2>&1; rc=$?; b="$(ms)"
     [ "$rc" = 0 ] && [ $((b - a)) -lt 5000 ] && row PASS "Route hook" "$((b - a)) ms (Claude Code allows 5000)" || row FAIL "Route hook" "exit $rc in $((b - a)) ms"
   fi
   A="$HOME/Applications/Relay.app"
-  if [ -d "$A" ]; then xattr -p com.apple.quarantine "$A" >/dev/null 2>&1 && row FAIL "Relay app" "carries a quarantine mark" || row PASS "Relay app" "built on this Mac, no quarantine mark"
+  if [ -d "$A" ]; then xattr -p com.apple.quarantine "$A" >/dev/null 2>&1 && row FAIL "Relay app" "macOS still treats it as a downloaded file and may block it" || row PASS "Relay app" "made on this Mac, so macOS does not block it"
   else row FAIL "Relay app" "not in ~/Applications"; fi
   row PASS "This Mac" "macOS $(sw_vers -productVersion 2>/dev/null) $(uname -m), Python $("${PY:-false}" -c 'import sys; print(sys.version.split()[0])' 2>/dev/null)"
   if [ -t 0 ]; then
@@ -154,6 +171,7 @@ else
   [ "$REAL" = 1 ] && printf '\n===== RELAY REAL MAC RESULT: %s (copy this block) =====\n' "$([ "$FAILS" = 0 ] && echo PASS || echo FAIL)"
   printf '%s' "$ROWS"
   [ "$FAILS" = 0 ] && echo "Everything checks out." || echo "$FAILS check(s) failed."
+  echo "To remove Relay, type in Terminal: bash \"$TARGET/uninstall.sh\""
   [ "$REAL" = 1 ] && echo "====="
 fi
 [ "$FAILS" = 0 ]

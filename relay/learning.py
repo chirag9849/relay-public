@@ -12,7 +12,6 @@ Only an excerpt (300 characters) and a sha256 of each prompt are stored, never t
 from __future__ import annotations
 
 import contextlib
-import datetime as _dt
 import hashlib
 import os
 import re
@@ -816,7 +815,15 @@ class Learning:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         con = self._connect()
         try:
-            con.execute("PRAGMA journal_mode=WAL")
+            # sqlite's timeout does not cover this one: first opens of a new file at the same moment get "database is locked"
+            for wait in (0.02, 0.05, 0.1, 0.2, 0.4, None):
+                try:
+                    con.execute("PRAGMA journal_mode=WAL")
+                    break
+                except sqlite3.OperationalError:
+                    if wait is None:
+                        raise
+                    time.sleep(wait)
             con.execute(
                 """CREATE TABLE IF NOT EXISTS tasks (
                      id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, source TEXT, session TEXT,
@@ -925,23 +932,6 @@ class Learning:
             args.append(source)
         rows = self._exec(sql + " ORDER BY id DESC LIMIT 1", tuple(args), fetch=True)
         return rows[0][0] if rows else None
-
-    def shadow_active(self) -> bool:
-        cfg = self._cfg
-        # learning.closed (rule 236: nobody pays for learning any more) ends it too: a fresh install still gets
-        # shadow_until = install date + 7, and in that week "mode free" / "mode decider" wrote every answer twice.
-        if cfg.get("shadow") is False or cfg.get("closed") is True:
-            return False
-        if cfg.get("shadow") is True:
-            return True
-        until = cfg.get("shadow_until")
-        if not until:
-            return False
-        try:
-            end = _dt.date.fromisoformat(str(until)[:10])
-        except ValueError:
-            return False
-        return _dt.datetime.fromtimestamp(self.clock()).date() <= end
 
     def _tally(self, category: str | None = None) -> dict:
         """{category: {candidate: [weighted_n, weighted_pass]}} for local, cloud, haiku and sonnet.

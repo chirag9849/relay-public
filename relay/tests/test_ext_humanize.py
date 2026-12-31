@@ -3,6 +3,7 @@
 background.js is run under node with a made-up chrome and a made-up Relay server: no browser, no network. What the two
 pages do is tested in ext/test (scenarios hz_* and gpt_*). Skipped where node is missing."""
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -18,7 +19,7 @@ const fs = require('fs'), vm = require('vm'), path = require('path');
 const src = fs.readFileSync(path.join(process.argv[2], 'background.js'), 'utf8');
 const prompt = fs.readFileSync(path.join(process.argv[2], 'humanize_prompt.txt'), 'utf8').replace(/\r\n/g, '\n');
 const session = {}, local = {}, posts = [], tabMsgs = [], focused = [];
-let removed = null, claudeThere = true, slowTabs = 0, openChat = null, appChat = '', claudeTab = 0, openTabs = [];
+let removed = null, claudeThere = true, slowTabs = 0, openChat = null, appChat = '', claudeTab = 0, openTabs = [], claudeAt = '', deaf = 0, asleep = false;
 const noop = { addListener() {} };
 const ID = 'a'.repeat(32);
 function worker() {                       // a fresh worker with nothing in memory, as after 30 idle seconds
@@ -41,10 +42,11 @@ function worker() {                       // a fresh worker with nothing in memo
                             set: async (v) => { Object.assign(session, JSON.parse(JSON.stringify(v))); }, remove: async (k) => { delete session[k]; } } },
       alarms: { create() {}, onAlarm: noop }, scripting: {},
       windows: { update: async (id) => { focused.push('window ' + id); } },
-      tabs: { query: async (q) => (q.url === 'https://chatgpt.com/*' ? openTabs : openChat && q.url === 'https://chatgpt.com' + openChat + '*' ? [{ id: 50, windowId: 3 }] : claudeTab && q.url === 'https://claude.ai/chat/' + 'c'.repeat(36) + '*' ? [{ id: claudeTab }] : []), reload: async (id) => { focused.push('reload ' + id); }, remove: async (id) => { focused.push('remove ' + id); }, onRemoved: { addListener: (f) => { removed = f; } },
+      tabs: { query: async (q) => (q.url === 'https://chatgpt.com/*' ? openTabs : openChat && q.url === 'https://chatgpt.com' + openChat + '*' ? [{ id: 50, windowId: 3 }] : claudeTab && q.url === 'https://claude.ai/chat/' + 'c'.repeat(36) + '*' ? [{ id: claudeTab, url: 'https://claude.ai/chat/' + 'c'.repeat(36) }] : []),
+              get: async (id) => { if (!claudeThere) throw new Error('No tab with id'); return { id, url: 'https://claude.ai' + claudeAt }; }, reload: async (id) => { focused.push('reload ' + id); }, remove: async (id) => { focused.push('remove ' + id); }, onRemoved: { addListener: (f) => { removed = f; } },
               create: async (o) => { made.push(o); await new Promise((r) => setTimeout(r, slowTabs)); return { id: 50 }; },
               update: async (id, o) => { focused.push('tab ' + id + (o.url ? ' ' + o.url : '')); return { windowId: 3 }; },
-              sendMessage: async (id, m) => { if (!claudeThere) throw new Error('gone'); tabMsgs.push([id, m]); return { ok: true }; } },
+              sendMessage: async (id, m) => { if (!claudeThere) throw new Error('gone'); if (asleep && focused.indexOf('tab ' + id) < 0) return null; if (deaf-- > 0) throw new Error('Could not establish connection. Receiving end does not exist.'); tabMsgs.push([id, m]); return { ok: true }; } },
     },
   };
   ctx.self = ctx;
@@ -99,7 +101,7 @@ const made = [];
   const A = '/c/' + 'a'.repeat(36), B = '/c/' + 'b'.repeat(36), from = { n: 1, path: '/chat/' + 'c'.repeat(36) }, open = (p) => ask('humanize_open', { text: 'T', answer: { n: 1, path: p || from.path } }, claude);
   const sentIn = async (p) => { await ask('humanize_state', { state: 'sending', old: ['k'] }, gpt); await ask('humanize_state', { state: 'sent' }, gpt); return ask('humanize_chat', { path: p }, gpt); };
   const url = () => made[made.length - 1].url, links = () => local.relayGptChats || {};
-  claudeThere = true;
+  claudeThere = true; claudeAt = from.path;
   await open();
   out.push(['the first text: a new chat', url() === 'https://chatgpt.com/?model=instant' && !Object.keys(links()).length, url()]);
   out.push(['a passing address is not kept', (await sentIn('/c/WEB:' + 'a'.repeat(30))).ok === false]);
@@ -145,9 +147,22 @@ const made = [];
   r = await ask('humanize_result', { text: 'Later.', n: 0 }, { id: 70 }); await soon();
   out.push(['its answer goes to the tab with that Claude chat, and his tab stays', r.ok && tabMsgs[0][0] === 9 && tabMsgs[0][1].text === 'Later.' && focused.indexOf('remove 70') < 0, [r, tabMsgs, focused]]);
   out.push(['a chat of his own has none', (await ask('humanize_job', { path: '/c/' + 'e'.repeat(36) }, { id: 70 })).ok === false && (await ask('humanize_job', { path: '/c/' + 'e'.repeat(36) }, { id: 71 })).ok === false]);
-  claudeTab = 0;
+  asleep = true; tabMsgs.length = 0; focused.length = 0;
+  r = await ask('humanize_result', { text: 'Later.', n: 0 }, { id: 70 });
+  out.push(['a Claude tab the browser put to sleep is shown first, so it answers', r.ok && tabMsgs.length === 1 && focused[0] === 'tab 9', [r, tabMsgs, focused]]);
+  asleep = false; claudeTab = 0; deaf = 2; tabMsgs.length = 0;
   await ask('humanize_job', { path: B }, { id: 72 });
-  out.push(['no tab with that Claude chat: it stays on the clipboard', (await ask('humanize_result', { text: 'Later.' }, { id: 72 })).ok === false]);
+  r = await ask('humanize_result', { text: 'Later.' }, { id: 72 });
+  out.push(['no tab with that Claude chat: it is opened, and told once it listens', r.ok && url() === 'https://claude.ai' + from.path && tabMsgs.length === 1 && tabMsgs[0][0] === 50, [r, made, tabMsgs]]);
+  // his tab went on to another chat: it is left alone, and a part's words are never stored
+  session['humanize:80'] = { state: 'sent', from: 7, chat: from.path, answer: { n: 1, path: from.path, part: { first: 'secret first', last: 'secret last' } }, old: ['k'], message: '' };
+  await ask('humanize_chat', { path: A }, { id: 80 });
+  out.push(['a part is remembered without its words', JSON.stringify(local).indexOf('secret') < 0 && !!links()[from.path].job.answer.part, links()]);
+  claudeAt = '/chat/' + 'z'.repeat(36); tabMsgs.length = 0;
+  const m0 = made.length;
+  r = await ask('humanize_result', { text: 'Part.' }, { id: 80 });
+  out.push(['his tab shows another chat: the right one is opened beside it', r.ok && made.length === m0 + 1 && url() === 'https://claude.ai' + from.path && tabMsgs.length === 1 && tabMsgs[0][0] === 50 && tabMsgs[0][1].answer.part.first === 'secret first', [r, tabMsgs]]);
+  claudeAt = from.path; removed(80);
   removed(70); removed(72);
   await open('/new'); await sentIn(A);
   out.push(['a chat without an address is never linked', !links()['/new'] && url() === 'https://chatgpt.com/?model=instant']);
@@ -210,7 +225,7 @@ class HumanizeWorker(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         out = json.loads(r.stdout.strip().splitlines()[-1])
         self.assertEqual([row for row in out if not row[1]], [])
-        self.assertEqual(len(out), 50)
+        self.assertEqual(len(out), 53)
 
 
 class HumanizeFiles(unittest.TestCase):
@@ -239,6 +254,22 @@ class WholeDocumentTests(unittest.TestCase):
         ps = (EXT.parent / "deskhelper" / "DeskHelper.ps1").read_text(encoding="utf-8-sig")
         said = dict(re.findall(r"(?m)^\$(Doc\w+) = '(.*)'(?: \+ .*)?$", ps))
         self.assertEqual((said["DocMark"], said["DocAsk"], said["DocUse"] + "\n\nText:\n\n"), (mark, ask, use))
+
+    def test_the_line_before_a_human_version_is_the_same_in_the_app(self):
+        """Rule 297. The app's functions run in PowerShell, cut out of the script."""
+        text = 'One "two" three four - five\nsix seven 8.'
+        js = "const L=require(%s);const t=%s;console.log(JSON.stringify([L.humanUse(),L.humanUse({}),L.humanUse(L.humanPart(t))]))" % (json.dumps(str(EXT / "logic.js")), json.dumps(text))
+        want = json.loads(subprocess.run([NODE, "-e", js], capture_output=True, text=True, encoding="utf-8", check=True).stdout)
+        self.assertEqual(want[2], 'This is the humanized version of the part of your answer from "One \'two\' three four" to "five six seven 8.". '
+                                  "Use it instead of what you wrote, from now on. If I asked in this chat for something made from it (a Word file, a document, slides, a page, an artifact) that is not made yet or still has your old words, make or update it now with the text below, without asking first. If not, reply with only the text below, word for word. Do not send or post it anywhere.\n\n")
+        ps = (EXT.parent / "deskhelper" / "DeskHelper.ps1").read_text(encoding="utf-8-sig")
+        fn = re.search(r"(?ms)^function Get-HumanUse\b.*?^\}", ps).group(0)
+        shell = shutil.which("powershell")
+        if not shell:
+            self.skipTest("needs Windows PowerShell")
+        script = fn + "\nConvertTo-Json @((Get-HumanUse ''), (Get-HumanUse $env:RELAY_PART))"
+        out = subprocess.run([shell, "-NoProfile", "-Command", script], capture_output=True, text=True, env={**os.environ, "RELAY_PART": text}, timeout=60)
+        self.assertEqual(json.loads(out.stdout), [want[0], want[2]], out.stderr)
 
 
 if __name__ == "__main__":

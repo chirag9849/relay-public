@@ -1,9 +1,8 @@
-"""Sprint 2 Dec 2026, joined 4 Dec: the honest scoreboard (score.py) and real steps for the switch pay-back. The
-effort trial is not part of this join. Temp folders and made-up data only; no model call, nothing sent."""
+"""Sprint 2 Dec 2026, joined 4 Dec: what true_savings.py takes from score.py, and real steps for the switch pay-back.
+Temp folders and made-up data only; no model call, nothing sent."""
 import json
 import os
 import sys
-import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -12,13 +11,10 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE.parent / "hooks"))
-sys.path.insert(0, str(HERE.parent / "tools"))
 
 import budget  # noqa: E402
 import choices  # noqa: E402
-import daily_savings as DS  # noqa: E402
 import score  # noqa: E402
-import score_sim  # noqa: E402
 from tests.test_daily_savings import Base as SavingsBase, ist  # noqa: E402
 
 DAY = datetime(2026, 12, 4, 12, tzinfo=budget.IST).timestamp()     # an even IST date
@@ -33,11 +29,6 @@ def row(pick, used, verdict="unknown", used_verdict=None, used_cost=0.01, pick_c
 
 
 class Scoreboard(unittest.TestCase):
-    def test_off_unless_exactly_true(self):
-        for cfg in ({}, {"score": {}}, {"score": {"enabled": "yes"}}, None, {"score": None}):
-            self.assertFalse(score.enabled(cfg), cfg)
-        self.assertTrue(score.enabled({"score": {"enabled": True}}))
-
     def test_opus_equivalent(self):
         self.assertEqual(score.opus_equivalent(row("opus", "sonnet", used_cost=0.1, pick_cost=0.2)), 0.2)
         self.assertAlmostEqual(score.opus_equivalent(row("sonnet", "sonnet", used_cost=0.1)), 0.2)
@@ -86,16 +77,6 @@ class Scoreboard(unittest.TestCase):
     def test_fails_open(self):
         self.assertIsNone(score.accuracy([]))
         self.assertIsNone(score.accuracy(None))
-        b = score.build([{"date": "x"}], "not rows")             # a broken day row: that part is None, no error
-        self.assertIsNone(b["true"])
-        self.assertIn("Relay score", score.text(b))
-        self.assertIn("Relay score", score.text(None))
-
-    def test_live_on_empty_folder(self):
-        with tempfile.TemporaryDirectory() as d:
-            got = score.live(data_dir=d, root=d, db=os.path.join(d, "usage.db"), replay=True)
-            self.assertEqual(got["version"], 1)
-            self.assertIsNone(got["accuracy"])
 
 
 class NeedlessReread(unittest.TestCase):
@@ -131,9 +112,6 @@ class TestDays(SavingsBase):
         self.assertTrue(got["days"]["2026-11-28"]["flagged"])
         self.assertFalse(got["days"]["2026-11-29"]["flagged"])
         self.assertEqual(got["skip"], {"2026-11-28": ("test-chat",)})
-        hand = score.compare_hand(got["days"], {"2026-11-28": "test-chat", "2026-11-30": "zzz"})
-        self.assertEqual([(h["date"], h["hand"], h["rule"], h["agree"]) for h in hand],
-                         [("2026-11-28", True, True, True), ("2026-11-30", True, False, False)])
 
     def test_a_day_with_some_test_helpers_is_not_flagged(self):
         # Breaking case: a real working day that also ran a few judging helpers (under half the helper cost).
@@ -145,58 +123,6 @@ class TestDays(SavingsBase):
         self.assertEqual(got["days"]["2026-11-28"]["share"], 40.0)
         self.assertFalse(got["days"]["2026-11-28"]["flagged"])
         self.assertEqual(got["skip"], {})
-
-    def test_daily_savings_file_unchanged_with_score_off(self):
-        self.chat([{"t": ist(28, 10), "ctx": 120000, "fam": "sonnet"}, {"t": ist(28, 11), "ctx": 130000}])
-        self.helper("s1", "j0", "You are judging two blind answers.", ist(28, 15))
-        with mock.patch.object(DS, "score_block", side_effect=AssertionError("must not run")):
-            with mock.patch.object(DS, "score_on", return_value=False):
-                off = DS.run(root=self.root, db=self.db, out=self.out)
-        raw_off = Path(self.out).read_bytes()
-        self.assertNotIn("score", off)
-        with mock.patch.object(DS, "score_on", return_value=True):
-            on = DS.run(root=self.root, db=self.db, out=self.out)
-        self.assertIn("score", on)
-        self.assertEqual(on["score"]["version"], 1)
-        on.pop("score")
-        with mock.patch.object(DS, "score_on", return_value=False):
-            DS.run(root=self.root, db=self.db, out=self.out)
-        self.assertEqual(Path(self.out).read_bytes(), raw_off)    # every other key as before
-        self.assertEqual(json.dumps(on["days"]), json.dumps(off["days"]))
-
-    def test_score_on_reads_the_config_and_fails_open(self):
-        with mock.patch("config_file.load", return_value={}):
-            self.assertFalse(DS.score_on())
-        with mock.patch("config_file.load", side_effect=OSError):
-            self.assertFalse(DS.score_on())
-        with mock.patch("config_file.load", return_value={"score": {"enabled": True}}):
-            self.assertTrue(DS.score_on())
-        with mock.patch("score.build", side_effect=RuntimeError):
-            self.assertIsNone(DS.score_block([], [], self.root, self.db, 0))
-
-
-class MadeUpMonth(unittest.TestCase):
-    """The scoreboard on a month with a known truth (tools/score_sim.py)."""
-
-    @classmethod
-    def setUpClass(cls):
-        cls.full = score_sim.run(days=30, checked=1.0, seed=5)
-        cls.part = score_sim.run(days=30, checked=0.6, seed=5)
-
-    def test_test_days_found_by_the_rule(self):
-        for r in (self.full, self.part):
-            self.assertEqual(r["test_days_found"], r["test_days_truth"])
-
-    def test_true_saving_recovered_and_dashboard_too_high(self):
-        for r in (self.full, self.part):
-            self.assertGreater(r["dashboard_pct"], r["true_truth_pct"] + 5)
-            self.assertLess(abs(r["score_estimate_pct"] - r["true_truth_pct"]), 2.0, r)
-            self.assertGreaterEqual(r["score_bound_pct"] + 0.01, r["score_estimate_pct"])   # the bound is the upper one
-
-    def test_over_and_under_picks_recovered(self):
-        t, s = self.full["accuracy_truth"], self.full["accuracy_score"]
-        self.assertLess(abs(s["over_pick"] - t["over_pick"]), 3.0, (s, t))
-        self.assertLess(abs(s["under_pick"] - t["under_pick"]), 3.0, (s, t))
 
 
 class SwitchSteps(unittest.TestCase):
@@ -222,8 +148,6 @@ class SwitchSteps(unittest.TestCase):
         self.assertIsNone(choices.real_steps({"surface": "chat"}, on))       # no transcript for a Chat tab message
         with mock.patch("followup.session_of", side_effect=RuntimeError):
             self.assertIsNone(choices.real_steps({"surface": "code", "text": "y"}, on))   # fails open
-
-
 
 
 if __name__ == "__main__":

@@ -235,7 +235,6 @@ class TestSplitInTheHook(HookBase):
 class TestSplitInRoute(V4Case):
     def test_route_returns_split_advice(self):
         self.next_plan = dict(self.next_plan, options=dict(OPTS), rec="opus", category="coding_agentic")
-        self.httpd.effort_ratings = {}
         _, _, body = self.post_json("/route", {"text": FOUR, "current": "opus", "chat_tokens": 40_000})
         self.assertEqual(body["split"]["parts"], 4)
         _, _, body = self.post_json("/route", {"text": "fix the bug", "current": "opus", "chat_tokens": 1000})

@@ -2,7 +2,7 @@
 keyboard focus or receive his typing (28 Nov 2026: an unseen test window received two of his keypresses, although it
 was built not to take focus). A program started here, and everything it starts, lives on that desktop.
 
-Usage, from this folder:  python run_hidden.py [--timeout MIN] [unittest names]   (no names: all of test_deskhelper)
+Usage, from this folder:  python run_hidden.py [--timeout MIN] [unittest names]   (no names: all of test_deskhelper and test_stophatch_split)
 
 The tests' output is copied here as it arrives (3 Dec 2026: the whole run printed nothing for 14 minutes and was taken for
 a hang; a full run takes 20 minutes or more). The run is stopped, with its own child processes only, after QUIET_S with no
@@ -239,6 +239,6 @@ if __name__ == "__main__":
     log = Path(tempfile.gettempdir()) / f"relay_desk_tests_{os.getpid()}.log"      # its own file: runs side by side wrote over each other (25 Dec 2026)
     names, limit = split_args(sys.argv[1:])
     sys.stdout.reconfigure(errors="replace")
-    code = run([sys.executable, "-u", "-m", "unittest", *(names or ["test_deskhelper"])], log, limit_s=limit)
+    code = run([sys.executable, "-u", "-m", "unittest", *(names or ["test_deskhelper", "test_stophatch_split"])], log, limit_s=limit)
     log.unlink(missing_ok=True)
     sys.exit(code)

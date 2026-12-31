@@ -37,4 +37,13 @@ restore_claude() {
   while read -r f; do [ -n "$f" ] && cp -p "$bk/$f" "$HOME/$f"; done < "$bk/list"
   while read -r f; do [ -n "$f" ] && rm -f "$HOME/$f"; done < "$bk/absent"
 }
+# A signed-in `claude` with a paid plan, first on PATH (the installer puts its folder in the LaunchAgent's PATH too).
+# No real sign-in is ever used.
+fake_claude() { # fake_claude DIR
+  mkdir -p "$1"
+  # signed in on a paid plan; `-p` answers the installer's one tiny test question
+  printf '#!/bin/sh\n[ "$1" = -p ] && { echo %s; exit 0; }\necho %s\n' "'{\"is_error\":false,\"result\":\"OK\"}'" \
+    "'{\"loggedIn\":true,\"apiProvider\":\"firstParty\",\"authMethod\":\"claude.ai\",\"subscriptionType\":\"pro\"}'" > "$1/claude"
+  chmod +x "$1/claude"; PATH="$1:$PATH"
+}
 finish() { echo; if [ "$FAILS" = 0 ]; then echo "ALL PASSED"; else echo "$FAILS FAILED"; fi; [ "$FAILS" = 0 ]; }

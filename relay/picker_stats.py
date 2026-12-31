@@ -1,14 +1,13 @@
-"""How each picker (picker.py: 7p, 10p, 17p) does on this PC's real first messages. Counts only, no text, no API call.
+"""How the picker (picker.py; old rows also name 7p and 17p) does on this PC's real first messages. Counts only, no text, no API call.
 
 counts(data_dir) reads v5_routes.jsonl (first messages that name their picker), msg_stats.json (the model that
 answered and the verdict on the pick) and what the calls cost (budget's api_spend).
-shared_learning sends the same numbers with its snapshot, so the owner can compare pickers over every PC.
+shared_learning sends the same numbers with its snapshot, for the counts over every PC.
 
-  n messages · asked Opus was asked · failed it gave no usable answer in time · haiku, sonnet, opus picks
+  n messages · asked the second reader was asked · failed it gave no usable answer in time · haiku, sonnet, opus picks
   weaker, same, stronger the model that answered, against the pick
   right, wrong the checked picks · paise what the picker's answered calls cost, drafts too (7p: some follow-up chats as well)
 
-Read it with care: each person chooses when to use which picker, so the messages differ between them.
 `python picker_stats.py` prints the table.
 """
 from __future__ import annotations
@@ -51,11 +50,11 @@ def _query(db: Path, sql: str, args=()) -> list:
 
 def answered(kind: str, route) -> bool:
     """A first-message row that really came from picker `kind`. Older rows carry the switched-on picker's name though nobody
-    answered, and 10p used another rule before 4.20 (picker.py writes "m": 2 into the read from then on)."""
+    answered, and rows of an older method (picker.METHOD, "m" in the read) are another picker's work, so they never mix."""
     if kind == "7p":
         return True
     read = route.get("read") if isinstance(route, dict) and isinstance(route.get("read"), dict) else {}
-    return read.get("picker") == kind and (kind != "10p" or (read.get("m") or 0) >= 2)
+    return read.get("picker") == kind and (read.get("m") or 0) >= picker.METHOD
 
 
 def counts(data_dir=None) -> dict:
@@ -92,47 +91,6 @@ def counts(data_dir=None) -> dict:
         got = _query(d / "usage.db", f"SELECT SUM(inr) FROM api_spend WHERE kind IN ({marks}) AND ts >= ?",
                      (*LABELS[kind], start))
         c["paise"] = round(100 * float((got[0][0] if got else 0) or 0))
-    return out
-
-
-PAIR_KEYS = ("n", "failed", "weaker", "same", "stronger", *(f"{v}_{g}" for v in ("right", "wrong") for g in ("weaker", "same", "stronger")))
-
-
-def paired(data_dir=None) -> dict:
-    """{"7p>10p": {each of PAIR_KEYS: int}}: on messages 7p picked for, was 10p's pick (picker_shadow.py) weaker, the
-    same or stronger, and how many of those had a 7p pick found right or wrong. "later>10p": the same for later messages,
-    where Relay's own later-message method picks."""
-    import picker_shadow
-    d = Path(data_dir) if data_dir is not None else budget.data_dir()
-    shadow = picker_shadow.rows(d)
-    if not shadow:
-        return {}
-    firsts = _lines(d / "v5_routes.jsonl")
-    recs = {r.get("task"): r.get("rec") for r in firsts}
-    firsts = {r.get("task"): r for r in firsts if r.get("first") is True}
-    try:
-        stats = {r.get("task"): r for r in json.loads((d / "msg_stats.json").read_text(encoding="utf-8"))["rows"]}
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        stats = {}
-    out: dict = {}
-    for r in shadow:
-        s = stats.get(r["task"]) or {}
-        pick = s.get("pick") or recs.get(r["task"]) or r.get("pick")
-        for kind, other in r["others"].items():
-            if pick not in RANK or r.get("on") not in (*picker.KINDS, "later") or kind not in picker.KINDS or not isinstance(other, dict):
-                continue
-            if r["on"] in picker.KINDS and not answered(r["on"], firsts.get(r["task"])):
-                continue
-            c = out.setdefault(f"{r['on']}>{kind}", dict.fromkeys(PAIR_KEYS, 0))
-            c["n"] += 1
-            if other.get("model") not in RANK:
-                c["failed"] += 1
-                continue
-            gap = RANK[other["model"]] - RANK[pick]
-            side = "same" if gap == 0 else "stronger" if gap > 0 else "weaker"
-            c[side] += 1
-            if s.get("verdict") in ("right", "wrong"):
-                c[f"{s['verdict']}_{side}"] += 1
     return out
 
 
@@ -202,6 +160,4 @@ if __name__ == "__main__":
             print(f"{_k:>18}  {_v}")
         sys.exit(0)
     data = counts()
-    print(table(data) if data else "No first message has been picked since the choice was added.")
-    for pair, c in paired().items():
-        print(pair, "  ".join(f"{k} {v}" for k, v in c.items() if v))
+    print(table(data) if data else "No first message has been picked yet.")

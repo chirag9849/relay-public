@@ -27,6 +27,13 @@ function Test-PublicEdition([string]$RelayDir) {
         return ((Get-Content -Raw -LiteralPath $ed | ConvertFrom-Json).edition -eq 'public')
     } catch { return $false }
 }
+function Get-Inviter([string]$Friend, [string]$Public) {
+    # Which of the two sentences fits this copy: nobody invited the person who has the public edition.
+    $dir = Join-Path $PSScriptRoot 'Relay'      # the pack being installed; else the installed copy
+    if (-not (Test-Path -LiteralPath $dir)) { $dir = $Target }
+    if (Test-PublicEdition $dir) { return $Public }
+    return $Friend
+}
 
 # ---- tests only: what would have been opened or copied
 function Write-Action([string]$line) {
@@ -79,7 +86,9 @@ function Get-RelayLaunch([string]$Role) {
     switch ($Role) {
         'server' {
             $m = Join-Path $Target 'server.py'
-            return [pscustomobject]@{ Role = $Role; Exe = (Get-RelayPythonw); Arguments = ('"' + $m + '" --no-browser'); Dir = $Target; Marker = $m }
+            # a 6.8 server stops at once on --keep: a setup that ends early starts the old one again
+            $keep = $(if ((Test-Path -LiteralPath $m) -and -not (Select-String -LiteralPath $m -SimpleMatch '--keep' -Quiet)) { '' } else { ' --keep' })
+            return [pscustomobject]@{ Role = $Role; Exe = (Get-RelayPythonw); Arguments = ('"' + $m + '" --no-browser' + $keep); Dir = $Target; Marker = $m }
         }
         'watch' {
             $m = Join-Path $Target 'gamewatch.py'
@@ -307,6 +316,22 @@ function Test-ToolReady($Tool) {
     catch { return $false }
 }
 
+function Get-WingetArgs([string]$Id) { return @('install', '-e', '--id', $Id, '--accept-package-agreements', '--accept-source-agreements') }
+function Get-WingetCommand([string]$Id) { return 'winget ' + ((Get-WingetArgs $Id) -join ' ') }
+
+function Install-Tool($Tool) {
+    Now ('Installing ' + $Tool.About)
+    $worked = $false
+    $winget = Find-Tool 'winget'
+    if ($winget) {
+        $worked = Invoke-Tool $winget (Get-WingetArgs $Tool.Id)
+        Update-ToolPath
+    }
+    if (Test-ToolReady $Tool) { $script:InstalledTools = $true; return }
+    if ($worked) { Warn ($Tool.About + ': installed, but not found yet. Sign out of Windows and in again. If it is still missing, run: ' + (Get-WingetCommand $Tool.Id)) }
+    else { Warn ($Tool.About + ': not installed. Run this later in a new PowerShell window: ' + (Get-WingetCommand $Tool.Id)) }
+}
+
 function Get-ClaudeList([string[]]$Arguments) {
     # The items of a "claude ... --json" list, or nothing when claude is missing or cannot say.
     $claude = Find-Tool 'claude'
@@ -320,9 +345,186 @@ function Get-ClaudeList([string[]]$Arguments) {
 }
 function Get-PluginIds { Get-ClaudeList @('plugin', 'list', '--json') | ForEach-Object { $_.id } }
 
-# ---- the API key
-# Relay uses only the key it is given, kept as RELAY_ANTHROPIC_API_KEY. This code never reads, copies, creates,
-# changes or removes ANTHROPIC_API_KEY (Claude Code reads it and can bill that key), and relay.get_key never uses it.
+# ---- the person's own Claude plan (smart_router.plan): no key, Relay's picks run through their own Claude Code.
+# relay_setup.py asks `claude auth status` and writes the switch. No password or sign-in file is ever read here.
+$PlanLabel = 'Your Claude plan'
+$PlanWords = @{
+    ok         = 'Claude Code is signed in to your Claude plan.'
+    not_found  = 'Claude Code (the "claude" command) is not on this PC yet.'
+    signed_out = 'Claude Code is not signed in yet.'
+    not_plan   = 'Relay needs a paid Claude plan. This Claude Code is signed in with a free account, or one that charges for each use.'
+    old        = 'Your Claude Code is too old for Relay.'
+    failed     = 'Claude Code did not answer.'
+    no_answer  = 'Your Claude plan did not answer a test question.'
+    untested   = 'Claude Code was not checked.'
+}
+$PlanFix = 'Sign in with a Pro, Max, Team or Enterprise account: open "Check Relay" in the Start menu.'
+$PlanAgain = 'The Claude app and claude.ai in your browser do not sign in Claude Code, so you sign in once more.'
+$PlanLater = 'Relay is installed. Sign in to Claude to start. Relay starts by itself once you do.'
+$PlanNotYet = 'Relay is installed, but it cannot use your Claude plan yet, so its picks are simple guesses. Open "Check Relay" in the Start menu to finish.'
+$ClaudeAppUrl = 'https://claude.ai/claude-code/desktop-download?platform=win'
+$script:PlanEmail = ''; $script:PlanType = ''; $script:PlanTest = ''; $script:PlanWhy = ''
+
+function Invoke-PlanHelper($Py, [string[]]$Arguments) {
+    # What relay_setup.py prints for one plan-* command, or '' when it cannot say.
+    if (-not $Py) { return '' }
+    $oldEnc = $null      # it prints UTF-8: a path with an accent in the user name must not be damaged
+    try { $oldEnc = [Console]::OutputEncoding; [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { $oldEnc = $null }
+    try { return (@(& $Py.Exe -I (Join-Path $Here 'relay_setup.py') @Arguments) -join "`n") } catch { return '' }
+    finally { if ($oldEnc) { try { [Console]::OutputEncoding = $oldEnc } catch { } } }
+}
+function Test-PlanOn($Py) { return ((Invoke-PlanHelper $Py @('plan-get', '--relay', $Target)) -match 'PLAN-SWITCH: on') }
+function Test-KeyChosen($Py) {
+    # A saved key and a plain "off": the person uses their API key, and only they switch it back.
+    return ([bool](Get-SavedVar 'RELAY_ANTHROPIC_API_KEY') -and (Invoke-PlanHelper $Py @('plan-get', '--relay', $Target)) -match 'PLAN-SWITCH: off')
+}
+function Set-PlanSwitch($Py, [string]$State) {
+    # On, also when free, signed out or missing: the server refuses a sign-in that costs money, so Relay starts by itself
+    # once a paid plan is signed in. Setup never writes "off", also with a saved key: an "off" is always the person's own
+    # choice, so a key never goes on being charged because the plan was busy on the day of an update.
+    if ($State -eq 'untested' -or (Test-KeyChosen $Py)) { return $true }
+    [void](Invoke-PlanHelper $Py @('plan-set', '--relay', $Target, 'on'))
+    return ($LASTEXITCODE -eq 0)
+}
+function Get-PlanState($Py) {
+    # A test run without fake tools never calls the real claude. The e-mail is only ever shown on this PC's screen.
+    if (-not $MayInstall) { return 'untested' }
+    $out = Invoke-PlanHelper $Py @('plan-check')
+    $script:PlanEmail = $(if ($out -match '(?m)^EMAIL: (.+?)\s*$') { $Matches[1] } else { '' })
+    $script:PlanType = $(if ($out -match '(?m)^TYPE: (.+?)\s*$') { $Matches[1] } else { '' })
+    if ($out -match 'PLAN: (ok|not_found|signed_out|not_plan|old|failed)') { return $Matches[1] }
+    return 'untested'
+}
+function Test-PlanAnswer($Py) {
+    # One tiny real question on the person's plan: setup says "finished" only after an answer.
+    $out = Invoke-PlanHelper $Py @('plan-test')
+    $script:PlanTest = $(if ($out -match 'TEST: ok') { 'ok' } else { 'failed' })
+    $script:PlanWhy = $(if ($out -match 'TEST: failed ([^\r\n]+)') { $Matches[1] } else { '' })
+}
+function Get-ClaudeExe($Py) { return (Invoke-PlanHelper $Py @('plan-exe')).Trim() }     # '' when there is none
+function Start-PlanProgram([string]$Exe, [string[]]$Arguments) {
+    # From the setup window the program gets a window of its own: there a sign-in code can be pasted and progress is seen.
+    $how = @{ FilePath = $Exe; ArgumentList = $Arguments; PassThru = $true }
+    if (-not $SetupUi -or $FakeBin) { $how.NoNewWindow = $true }
+    try { return (Start-Process @how) } catch { return $null }
+}
+function Wait-PlanProgram($Run, [string]$State, [int]$Minutes) {
+    # Never waits for ever: 'ended' by itself, 'stopped' by the person, or 'late' after $Minutes. The setup window has a
+    # Stop button and asks again every few seconds; in a window of its own Ctrl+C stops the setup.
+    $end = (Get-Date).AddMinutes($Minutes)
+    $why = 'ended'
+    while (-not $Run.HasExited) {
+        if ((Get-Date) -gt $end) { $why = 'late'; break }
+        if ($SetupUi) {
+            $a = Read-Answer 'Waiting' 'plan' @{ state = $State }
+            if ($null -eq $a -or $a -match '^\s*s') { $why = 'stopped'; break }
+        }
+        Start-Sleep -Milliseconds 500
+    }
+    if ($why -ne 'ended') { try { & taskkill.exe /PID $Run.Id /T /F 2>$null | Out-Null } catch { } }
+    return $why
+}
+function Invoke-PlanLogin($Py) {
+    # The person signs in themselves, in their browser. Nothing typed there passes through Relay. Returns '' or what went wrong.
+    $claude = Get-ClaudeExe $Py
+    Say 'Your browser opens now. Sign in there with your Claude account. Relay never sees your password.'
+    $run = $(if ($claude) { Start-PlanProgram $claude @('auth', 'login', '--claudeai') })
+    if (-not $run) { return 'The sign-in did not start. Try again, or finish later.' }
+    if ((Wait-PlanProgram $run 'waiting' 10) -eq 'late') { return 'The sign-in did not finish in 10 minutes. Try again, or finish later.' }
+    return ''
+}
+function Install-ClaudeCode($Py) {
+    # Anthropic's own installer first (it needs no admin rights), winget second. Returns '' or what went wrong.
+    Now 'Installing Claude Code'
+    foreach ($way in 'powershell', 'winget') {
+        $tool = Find-Tool $way
+        if (-not $tool) { continue }
+        $arguments = $(if ($way -eq 'winget') { Get-WingetArgs 'Anthropic.ClaudeCode' } else { @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', 'irm https://claude.ai/install.ps1 | iex') })
+        $run = Start-PlanProgram $tool $arguments
+        if (-not $run) { continue }
+        if ((Wait-PlanProgram $run 'installing' 20) -eq 'stopped') { return 'You stopped the install.' }
+        Update-ToolPath
+        if (Get-ClaudeExe $Py) { $script:InstalledTools = $true; return '' }
+    }
+    return ('Claude Code could not be installed here. Your PC may block installs. Finish later, then ' + (Get-Inviter 'ask the person who invited you.' 'ask Claude on claude.ai what to do.'))
+}
+function Read-PlanAnswer([string]$Prompt, $Py, [string]$State, [string]$Problem) {
+    # 'r' = look again: a step got done outside this setup, so it goes on by itself. The setup window sends it on a timer.
+    $data = @{ state = $State; error = $Problem; why = $script:PlanWhy; email = $(if ($State -eq 'account') { $script:PlanEmail } else { '' }) }
+    if ($SetupUi -or $FakeBin -or $State -notin 'not_found', 'signed_out' -or -not (Test-CanAsk)) { return (Read-Answer $Prompt 'plan' $data) }
+    Write-Host $Prompt -NoNewline
+    try {
+        $next = [DateTime]::Now.AddSeconds(5)
+        while (-not [Console]::KeyAvailable) {
+            Start-Sleep -Milliseconds 200
+            if ([DateTime]::Now -lt $next) { continue }
+            if ((Get-PlanState $Py) -ne $State) { Write-Host ''; return 'r' }
+            $next = [DateTime]::Now.AddSeconds(5)
+        }
+    } catch { }     # a console that cannot say: it waits for Enter
+    try { return [string](Read-Host) } catch { Write-Host ''; return $null }
+}
+function Show-ClaudeSteps([string]$State) {
+    # The three things Relay needs, "OK" beside each one that is done.
+    foreach ($s in @(@('Claude Code', ($State -notin 'not_found', 'old')), @('Signed in', ($State -in 'ok', 'not_plan', 'no_answer')), @('Paid plan', ($State -in 'ok', 'no_answer')))) {
+        if ($s[1]) { Write-Host ('  OK       ' + $s[0]) -ForegroundColor Green } else { Write-Host ('  NOT YET  ' + $s[0]) -ForegroundColor Yellow }
+    }
+}
+function Invoke-PlanStep($Py, [bool]$Ask) {
+    # Says how Relay works on the plan; when $Ask, helps with Claude Code and the sign-in. Returns the state it ends in.
+    Say 'Relay chooses a model for each message using your own Claude plan, through Claude Code.'
+    Say 'Claude Code needs a paid Claude plan (Pro, Max, Team or Enterprise). Choosing a model uses a little of that plan.'
+    Say 'When your plan reaches its limit, Relay still suggests a model, only less cleverly, until the limit starts again. Nothing is charged.'
+    Say 'To choose a model, Relay sends your message to Claude on your own plan.'
+    Say 'Your chat text stays on this PC, apart from that.'
+    Say (Get-Inviter 'Only numbers are shared, never words: daily use counts and daily saving totals. They carry your invite id, so that person can tell which are yours.' 'This public edition sends no numbers and no words to its author.')
+    if ($Ask) { Say ('The Claude app is an extra, not needed. To get it: ' + $ClaudeAppUrl) }
+    $said = ''; $problem = ''; $tried = ''; $confirmed = ''; $tested = ''
+    $script:PlanTest = ''
+    while ($true) {
+        $st = Get-PlanState $Py
+        if ($st -eq 'ok') {
+            if ($Ask -and $script:PlanEmail -and $confirmed -ne $script:PlanEmail -and (Test-CanAsk)) {
+                $kind = $(if ($script:PlanType) { ' (' + $script:PlanType + ')' })
+                $a = Read-PlanAnswer ('  Relay will use ' + $script:PlanEmail + $kind + '. Is this the one with your paid plan? Press Enter for yes, or type L to sign in with another account (Claude Code on this PC changes too): ') $Py 'account' $problem
+                if ($null -ne $a -and $a -match '^\s*l') { $problem = Invoke-PlanLogin $Py; $tested = ''; continue }
+                $confirmed = $script:PlanEmail
+            }
+            if (-not $tested) { Test-PlanAnswer $Py; $tested = $script:PlanTest }
+            if ($script:PlanTest -ne 'ok') { $st = 'no_answer' }
+        }
+        if ($said -ne $st) {
+            $said = $st
+            if ($st -ne 'untested') { Show-ClaudeSteps $st }
+            Say $PlanWords[$st]
+            if ($st -eq 'no_answer' -and $script:PlanWhy) { Say ('It said: ' + $script:PlanWhy) }
+            if ($st -eq 'not_plan') { Say $PlanFix }
+            if ($st -eq 'signed_out') { Say $PlanAgain }
+        }
+        if (-not $Ask -or $st -in 'ok', 'untested') { return $st }
+        if ($tried -eq $st -and -not $problem -and $st -notin 'not_plan', 'no_answer') { $problem = 'That did not finish. Try again, or finish later.' }
+        $tried = ''
+        if ($problem) { Say $problem }
+        $prompt = switch ($st) {
+            'not_found'  { '  Press Enter to Install Claude Code (click Yes if Windows asks), or type S to Finish later: ' }
+            'old'        { '  Press Enter to install a new Claude Code, or type S to Finish later: ' }
+            'signed_out' { '  Press Enter to Sign in to Claude (your browser opens), or type S to Finish later: ' }
+            'not_plan'   { '  Press Enter to Finish later, or type L to sign in with your paid plan (Claude Code on this PC changes to that account): ' }
+            default      { '  Press Enter to try again, or type S to Finish later: ' }
+        }
+        $a = Read-PlanAnswer $prompt $Py $st $problem
+        if ($a -eq 'r') { continue }
+        if ($null -eq $a -or $a -match '^\s*s' -or ($st -eq 'not_plan' -and $a -notmatch '^\s*l')) { return $st }
+        $problem = ''; $tried = $st; $tested = ''
+        if ($st -in 'not_found', 'old') {
+            if ($NoTools) { Say ('Not installed (-NoTools). Run: ' + (Get-WingetCommand 'Anthropic.ClaudeCode')); return $st }
+            $problem = Install-ClaudeCode $Py
+        } elseif ($st -in 'signed_out', 'not_plan') { $problem = Invoke-PlanLogin $Py }
+    }
+}
+
+# ---- saved user variables (the free-model keys)
+# This code never reads, copies, creates, changes or removes ANTHROPIC_API_KEY (Claude Code reads it and can bill that key).
 function Get-SavedVar([string]$Name) {
     # A test run (fake tools, or a throwaway profile) never reads or writes the real user variables.
     $v = $null
@@ -332,159 +534,6 @@ function Get-SavedVar([string]$Name) {
 }
 function Set-UserVar([string]$Name, $Value) { Write-Action ('SETVAR ' + $Name); [Environment]::SetEnvironmentVariable($Name, $Value, $(if ($FakeBin -or $IsThrowaway) { 'Process' } else { 'User' }))
     Now ('Set the environment variable ' + $Name + ' (only for your Windows user)')
-}
-
-function Show-KeyLine {
-    Say 'Relay uses the key only to pick models for your Code tab, terminal and claude.ai messages.'
-    Say 'Learning is over: no reply is checked and nothing is paid for learning.'
-    Say 'Your chat text stays on this PC, apart from what goes to Anthropic with this key. The one other case: the person who gave you Relay can switch on message sharing. Relay then shows you a notice first, and you can stop it at any time.'
-    Say 'Otherwise only numbers are shared, never words: rating counts, daily use counts and daily saving totals. They carry your invite id, so that person can tell which are yours.'
-}
-
-function Show-KeyGuide {
-    Say 'What is a key? It is like a password that lets Relay ask Anthropic which model fits your message.'
-    Say 'It is separate from your Claude plan. It costs a few paise per message, and Relay stops at Rs 300 a month.'
-    Say 'Relay needs one: it does not work without it. Getting one takes about 3 minutes:'
-    Say '  1. Open https://platform.claude.com/keys/api-keys and sign in (make an account if you have none).'
-    Say '  2. Open https://platform.claude.com/spending/billing, press "Buy credits" and buy at least 5 US dollars, by card.'
-    Say '  3. Back on the key page, press "Create key" and give it a name, for example Relay. (If other ways to connect show'
-    Say '     first, press "Somewhere else". If it asks for an end date, pick none or a far one.)'
-    Say '     Copy the key straight away: Anthropic shows it only once. It starts with sk-ant.'
-    Say 'Relay uses only the key you give it here. It does not use other keys on this PC.'
-    Show-KeyLine
-}
-
-function Save-Key([string]$Value) {
-    Set-UserVar 'RELAY_ANTHROPIC_API_KEY' $Value
-    $env:RELAY_ANTHROPIC_API_KEY = $Value
-}
-
-function Test-AnthropicKey([string]$Value) {
-    # One tiny call to the cheapest model (1 token out). Returns @{ Kind; Code }:
-    #   ok | refused (wrong key) | nocredit | busy (429 or 5xx) | offline | unknown
-    $base = 'https://api.anthropic.com'
-    if ($FakeBin -and $env:RELAY_TEST_API_URL) { $base = $env:RELAY_TEST_API_URL }
-    $body = [Text.Encoding]::UTF8.GetBytes('{"model":"claude-haiku-5-5","max_tokens":1,"messages":[{"role":"user","content":"hi"}]}')
-    try {
-        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        $r = Invoke-WebRequest -UseBasicParsing -Method Post -Uri ($base.TrimEnd('/') + '/v1/messages') -Body $body `
-            -ContentType 'application/json' -Headers @{ 'x-api-key' = $Value; 'anthropic-version' = '2026-10-21' } `
-            -UserAgent 'Relay-Setup/1' -TimeoutSec 20
-        return @{ Kind = 'ok'; Code = [int]$r.StatusCode }
-    } catch {
-        $code = 0; $text = ''
-        try { if ($_.ErrorDetails -and $_.ErrorDetails.Message) { $text = [string]$_.ErrorDetails.Message } } catch { }
-        try {
-            $resp = $_.Exception.Response
-            if ($resp) {
-                $code = [int]$resp.StatusCode
-                if (-not $text) { $reader = New-Object IO.StreamReader($resp.GetResponseStream()); $text = [string]$reader.ReadToEnd() }
-            }
-        } catch { }
-        if ($code -eq 401 -or $code -eq 403) { return @{ Kind = 'refused'; Code = $code } }
-        if ($code -eq 402 -or ($code -eq 400 -and $text -match '(?i)credit|billing')) { return @{ Kind = 'nocredit'; Code = $code } }
-        if ($code -eq 429 -or $code -ge 500) { return @{ Kind = 'busy'; Code = $code } }
-        if ($code -eq 0) { return @{ Kind = 'offline'; Code = 0 } }
-        return @{ Kind = 'unknown'; Code = $code }
-    }
-}
-
-function Invoke-KeyEntry([string]$Seed = '') {
-    # Asks for the key until it works or the person stops. Returns 'ok', 'untested' (saved, could not be tested) or 'stop'.
-    $entered = $Seed
-    $soft = 0
-    $pause = $(if ($FakeBin) { 0 } else { 4 })
-    while ($true) {
-        if (-not $entered) {
-            $entered = Read-Secret '  Paste your Anthropic key here (nothing shows while you paste), then press Enter: ' 'key'
-            if ($null -eq $entered) { Warn 'This window cannot ask questions, so it cannot get the key.'; return 'stop' }
-            if (-not $entered) {
-                Say 'Nothing was typed. The key is required.'
-                $a = Read-Answer '  Press Enter to try again, or type Q to stop the setup: ' 'key_empty'
-                if ($null -eq $a -or $a -match '^\s*q') { return 'stop' }
-                continue
-            }
-            if ($entered -cnotlike ('sk-' + 'ant-*')) {      # joined at run time: the pack's secret scan reads this file
-                Warn 'That is not an Anthropic key: a key starts with sk-ant. Nothing was sent. Copy the whole key again.'
-                $entered = ''
-                $a = Read-Answer '  Press Enter to paste the key again, or type Q to stop the setup: ' 'key_refused'
-                if ($null -eq $a -or $a -match '^\s*q') { return 'stop' }
-                continue
-            }
-            $soft = 0
-        }
-        Say 'Testing the key with one tiny call to Anthropic (it costs a fraction of a paisa)...'
-        $r = Test-AnthropicKey $entered
-        if ($r.Kind -eq 'ok') {
-            Save-Key $entered
-            $entered = $null
-            Say 'The key works. Saved for Relay as the user environment variable RELAY_ANTHROPIC_API_KEY (not written to any file).'
-            return 'ok'
-        }
-        if ($r.Kind -eq 'refused') {
-            Warn 'Anthropic does not accept this key: it is wrong, cut short, or was deleted.'
-            Say 'Copy the whole key again (it starts with sk-ant) or create a new one at https://platform.claude.com/keys/api-keys.'
-            $a = Read-Answer '  Press Enter to paste the key again, or type Q to stop the setup: ' 'key_refused'
-            if ($null -eq $a -or $a -match '^\s*q') { return 'stop' }
-            $entered = ''
-            continue
-        }
-        if ($r.Kind -eq 'nocredit') {
-            Warn 'The key is real, but the Anthropic account has no credit, so Anthropic refuses every call.'
-            Say 'Open https://platform.claude.com/spending/billing, press "Buy credits", buy at least 5 US dollars, then test again.'
-            $a = Read-Answer '  Press Enter to test this key again, type N to paste a different key, or Q to stop the setup: ' 'key_nocredit'
-            if ($null -eq $a -or $a -match '^\s*q') { return 'stop' }
-            if ($a -match '^\s*n') { $entered = '' }
-            continue
-        }
-        # busy, offline or unknown: the key itself was not judged
-        $soft++
-        if ($r.Kind -eq 'busy') { Warn ('Anthropic is busy right now (it answered with code ' + $r.Code + '). This is not a problem with your key.') }
-        elseif ($r.Kind -eq 'offline') { Warn 'Could not reach Anthropic. Check this PC''s internet connection.' }
-        else { Warn ('Anthropic gave an answer I do not understand (code ' + $r.Code + ').') }
-        if ($soft -lt 2) {
-            Say 'Trying once more in a few seconds...'
-            Start-Sleep -Seconds $pause
-            continue
-        }
-        $a = Read-Answer '  Press Enter to test again, type S to save the key without testing it (the list at the end will say NOT TESTED), or Q to stop the setup: ' 'key_unreachable' @{ reason = $r.Kind }
-        if ($null -eq $a -or $a -match '^\s*q') { return 'stop' }
-        if ($a -match '^\s*s') {
-            Save-Key $entered
-            $entered = $null
-            Warn 'Saved the key WITHOUT testing it. Open Check Relay later, when you are online, to test it.'
-            return 'untested'
-        }
-        $soft = 1
-    }
-}
-
-function Invoke-KeyStep([bool]$Skip) {
-    # Returns 'ok', 'untested', 'saved' (an update: kept, not tested), 'missing' or 'stop'.
-    $own = Get-SavedVar 'RELAY_ANTHROPIC_API_KEY'
-    if ($Skip) {
-        if ($own) { Say 'A key is already saved for Relay. Not tested during an update.'; return 'saved' }
-        Warn 'Relay needs your own Anthropic key and none is saved. To add it: open "Check Relay" in the Start menu, or double-click Check-Relay.cmd in the Relay folder.'
-        return 'missing'
-    }
-    if ($own) {
-        Say 'A key is already saved for Relay. Testing it with one tiny call...'
-        $r = Test-AnthropicKey $own
-        if ($r.Kind -eq 'ok') { Say 'The saved key works. Kept.'; return 'ok' }
-        if ($r.Kind -in 'busy', 'offline', 'unknown') {
-            Warn 'Could not test the saved key right now. It is kept; the list at the end says NOT TESTED. Open Check Relay later to test it.'
-            return 'untested'
-        }
-        if ($r.Kind -eq 'refused') { Warn 'Anthropic no longer accepts the key saved for Relay. It needs a new one.'; return (Invoke-KeyEntry) }
-        Warn 'The saved key has no credit left at Anthropic.'
-        Say 'Open https://platform.claude.com/spending/billing, press "Buy credits" and buy at least 5 US dollars.'
-        $a = Read-Answer '  Press Enter to test it again, or type N to paste a different key, or Q to stop: ' 'key_saved_nocredit'
-        if ($null -eq $a -or $a -match '^\s*q') { return 'stop' }
-        if ($a -match '^\s*n') { return (Invoke-KeyEntry) }
-        return (Invoke-KeyEntry $own)
-    }
-    Show-KeyGuide
-    return (Invoke-KeyEntry)
 }
 
 # ---- free AI models for side work (the offload): a choice at install time, for everyone (4 Dec 2026)
@@ -660,7 +709,7 @@ function Invoke-FreeModelsChoice([string]$Switch, [bool]$IsOwner) {
     return @{ Choice = 'yes'; Keys = (Invoke-FreeModelsKeys) }
 }
 
-# ---- what is saved about this setup (no secrets): the by-hand steps and the key test
+# ---- what is saved about this setup (no secrets): the by-hand steps
 function Write-UpdateSeen([string]$Folder) {
     # The build being replaced, so the new one can say "Relay is updated" once (update_notice.py reads this file).
     $seen = Join-Path $Folder 'data\update_seen.json'
@@ -675,17 +724,17 @@ function Write-UpdateSeen([string]$Folder) {
 function Read-State {
     # free: the providers of a yes to free models that is not switched on yet (names only; a first install sets it)
     # claudemem: the chosen tier
-    $s = @{ key = ''; extension = ''; profile = ''; free = ''; claudemem = '' }
+    $s = @{ extension = ''; profile = ''; free = ''; claudemem = '' }
     try {
         $j = Get-Content -Raw -LiteralPath (Join-Path $Target 'setup-state.json') | ConvertFrom-Json
-        foreach ($k in 'key', 'extension', 'profile', 'free', 'claudemem') { if ($j.$k) { $s[$k] = [string]$j.$k } }
+        foreach ($k in 'extension', 'profile', 'free', 'claudemem') { if ($j.$k) { $s[$k] = [string]$j.$k } }
     } catch { }
     return $s
 }
 function Write-State($State) {
     if (-not (Test-Path -LiteralPath $Target)) { return }
     try {
-        $o = [ordered]@{ key = [string]$State.key; extension = [string]$State.extension; profile = [string]$State.profile }
+        $o = [ordered]@{ extension = [string]$State.extension; profile = [string]$State.profile }
         if ($State.free) { $o.free = [string]$State.free }
         if ($State.claudemem) { $o.claudemem = [string]$State.claudemem }
         [IO.File]::WriteAllText((Join-Path $Target 'setup-state.json'), ($o | ConvertTo-Json), (New-Object System.Text.UTF8Encoding($false)))
@@ -693,13 +742,13 @@ function Write-State($State) {
 }
 
 # ---- the parts a friend chooses (owner, 10 Dec 2026: "options to choose which one they want and then an option to remove them
-# also. Make it simple."). The core (the server, the Relay window, the key, activation) is always installed. The choice
+# also. Make it simple."). The core (the server, the Relay window, model picking, activation) is always installed. The choice
 # is saved in data\parts.json, so an update keeps it; the Relay window adds or removes one part (Relay-Parts.ps1).
 # relay_setup.py has the same list (PARTS); a test keeps the two the same.
 $RelayParts = @(
-    [pscustomobject]@{ Id = 'code'; Name = 'Claude Code'; Plain = 'Relay''s pick on each message in the Code tab and the terminal (hooks, tools, status line)' }
-    [pscustomobject]@{ Id = 'extras'; Name = 'Helpers for Claude Code'; Plain = 'four helper agents, two skills and Relay''s working rules in your CLAUDE.md' }
-    [pscustomobject]@{ Id = 'desk'; Name = 'Desktop app chip'; Plain = 'the Relay chip in the Claude desktop app''s Chat tab' }
+    [pscustomobject]@{ Id = 'code'; Name = 'Claude Code'; Plain = 'Relay''s model advice on each message in the Code tab and the terminal' }
+    [pscustomobject]@{ Id = 'extras'; Name = 'Helpers for Claude Code'; Plain = 'four small helpers, two skills and some working notes for Claude' }
+    [pscustomobject]@{ Id = 'desk'; Name = 'Desktop app chip'; Plain = 'a small Relay button in the Chat tab of the Claude app' }
     [pscustomobject]@{ Id = 'browser'; Name = 'Browser chip'; Plain = 'the Relay chip on claude.ai in Brave or Chrome (you add it to the browser by hand)' }
 )
 $RelayAgentFiles = @('Explore.md', 'quick-edit.md', 'builder.md', 'architect.md')
@@ -798,7 +847,7 @@ function New-StartupShortcut([string]$Path, [string]$Role, [string]$Description)
     $lnk.WindowStyle = 7
     $ico = Join-Path $Target 'app\relay.ico'
     if (Test-Path -LiteralPath $ico) { $lnk.IconLocation = $ico }
-    $lnk.Save()
+    try { $lnk.Save() } catch { Warn ('Your antivirus or PC blocked a start-up shortcut (' + (Split-Path -Leaf $Path) + '). Relay is still installed.') }
 }
 function Test-OwnShortcut([string]$Path, [string]$Folder) {
     # True when the shortcut is Relay's own: its target or its arguments point into the install folder.
@@ -1052,12 +1101,25 @@ function Get-ServerPort {
     try { $port = [int]((Get-Content -Raw -LiteralPath (Join-Path $Target 'config.json') | ConvertFrom-Json).server.port) } catch { }
     return $port
 }
+function Get-InstallId {
+    # The same as INSTALL_ID in server.py.
+    $hash = [Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($Target.TrimEnd('\').ToLowerInvariant()))
+    return -join ($hash[0..7] | ForEach-Object { $_.ToString('x2') })
+}
 function Test-ServerUp([int]$Port, [int]$Seconds = 0) {
+    # True only when this install's own server answers. $script:PortNote says who else holds the port.
+    $script:PortNote = ''
     $end = (Get-Date).AddSeconds($Seconds)
     do {
         try {
             $r = Invoke-WebRequest -UseBasicParsing -Uri ("http://127.0.0.1:$Port/api/pause") -TimeoutSec 2
-            if ($r.StatusCode -eq 200) { return $true }
+            if ($r.StatusCode -eq 200) {
+                $who = $null
+                try { $who = ($r.Content | ConvertFrom-Json).install } catch { }
+                if ($who -eq (Get-InstallId)) { return $true }
+                $script:PortNote = $(if ($who) { 'Another user on this PC is running Relay. Ask them to sign out of Windows (not just lock), then press Try again.' }
+                    else { "Another program on this PC is using the door Relay needs ($Port). Press Copy details and " + (Get-Inviter 'send them to the person who invited you.' 'paste them into a chat with Claude.') })
+            }
         } catch { }
         if ($Seconds -gt 0) { Start-Sleep -Milliseconds 500 }
     } while ((Get-Date) -lt $end)
@@ -1194,7 +1256,7 @@ function Invoke-ExtensionStepManual([bool]$ServerUp, [double]$Since, $State) {
     Say '  3. Click "Load unpacked" (top left).'
     Say '  4. In the window that opens, click the address bar at its top, press Ctrl+V to paste the path, press Enter,'
     Say '     then click "Select Folder".'
-    Say '  5. A card called "Relay model picker" appears, switched on. If it shows an error, tell the person who invited you.'
+    Say ('  5. A card called "Relay model picker" appears, switched on. If it shows an error, ' + (Get-Inviter 'tell the person who invited you.' 'ask Claude on claude.ai what to do.'))
     Say 'Do not delete that folder later: the browser reads the extension from it.'
     $a = Read-Answer '  Press Enter when the card "Relay model picker" is there: ' 'ext_card' $about 'enter'
     if ($null -eq $a -or $a -match '^\s*[sl]') { $State.extension = 'later'; Say 'Left for later. Check Relay in the Start menu shows the steps again.'; return }
@@ -1335,8 +1397,15 @@ function Get-RelayTaskState([string]$Name, [string]$Role) {
         if ($older.Count) { return 'old' }
         return 'other'
     }
+    if (@($ours | Where-Object { Test-ProgramGone $_.Execute }).Count) { return 'gone' }
     if ([string]$t.State -eq 'Disabled') { return 'off' }
     return 'ok'
+}
+
+function Test-ProgramGone([string]$Path) {
+    # A full path to a program that is no longer there (Python uninstalled or moved). A bare name is looked up on PATH.
+    $p = $Path.Trim('"')
+    return [bool]($p -match '^[A-Za-z]:\\' -and -not (Test-Path -LiteralPath $p))
 }
 
 # ---- the list of what is working
@@ -1344,8 +1413,8 @@ function New-Check([string]$Id, [string]$Label, [string]$Status, [string]$Note, 
     return [pscustomobject]@{ Id = $Id; Label = $Label; Status = $Status; Note = $Note; Fix = $Fix; Blocking = $Blocking }
 }
 
-function Get-RelayChecks($State, [string]$KeyResult = '', [bool]$KeyRequired = $true, [bool]$ServerExpected = $true, [bool]$ToolsChecked = $true, [bool]$Activated = $false, $Py = $null, [bool]$PluginsChecked = $true) {
-    # $KeyResult: what the key step found ('' = test the saved key now). Returns the checks, in the order they are shown.
+function Get-RelayChecks($State, [bool]$ServerExpected = $true, [bool]$ToolsChecked = $true, [bool]$Activated = $false, $Py = $null, [bool]$PluginsChecked = $true) {
+    # Returns the checks, in the order they are shown.
     $list = @()
     $checkMenu = 'open "Check Relay" in the Start menu'
     # Python
@@ -1375,25 +1444,19 @@ function Get-RelayChecks($State, [string]$KeyResult = '', [bool]$KeyRequired = $
     $missingFiles = @('server.py', 'config.json') | Where-Object { -not (Test-Path -LiteralPath (Join-Path $Target $_)) }
     if ($missingFiles) { $list += New-Check 'files' 'Relay''s files' 'NOT YET' ('missing in ' + $Target + ': ' + ($missingFiles -join ', ')) 'Run the setup again; it copies them.' $true }
     else { $list += New-Check 'files' 'Relay''s files' 'OK' ('in ' + $Target) }
-    # Key
-    $own = Get-SavedVar 'RELAY_ANTHROPIC_API_KEY'
-    $kr = $KeyResult
-    if (-not $kr) {
-        if (-not $own) { $kr = 'missing' }
-        elseif (-not $MayInstall) { $kr = 'saved' }
-        else {
-            $t = Test-AnthropicKey $own
-            $kr = switch ($t.Kind) { 'ok' { 'ok' } 'refused' { 'refused' } 'nocredit' { 'nocredit' } default { 'untested' } }
-        }
-    }
-    $keyLabel = 'Your Anthropic key'
-    switch ($kr) {
-        'ok'       { $list += New-Check 'key' $keyLabel 'OK' 'saved and tested: Anthropic accepted it.' }
-        'saved'    { $list += New-Check 'key' $keyLabel $(if ($State.key -eq 'ok') { 'OK' } else { 'NOT TESTED' }) 'saved (not tested during this run).' ('To test it: ' + $checkMenu + '.') }
-        'untested' { $list += New-Check 'key' $keyLabel 'NOT TESTED' 'saved, but I could not test it (no internet, or Anthropic busy).' ('When you are online: ' + $checkMenu + '.') }
-        'refused'  { $list += New-Check 'key' $keyLabel 'NOT YET' 'Anthropic does not accept the saved key.' ('Paste a new key: ' + $checkMenu + '.') $KeyRequired }
-        'nocredit' { $list += New-Check 'key' $keyLabel 'NOT YET' 'the key is fine but the account has no credit.' 'Buy credits (at least 5 US dollars) at https://platform.claude.com/spending/billing, then open Check Relay.' $KeyRequired }
-        default    { $list += New-Check 'key' $keyLabel 'NOT YET' 'no key is saved. Relay needs one.' ('Create one at https://platform.claude.com/keys/api-keys, then ' + $checkMenu + ' and paste it.') $KeyRequired }
+    # How Relay picks: the person's own Claude plan. Never blocking: Relay's built-in rules pick until it works.
+    $byKey = Test-KeyChosen $Py
+    $st = $(if ($byKey) { 'key' } else { Get-PlanState $Py })
+    if ($st -eq 'ok' -and $script:PlanTest -eq 'failed') { $st = 'no_answer' }
+    $on = Test-PlanOn $Py
+    $meanwhile = ' Until then Relay chooses by itself, in a simpler way, and nothing is charged.'
+    if ($byKey) { $list += New-Check 'plan' $PlanLabel 'OK' ('Relay uses your API key. To use your Claude plan instead, ' + $checkMenu + ' and say Y.') }
+    elseif ($st -eq 'ok' -and $on) { $list += New-Check 'plan' $PlanLabel 'OK' 'Relay uses your own Claude plan.' }
+    elseif ($st -eq 'untested') { $list += New-Check 'plan' $PlanLabel 'NOT TESTED' 'could not check Claude Code.' ('To check it: ' + $checkMenu + '.') }
+    else {
+        $note = $(if ($st -eq 'ok') { 'Relay is not switched to your plan yet.' } else { $PlanWords[$st] })
+        $fix = $(if ($st -eq 'not_plan') { $PlanFix } else { 'To fix it: ' + $checkMenu + '.' })
+        $list += New-Check 'plan' $PlanLabel 'NOT YET' ($note + $meanwhile) $fix
     }
     # Free models (the offload): information only, never a failure
     if ((Get-FreeModelsOn) -and (Get-FreeKeyCount) -gt 0) { $fmKeys = Get-FreeKeyCount; $list += New-Check 'freemodels' 'Free models' 'OK' ('on, ' + $fmKeys + $(if ($fmKeys -eq 1) { ' key' } else { ' keys' })) }
@@ -1423,6 +1486,7 @@ function Get-RelayChecks($State, [string]$KeyResult = '', [bool]$KeyRequired = $
     $port = Get-ServerPort
     if (-not $ServerExpected) { $list += New-Check 'server' 'Relay server' 'NOT YET' 'not started in this run (-NoStart). It starts when you sign in to Windows.' }
     elseif (Test-ServerUp $port 0) { $list += New-Check 'server' 'Relay server' 'OK' ('answers on port ' + $port + '.') }
+    elseif ($script:PortNote) { $list += New-Check 'server' 'Relay server' 'NOT YET' $script:PortNote '' $true }
     else { $list += New-Check 'server' 'Relay server' 'NOT YET' ('does not answer on port ' + $port + '.') ('Open Check Relay and say Y to start it, or sign out of Windows and in again.') $true }
     # Sign-in tasks (never blocking: the Startup shortcuts start Relay too, only later)
     foreach ($spec in @(Get-RelayTaskSpecs)) {
@@ -1431,6 +1495,7 @@ function Get-RelayChecks($State, [string]$KeyResult = '', [bool]$KeyRequired = $
         switch ($ts) {
             'ok'          { $list += New-Check $spec.Id $spec.Label 'OK' ('the task "' + $spec.Name + '" starts it when you sign in.') }
             'missing'     { $list += New-Check $spec.Id $spec.Label 'NOT YET' ('the task "' + $spec.Name + '" is not there.') $fixTask }
+            'gone'        { $list += New-Check $spec.Id $spec.Label 'NOT YET' 'Python, which Relay runs on, was removed or moved.' 'Open the setup file again to repair Relay.' }
             'off'         { $list += New-Check $spec.Id $spec.Label 'NOT YET' ('the task "' + $spec.Name + '" is switched off.') $fixTask }
             'old'         { $list += New-Check $spec.Id $spec.Label 'NOT YET' ('the task "' + $spec.Name + '" still starts it through a .vbs file, which this Windows may not be able to run.') $fixTask }
             'other'       { $list += New-Check $spec.Id $spec.Label 'NOT YET' ('a task named "' + $spec.Name + '" exists but starts something else.') 'Run the setup again; it replaces that task. Until then the Startup folder starts it.' }
@@ -1440,10 +1505,16 @@ function Get-RelayChecks($State, [string]$KeyResult = '', [bool]$KeyRequired = $
     # Hooks, the terminal line and the Claude Code version: only while the Claude Code part is chosen
     $withCode = Test-RelayPart 'code'
     $hooksOk = $false
-    try { $hooksOk = ((Get-Content -Raw -LiteralPath (Join-Path $ClaudeDir 'settings.json')) -match 'route_hook\.py') } catch { }
+    $hookPython = ''
+    try {
+        $text = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $ClaudeDir 'settings.json')   # a path with non-English letters
+        $hooksOk = $text -match 'route_hook\.py'
+        if ($text -match '"command"\s*:\s*"\\"((?:[^"\\]|\\\\)+)\\"[^\r\n]*route_hook\.py') { $hookPython = $Matches[1] -replace '\\\\', '\' }
+    } catch { }
     if (-not $withCode) { }
-    elseif ($hooksOk) { $list += New-Check 'hooks' 'Claude Code hooks' 'OK' 'Relay is in your Claude Code settings.' }
-    else { $list += New-Check 'hooks' 'Claude Code hooks' 'NOT YET' 'Relay is not in your Claude Code settings.' 'Run the setup again; read what it says in step "Adding Relay to your Claude Code settings".' $true }
+    elseif ($hooksOk -and (Test-ProgramGone $hookPython)) { $list += New-Check 'hooks' 'Relay inside Claude Code' 'NOT YET' 'Python, which Relay runs on, was removed or moved.' 'Open the setup file again to repair Relay.' $true }
+    elseif ($hooksOk) { $list += New-Check 'hooks' 'Relay inside Claude Code' 'OK' 'Relay is in your Claude Code settings.' }
+    else { $list += New-Check 'hooks' 'Relay inside Claude Code' 'NOT YET' 'Relay is not in your Claude Code settings.' 'Run the setup again; read what it says in step "Adding Relay to your Claude Code settings".' $true }
     # Terminal status line (4 Dec 2026): information only, never blocking. Yours is never replaced.
     $sl = ''
     if ($withCode -and $Py -and $hooksOk) { try { $sl = ((& $Py.Exe -I (Join-Path $Here 'relay_setup.py') statusline-check --settings (Join-Path $ClaudeDir 'settings.json') --relay $Target) -join '') -replace '^STATUSLINE: ', '' } catch { } }
@@ -1484,7 +1555,8 @@ function Get-RelayChecks($State, [string]$KeyResult = '', [bool]$KeyRequired = $
     if (-not $ext -and (Test-ExtensionSeen 0)) { $ext = 'seen' }
     $extFix = 'Open "Check Relay" in the Start menu and say Y to the browser extension steps. The folder to load is ' + (Join-Path $Target 'ext') + '.'
     if (-not $withBrowser) { }
-    elseif ($ext -eq 'seen') { $list += New-Check 'extension' 'Browser extension (by hand)' 'OK' 'Relay saw it working.' }
+    elseif ($ext -eq 'seen' -and (Test-ExtensionSeen ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - 7 * 86400))) { $list += New-Check 'extension' 'Browser extension (by hand)' 'OK' 'Relay saw it working.' }
+    elseif ($ext -eq 'seen') { $list += New-Check 'extension' 'Browser extension (by hand)' 'OK' 'not heard from your browser for a week. Look for the card "Relay model picker" on the Extensions page.' }
     elseif ($ext -eq 'done') { $list += New-Check 'extension' 'Browser extension (by hand)' 'OK' 'you said it is done. Relay could not see it yet.' }
     else { $list += New-Check 'extension' 'Browser extension (by hand)' 'NOT YET' 'not loaded in the browser yet.' $extFix }
     # one line per Chromium browser found (13 Dec 2026): which of its profiles Relay saw. Optional, so never NOT YET.

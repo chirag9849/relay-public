@@ -147,7 +147,7 @@ class McpMarkIsNotHisOwn(unittest.TestCase):
         req = {"text": TEXT, "typed": TEXT, "current": "opus", "surface": "extension", "first": False,
                "chat_tokens": 30_000, "chat": "A"}
         p = {"rec": "opus", "category": "coding_agentic", "v5": {},
-             "grid": choices.build_grid(OPUS_HIGH, "opus", "coding_agentic", req, {}, 88.0, ratings={})}
+             "grid": choices.build_grid(OPUS_HIGH, "opus", "coding_agentic", req, {}, 88.0)}
         fable_pick.apply(p, req, ON, self.dir, now=NOW + 60)
         return [(c["model"], c["effort"]) for c in p["grid"] if c["rec"]]
 
@@ -190,17 +190,6 @@ class McpMarkIsNotHisOwn(unittest.TestCase):
         self.feedback(t)
         self.assertEqual(fable_pick._user_bad(self.dir, [t]), {t})
         self.assertEqual(fable_pick._user_bad(self.dir, [t], own_only=True), set())
-
-    def test_a_tool_mark_still_resets_the_clean_fable_count(self):
-        tasks = []
-        for i in range(fable_pick.MIN_USES):
-            t = self.task()
-            tasks.append(t)
-            fable_pick.note_turn(self.dir, f"code:u{i}", "fable", "high", t, surface="code",
-                                 category="coding_agentic", now=NOW - 100 + i)
-        self.assertEqual(fable_pick.clean_uses(self.dir, "coding_agentic"), fable_pick.MIN_USES)
-        self.feedback(tasks[-1])                                           # that direction only makes Fable rarer
-        self.assertLess(fable_pick.clean_uses(self.dir, "coding_agentic"), fable_pick.MIN_USES)
 
 
 class ChatIdOnRoute(V4Case):

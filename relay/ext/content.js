@@ -7,11 +7,13 @@
  * Under each finished answer it puts a "Humanize" button (rule 247): on his click only, the answer's text goes to his own
  * ChatGPT in a new tab (humanize.js types it there).
  *
- * Hard rules: it never presses send, never listens to or blocks Enter in the message box (this file's one key listener is
+ * Hard rules: it never presses send, with one exception (rule 297): his click on "Use in Claude" under a ChatGPT answer sends
+ * that human version to the chat it came from (hzDeliver). It never listens to or blocks Enter in the message box (this file's one key listener is
  * for Alt+M and the keys typed in its own Relay Memory panel and Free answer box; stopguard.js has one more, for Escape
  * while the glass is on Stop and a held Enter on Stop or the glass; no other key is blocked), and
  * writes into the box only the handover text, the Continue in Claude text or the human version, only after he clicks. No API key, no model call here: picks come
- * from the local Relay server through the service worker, or from engine.js (rules) when it is unreachable.
+ * from the local Relay server through the service worker, or from engine.js (rules) when it is slow or fails, and in a
+ * temporary chat. No server at all (Relay closed): no chip, until it answers again.
  */
 (function () {
   'use strict';
@@ -92,7 +94,6 @@
     send: '[data-testid="chat-input-send"],[data-testid="code-prompt-send"],button[aria-label="Send message"]',
     // A reply is still streaming while the stop button exists. Seen live on 28 Nov 2026.
     stop: '[aria-label="Stop response"],[data-testid="stop-button"],[data-testid="code-prompt-stop"]',
-    reply: '[data-testid="assistant-message"],.font-claude-response',
     // The composer's attachment thumbnails (rule 72), all changeable from extension storage (key relaySelectors); a
     // selector that matches nothing just means "no attachments read". Seen live: a pasted block is a file-thumbnail
     // with buttons "<label>", "Remove <label>", "Edit <label>" next to it, and its own text is the pasted text.
@@ -120,12 +121,11 @@
       '#relay-human,.relay-hz-btn',      // Relay's own card and button under an answer (rule 247)
     temporary: '[data-testid="incognito-frame"],[data-testid="chat-input"][aria-label^="Incognito chat"],button[aria-label="Exit incognito"]'
   };
-  // Rule 70: the draft must stay unchanged this long before Relay asks the server. Storage key relaySettings
+  // Rule 70: the draft must stay unchanged this long before Relay asks the server: SETTLE_MS in logic.js. Storage key relaySettings
   // { settle_ms } changes it; the DOM tests set RELAY_TEST.settle.
-  var SETTLE_DEFAULT = 2000;
   var SETTLE_MIN = 300;
   var SETTLE_MAX = 10000;
-  var settleMs = T && (T.settle != null || T.debounce != null) ? (T.settle != null ? T.settle : T.debounce) : SETTLE_DEFAULT;
+  var settleMs = T && (T.settle != null || T.debounce != null) ? (T.settle != null ? T.settle : T.debounce) : L.SETTLE_MS;
   // Rule 244: one answer, the final one. After this much quiet the instant answer (rules and offline v5, free, no API
   // call) is fetched but never shown: it only stands in when the full answer (after settleMs) does not come. The DOM
   // tests set RELAY_TEST.quick (or leave it off with a short settle, which skips it).
@@ -135,7 +135,9 @@
   var CONVO_WAIT = 400;            // the chat-size read may not hold the pick back longer than this
   var ATT_POLL = T && T.attPoll != null ? T.attPoll : 400;
   var LATE_MS = T && T.lateMs != null ? T.lateMs : 100;    // Opus still reading: ask again at once, the server holds that call until Opus is done
+  var PAUSE_POLL = T && T.pausePoll != null ? T.pausePoll : 3000;     // is Relay still there, paused or started again
   var LATE_ASKS = 2;               // so often at most (the server lets Opus run 12 s in all), then the pick in hand is final
+  var WARM_MS = T && T.warmMs != null ? T.warmMs : 3000;   // Relay just started: its hidden Claude Code needs about 2.5 s
   var STEP_WAIT = T && T.stepWait != null ? T.stepWait : 1500;
   var SELF_WAIT = T && T.selfWait != null ? T.selfWait : 8000;
   var STABLE_MS = T && T.stableMs != null ? T.stableMs : 1500;      // stop button gone and reply text unchanged this long
@@ -176,6 +178,7 @@
     pos: null,           // { left, top } where he dragged the chip, or null for above the message box
     dockPos: null,       // { left, top } where he dragged the search dock, or null for its place in the top bar
     offer: null,         // what the page's picker offers: { models, efforts, forModel }, read after a failed switch
+    unknown: false,      // the model that is set has a name Relay does not know
     split: null,         // { text, how } from the last settled answer
     copied: false,
     infoOpen: false,     // the Info part: closed for every new draft and after the chip was closed
@@ -204,7 +207,9 @@
                side: null, seq: 0, busy: false, thread: null, base: [] };
 
   // Humanize (rule 247). hidden stays true until storage says otherwise, so a hidden button never flashes.
-  var hz = { hidden: true, seen: false, card: null, ref: null, keep: false, busy: false };
+  // look: draws the card's part choice again when he selects something. run: counts up when he closes a card, which stops a
+  // human version that is still waiting to be sent. msg: that message, one at a time.
+  var hz = { hidden: true, seen: false, card: null, ref: null, keep: false, busy: false, look: null, frame: null, timer: null, run: 0, msg: '' };
 
   var mem = {
     installed: null,     // what /memory/status last said (null: not asked yet or no answer)
@@ -262,9 +267,18 @@
     });
   }
 
+  // What is private is held here only, never written to disk (store.hold).
+  var ram = Object.create(null);
   var store = {
+    hold: function (k, v, priv) {
+      delete ram[k];
+      if (!priv) return store.set(k, v);
+      ram[k] = v;
+      return Promise.resolve();
+    },
     get: function (k) {
       return new Promise(function (resolve) {
+        if (k in ram) return resolve(ram[k]);
         try { chrome.storage.local.get(k, function (o) { resolve((o && o[k]) || null); }); } catch (e) { resolve(null); }
       });
     },
@@ -276,6 +290,7 @@
     },
     remove: function (k) {
       return new Promise(function (resolve) {
+        if (k in ram) { delete ram[k]; return resolve(); }
         try { chrome.storage.local.remove(k, function () { resolve(); }); } catch (e) { resolve(); }
       });
     }
@@ -437,6 +452,7 @@
         if (i > 0) document.execCommand('insertParagraph', false, null);
         if (lines[i]) ok = document.execCommand('insertText', false, lines[i]) && ok;
       }
+      if (!text) document.execCommand('delete', false, null);    // nothing to type over the selection: clear it
     } catch (e) { ok = false; }
     if (!ok || !readDraft()) {
       c.textContent = text;
@@ -590,7 +606,14 @@
     return offer;
   }
 
-  // Switch the page's picker; verify the picker's own label afterwards. Returns { ok, effortFailed }.
+  // Models a switch could not be made to (no paid plan, taken off the menu): greyed until the page is loaded again.
+  var shutModels = {};
+  function shut(m) {
+    if (currentPick().model === m) delete shutModels[m];      // it was only slow
+    return !!shutModels[m];
+  }
+
+  // Switch the page's picker; verify the picker's own label afterwards. Returns { ok, effortFailed, noModel }.
   // The model menu takes the cursor: after his click, put it back in the message box.
   async function backToBox() {
     await sleep(60);         // after the page's own "focus back to the menu button"
@@ -603,10 +626,10 @@
     try {
       if (before.model !== model) {
         if (!(await openPicker())) { await closeMenu(); return { ok: false }; }
-        if (!(await chooseModel(model))) { await closeMenu(); return { ok: false }; }
+        if (!(await chooseModel(model))) { await closeMenu(); return { ok: false, noModel: true }; }
         var changed = await waitFor(function () { return currentPick().model === model; }, STEP_WAIT);
         await closeMenu();
-        if (!changed) return { ok: false };
+        if (!changed) return { ok: false, noModel: true };
       }
       var res = { ok: true, effortFailed: false };
       if (effort && currentPick().effort !== effort) {
@@ -667,11 +690,13 @@
 
   async function hideForChat() {
     if (!state.quietKey) return;
-    var all = (await store.get('relayQuiet')) || {};
-    all[state.quietKey] = true;
-    var keys = Object.keys(all);
-    while (keys.length > QUIET_MAX) delete all[keys.shift()];      // the oldest go first
-    await store.set('relayQuiet', all);
+    if (!isTemporary()) {                                          // a temporary chat cannot be opened again anyway
+      var all = (await store.get('relayQuiet')) || {};
+      all[state.quietKey] = true;
+      var keys = Object.keys(all);
+      while (keys.length > QUIET_MAX) delete all[keys.shift()];    // the oldest go first
+      await store.set('relayQuiet', all);
+    }
     state.quiet = true;
     render();
   }
@@ -719,6 +744,9 @@
 
   // ------------------------------------------------------------------ the pick
 
+  // Nothing listens on Relay's port (the fetch itself failed): it is closed. A slow answer is an 'AbortError', not this.
+  function noServer(r) { return !!r && r.error === 'TypeError'; }
+
   async function loadPolicy() {
     if (E.hasPolicy()) return true;
     var r = await withTimeout(send('policy'), 3000);
@@ -732,7 +760,7 @@
     if (fast) req.fast = true;
     // Which chat this is (a hash of its id, as /chat_turn sends it), so the server can tell this chat's last reply
     // from another chat's (the Fable suggestion, rule 221). Not on a new chat, never for a temporary one.
-    var cid = !ctx.first && !isTemporary() ? L.chatIdFromPath(path()) : null;
+    var cid = !ctx.first && !isPrivate() ? L.chatIdFromPath(path()) : null;
     if (cid) { try { req.chat = await sha256(cid); } catch (e) { /* no hash: the server gets no chat, as before */ } }
     var att = ctx.att;
     if (att) {
@@ -740,9 +768,16 @@
       if (att.pasted) req.pasted = att.pasted;
       if (att.files.length) req.files = att.files;
     }
+    // "yes, do it" says nothing on its own: a later message goes with the last exchange (none from a temporary chat).
+    if (!ctx.first && !fast && !onCode()) {
+      var said = L.lastExchange(pageTurns());
+      if (said.length) req.history = said;
+    }
     // A temporary (incognito) chat: the draft is never sent to the server (/route may call Haiku, /draft keeps it in
     // memory). The built-in rules answer, from the policy file shipped inside the extension.
-    var r = isTemporary() ? null : await withTimeout(send('route', req), fast ? QUICK_LIMIT : ROUTE_LIMIT);
+    var priv = isPrivate() || wasPrivate(text);       // wasPrivate: the page may bring an unsent draft back later
+    var r = priv ? null : await withTimeout(send('route', req), fast ? QUICK_LIMIT : ROUTE_LIMIT);
+    if (noServer(r) || (priv && state.serverPaused)) return { paused: true, source: 'server' };   // no Relay, no pick
     if (r && r.ok && r.data && typeof r.data === 'object' && !Array.isArray(r.data)) {
       var plan = L.normalizePlan(r.data, ctx.current);
       if (plan.ok && (plan.paused || Object.keys(plan.options).length)) {
@@ -750,6 +785,9 @@
         if (!fast && plan.grid.length) noteTour(r.data.tour);     // the instant answer, a reply without the table and the built-in rules never take the card away
         // Opus is still reading (the server keeps its answer), or the reader was too slow and this is only the rules' guess
         plan.late = !fast && (r.data.reason === 'timeout' || !!(r.data.haiku && r.data.haiku.opus === 'late'));
+        // The plan is not up yet: one wait for it (warmEnd), then the rules' pick stands. A reader's answer ends the episode.
+        if (r.data.haiku) warmEnd = 0;
+        else if (!fast && r.data.reason === 'plan_not_ready') { warmEnd = warmEnd || Date.now() + WARM_MS; plan.warmMs = warmEnd - Date.now(); }
         if (onCode()) plan.freeAnswer = null;      // it needs his project, and its text never goes to a free model
         if (plan.freeAnswer) {           // rule 237: what the Free answer button sends, the same draft the pick read
           plan.freeReq = { text: text, pasted: (att && att.pasted) || '', pasted_chars: (att && att.pasted_chars) || 0,
@@ -780,7 +818,7 @@
   var brainOffUntil = 0;
 
   async function askBrain(plan, text, ctx, att) {
-    if (Date.now() < brainOffUntil || isTemporary()) return;
+    if (Date.now() < brainOffUntil || isPrivate()) return;
     plan.freePending = true;           // no Free answer row until the final word: it never appears and goes again
     try { await brainWord(plan, text, ctx, att); }
     finally {
@@ -790,7 +828,7 @@
   }
 
   async function brainWord(plan, text, ctx, att) {
-    var turns = ctx.first ? [] : visibleTurns();
+    var turns = ctx.first ? [] : L.priorTurns(pageTurns());
     var body = { text: text, pasted: (att && att.pasted) || '', pasted_chars: (att && att.pasted_chars) || 0,
                  attachments: ctx.attachments || 0, surface: 'chat',
                  files: (att && att.files) || [], prior_turns: turns };
@@ -798,24 +836,23 @@
     if (dead || !r) return;
     if (!r.ok) { if (r.status === 404) brainOffUntil = Date.now() + BRAIN_RETRY_MS; return; }
     var br = L.normalizeBrain(r.data);
-    if (!br || isTemporary()) return;
+    if (!br || isPrivate()) return;
     plan.freeAnswer = L.mergeBrain(plan.freeAnswer, br);
     // The chat so far goes with the click only when the brain says it is needed and the message is not private.
     if (plan.freeReq) plan.freeReq.prior_turns = br.contextNeeded && !br.private && turns.length ? turns : null;
   }
 
-  // The last few turns shown on the page, oldest first (L.priorTurns cuts them). Nothing from a temporary chat, and
-  // nothing that was seen in one.
-  function visibleTurns() {
-    if (isTemporary()) return [];
+  // The last few turns shown on the page, oldest first, uncut. Nothing from a temporary chat, and nothing that was
+  // seen in one.
+  function pageTurns() {
+    if (isPrivate()) return [];
     var els = firstMatches(SEL.userMsg).map(function (e) { return { el: e, role: 'user' }; })
       .concat(firstMatches(SEL.replyMsg).map(function (e) { return { el: e, role: 'assistant' }; }));
     els.sort(function (a, b) { return follows(a.el, b.el) ? -1 : follows(b.el, a.el) ? 1 : 0; });
-    var list = els.slice(-L.TURNS_MAX).map(function (t) {
+    return els.slice(-L.TURNS_MAX).map(function (t) {
       var s = t.role === 'user' ? rawText(t.el) : answerText(t.el, rawText);
       return wasPrivate(s) ? null : { role: t.role, text: s };
     }).filter(Boolean);
-    return L.priorTurns(list);
   }
 
   function effortFor(plan, model) {
@@ -839,10 +876,11 @@
     if (state.paused || state.closed || !isChatPage()) return;
     var mySeq = ++state.seq;
     var text = readDraft();
-    if (!hasDraft(text)) { state.pick = null; state.split = null; render(); return; }
+    if (!hasDraft(text)) { state.pick = null; state.split = null; state.unknown = false; render(); return; }
     var fixed = !canSwitch();
     if (!fixed && (!composerEl() || !pickerEl() || !(qs(SEL.send) || qs(SEL.stop)))) { pause(); return; }   // Stop can stand in for Send while a reply streams
     var cur = currentPick();
+    state.unknown = !fixed && !cur.model && !!cur.name;
     if (!cur.model && !fixed) { state.pick = null; state.split = null; render(); return; }
     var first = isFirst();
     if (!first && !state.long) await withTimeout(refreshLong(), CONVO_WAIT);   // v6: never hold the pick back for a slow page read
@@ -856,19 +894,20 @@
     if (mySeq !== state.seq || state.paused) return;
     // The full answer did not come: the server's best earlier answer for the same draft (it has the table) stands,
     // rather than the built-in rules, which have none.
-    if ((!plan || plan.source !== 'server') && state.quick && state.quick.typed === state.typed && !isTemporary()) plan = state.quick.plan;
+    if ((!plan || plan.source !== 'server') && state.quick && state.quick.typed === state.typed && !isPrivate()) plan = state.quick.plan;
     state.lastSource = plan ? plan.source : null;
     state.serverPaused = !!(plan && plan.paused);
     if (state.serverPaused) { state.pick = null; state.split = null; render(); return; }   // paused: nothing shown, no draft sent
     if (plan && plan.source === 'server') postDraft(text, cur, tokens);
-    if (plan && plan.late && !state.suppressed) {      // Opus is still reading: keep loading and ask again (rule 244)
+    // Opus is still reading, or the plan is starting: keep loading and ask again (rule 244)
+    if (plan && (plan.late || plan.warmMs > 0) && !state.suppressed) {
       if (lateText !== text) { lateText = text; lateAsks = 0; }
-      if (lateAsks < LATE_ASKS) {
-        lateAsks++;
+      var wait = plan.warmMs > 0 ? plan.warmMs : lateAsks < LATE_ASKS ? (lateAsks++, LATE_MS) : 0;
+      if (wait) {
         state.quick = { typed: state.typed, plan: plan };      // stands if the next ask fails
         state.settling = true; state.pick = null; state.split = null;
         render();
-        askLater(state.typed, text);
+        askLater(state.typed, text, wait);
         return true;
       }
     }
@@ -883,7 +922,7 @@
       render(); return;
     }
     var now = currentPick();
-    if (AUTO_SWITCH && L.shouldAuto(plan, now.model, first, state.autoDone, now.effort)) {
+    if (AUTO_SWITCH && L.shouldAuto(plan, now.model, first, state.autoDone, now.effort) && !shut(L.recTarget(plan).model)) {
       state.autoDone = true;
       state.settling = false;      // the answer is in: the loading line goes while the picker switches
       var t = L.recTarget(plan);
@@ -898,13 +937,13 @@
     render();
   }
 
-  function askLater(typed, text) {
+  function askLater(typed, text, ms) {
     clearTimeout(lateTimer);
     lateTimer = setTimeout(function () {
       if (typed !== state.typed || state.paused || state.closed || readDraft() !== text) return;
-      if (state.busy) { askLater(typed, text); return; }
+      if (state.busy) { askLater(typed, text, LATE_MS); return; }
       evaluate();
-    }, LATE_MS);
+    }, ms);
   }
 
   // The stand-in: same question as evaluateNow but the server is asked for the instant answer (no Haiku call). It is
@@ -930,7 +969,7 @@
   // The stable draft goes to the local server once per distinct draft (contract 3). Fire and forget: no await,
   // no retry, nothing kept here. Never while paused, never under 40 characters.
   function postDraft(text, cur, tokens) {
-    if (state.serverPaused || isTemporary() || text.length < DRAFT_MIN || text === state.lastDraftSent) return;
+    if (state.serverPaused || isPrivate() || wasPrivate(text) || text.length < DRAFT_MIN || text === state.lastDraftSent) return;
     state.lastDraftSent = text;
     send('draft', { text: text.slice(0, DRAFT_MAX), surface: 'extension', model: cur.model, effort: cur.effort || null, chat_tokens: tokens || 0 });
   }
@@ -949,6 +988,7 @@
     var res = await switchTo(model, effort);
     // It did not work: read what the page's picker lists, so cells it does not offer are greyed.
     if (!res.ok || res.effortFailed) state.offer = (await probeOffer()) || state.offer;
+    if (res.noModel) shutModels[model] = true;
     await backToBox();   // last: every menu Relay opened has given the cursor to the menu button
     state.busy = false;
     if (!res.ok) {
@@ -956,7 +996,7 @@
       state.msg = { text: MSG_FAILED, bad: true };
       ev('failed', model, effort);
     } else {
-      state.prev = { model: before.model, effort: before.effort };
+      state.prev = { model: before.model, effort: before.effort, to: model };    // to: what Relay set
       keepPicks(plan);
       var txt = before.model === model
         ? 'Set ' + L.NAMES[model] + ' to ' + (L.LEVEL_WORDS[effort] || effort || 'its own') + ' effort. '
@@ -978,9 +1018,8 @@
     state.busy = false;
     state.suppressed = true;
     state.pick = null;
-    state.prev = null;
-    if (res.ok) { state.msg = { text: 'Back on ' + L.NAMES[p.model] + '. Relay will stay quiet in this chat.', undo: false }; ev('undone', p.model, p.effort); }
-    else { state.msg = { text: MSG_FAILED, bad: true }; ev('failed', p.model, p.effort); }
+    if (res.ok) { state.prev = null; state.msg = { text: 'Back on ' + L.NAMES[p.model] + '. Relay will stay quiet in this chat.', undo: false }; ev('undone', p.model, p.effort); }
+    else { state.msg = { text: MSG_FAILED, bad: true, undo: true }; ev('failed', p.model, p.effort); }   // the way back stays
     render();
   }
 
@@ -991,14 +1030,17 @@
   }
 
   async function continueFresh() {
+    var priv = isPrivate(), chat = L.chatIdFromPath(path());
     var convo = await getConvo(true);
+    if (L.chatIdFromPath(path()) !== chat) return;     // he moved on while it was read
     if (!convo) { state.msg = { text: 'Could not read this chat, so no summary was made.', bad: true }; render(); return; }
     var files = L.fileNames(convo);
     var project = convo.project_uuid || null;
     state.busy = true; state.notice = 'Asking for a summary...'; render();
     // A temporary chat's text never goes to the server: the summary is asked for inside the chat instead.
-    var r = isTemporary() ? null : await withTimeout(send('handover', { conversation: L.transcript(convo) }), 35000);
+    var r = priv ? null : await withTimeout(send('handover', { conversation: L.transcript(convo) }), 35000);
     state.busy = false; state.notice = null;
+    if (L.chatIdFromPath(path()) !== chat) { render(); return; }
     var text = r && r.ok && r.data && typeof r.data.text === 'string' ? r.data.text.trim() : '';
     if (text) {
       ev('chosen', null, null, 'handover');
@@ -1013,14 +1055,19 @@
   async function inChatHandover(convo, files, project) {
     var before = currentPick();
     state.busy = true; render();
+    var priv = isPrivate(), chat = L.chatIdFromPath(path());
     var res = await switchTo('haiku', null);
     state.busy = false;
+    if (res.ok) state.prev = before.model ? { model: before.model, effort: before.effort, to: 'haiku' } : null;
+    if (L.chatIdFromPath(path()) !== chat) {      // never put the request over another chat's box
+      if (res.ok) state.msg = { text: 'Relay switched to Haiku for the summary.', undo: true };
+      render(); return;
+    }
     if (!res.ok) { state.msg = { text: MSG_FAILED, bad: true }; ev('failed', 'haiku'); render(); return; }
-    state.prev = { model: before.model, effort: before.effort };
     var draft = readDraft();
     setComposerText(L.HANDOVER_REQUEST);
-    state.awaiting = { chat: L.chatIdFromPath(path()), files: files, project: project, draft: draft, at: Date.now() };
-    await store.set('relayAwaiting', state.awaiting);
+    state.awaiting = { chat: L.chatIdFromPath(path()), files: files, project: project, draft: draft, before: state.prev, at: Date.now() };
+    await store.hold('relayAwaiting', state.awaiting, priv);
     state.msg = { text: 'This chat is on Haiku and the summary request is in the box. Press send yourself, then click Use this summary.', undo: false };
     ev('chosen', 'haiku', null, 'handover');
     render();
@@ -1029,7 +1076,9 @@
   async function useSummary() {
     var a = state.awaiting;
     if (!a) return;
+    var priv = isPrivate();
     var convo = await getConvo(true);
+    if (state.awaiting !== a || L.chatIdFromPath(path()) !== a.chat) return;     // he left, or cancelled, meanwhile
     var ms = convo ? convo.chat_messages || [] : [];
     var humanReq = false, reply = '';
     for (var i = ms.length - 1; i >= 0; i--) {
@@ -1040,31 +1089,52 @@
       state.msg = { text: 'No summary yet. Send the request and wait for the reply, then click Use this summary.', bad: true };
       render(); return;
     }
-    await store.set('relayPending', { text: reply, draft: a.draft || '', files: a.files || [], project: a.project || null, at: Date.now() });
+    await store.hold('relayPending', { text: reply, draft: a.draft || '', files: a.files || [], project: a.project || null, at: Date.now(), priv: priv }, priv);
     await store.remove('relayAwaiting');
     state.awaiting = null;
+    // Loading a page would drop what is only in memory: he opens the new chat himself, inside this page.
+    if (priv) { state.msg = { text: 'The summary is ready. Open a new chat and Relay puts it in the box.' }; render(); return; }
     go(a.project ? '/project/' + a.project : '/new');
   }
 
+  // Cancel: his message and his model come back. Nothing he typed since is lost.
   async function cancelAwaiting() {
-    state.awaiting = null;
+    var a = state.awaiting;
+    if (!a) return;
+    state.awaiting = null; state.msg = null;
     await store.remove('relayAwaiting');
+    if (sameWords(readDraft(), L.HANDOVER_REQUEST)) setComposerText(a.draft || '');
+    else if (a.draft) addToComposer(a.draft);          // in front of whatever is in the box now
+    var back = a.draft ? 'Your message is back' : '';
+    var m = a.before && a.before.model;
+    if (!m) {                                          // a model Relay does not know: it cannot pick it again
+      state.prev = null;
+      state.msg = { text: 'Cancelled. ' + (back ? back + '. ' : '') + 'Pick your model yourself.' };
+    } else {
+      state.busy = true; render();
+      var res = await switchTo(m, a.before.effort);
+      await backToBox();
+      state.busy = false; state.prev = res.ok ? null : a.before;
+      state.msg = res.ok ? { text: 'Cancelled. ' + (back ? back + ' and you are' : 'You are') + ' on ' + L.NAMES[m] + ' again.' }
+        : { text: MSG_FAILED, bad: true, undo: true };
+    }
     render();
   }
 
   // On a fresh chat page: put a carried handover in the box (his draft goes after it). He sends.
   async function applyPending() {
     var p = await store.get('relayPending');
-    if (!p) return;
+    if (!p || !L.isFirstPath(path())) return;          // kept until a new chat is opened
     await store.remove('relayPending');
-    if (!p.at || Date.now() - p.at > PENDING_MAX_AGE || !L.isFirstPath(path())) return;
+    if (!p.at || Date.now() - p.at > PENDING_MAX_AGE) return;
     var box = await waitFor(composerEl, SELF_WAIT);
     if (!box) return;
     var text = p.text;
     if (p.draft) text += '\n\nMy message:\n' + p.draft;
-    setComposerText(text);
+    addToComposer(text);
+    if (p.priv) { carried = ''; privatePage(); }       // private until the chat changes or he empties the box
     var files = Array.isArray(p.files) ? p.files : [];
-    state.notice = 'Handover added to the box, read it and send.' + (files.length ? ' Files in the old chat, re-attach what you need: ' + files.join(', ') + '.' : '');
+    state.notice = 'The summary is in the message box. Read it, then send it.' + (files.length ? ' Files in the old chat, re-attach what you need: ' + files.join(', ') + '.' : '');
     render();
   }
 
@@ -1116,7 +1186,7 @@
   // A cell the page's picker does not offer stays visible, greyed, saying "not in this app".
   function cellButton(c, plan) {
     var full = L.cellLabel(c);
-    var offered = L.cellOffered(c, state.offer);
+    var offered = L.cellOffered(c, state.offer) && !shut(c.model);
     var cur = state.pick;
     var same = !!cur && cur.current === c.model && !!cur.effort && cur.effort === c.effort;
     var b = btn(null, function () { chooseCell(c, plan); }, same);
@@ -1124,8 +1194,8 @@
     var sub = el('span', null, 'relay-bs');
     sub.appendChild(el('span', (pct ? pct + '%' : '') + (pct && c.idx != null ? ' · ' : '') + (c.idx != null ? c.idx : ''), 'relay-idx'));
     b.appendChild(sub);
-    b.className = 'relay-cell' + (c.rec ? ' relay-rec' : '') + (offered ? '' : ' relay-na');
-    b.title = full + (c.rec ? ' (recommended)' : '') + (offered ? '' : ' (not in this app)');
+    b.className = 'relay-cell' + (c.rec && offered ? ' relay-rec' : '') + (offered ? '' : ' relay-na');
+    b.title = full + (c.rec && offered ? ' (recommended)' : '') + (offered ? '' : ' (not in this app)');
     b.setAttribute('aria-label', b.title);
     if (same) { b.classList.add('relay-current'); b.appendChild(el('span', 'now', 'relay-cur')); }
     if (!offered) { b.disabled = true; b.appendChild(el('span', 'not in this app', 'relay-nai')); }
@@ -1175,19 +1245,9 @@
     var indexed = table || L.MODELS.some(function (m) { return !!plan.options[m] && plan.options[m].idx != null; });
     if (indexed) lines.push((table ? 'Each box: how sure Relay is · cost. ' : '') + L.indexLine(plan.base));
     if (table) lines.push('Gold box: Relay\'s pick. now: what you have selected.');
-    if (L.countedNote(plan)) lines.push('The costs compared assume this chat is still cached on the model you were on.');
+    if (L.countedNote(plan)) lines.push('The costs assume your current model still has this chat stored.');
     if (plan.routerCost) lines.push(L.routerLine(plan.routerCost));
     return lines;
-  }
-
-  // Save the picker on the server, then ask the route again for the current draft.
-  async function setPicker(p) {
-    var r = await withTimeout(send('picker', { picker: p }), 3000);
-    state.pickerError = !(r && r.ok && r.data && r.data.picker === p);
-    if (state.pickerError) { render(); return; }
-    state.quick = null; lateText = null;
-    render();
-    evaluate();
   }
 
   // Nothing shown until Relay is started again (the desktop icon).
@@ -1203,20 +1263,21 @@
     if (state.pauseError) render(); else goQuiet();
   }
 
-  // Back in this window: Relay may have been paused or started with the icon meanwhile.
+  // Every few seconds while the tab is seen: Relay may have been paused, closed or started again meanwhile.
   async function checkPause() {
     var r = await withTimeout(send('get', { path: '/api/pause' }), 2500);
-    if (!r || !r.ok || !r.data || state.paused) return;
-    if (r.data.paused === true && !state.serverPaused) goQuiet();
-    else if (r.data.paused === false && state.serverPaused) { state.serverPaused = false; noteChange(); }
+    var quiet = noServer(r) ? true : r && r.ok && r.data ? r.data.paused === true : null;   // null (slow): nothing changes
+    if (quiet === true && !state.serverPaused) goQuiet();
+    else if (quiet === false && state.serverPaused) { state.serverPaused = false; noteChange(); }
   }
 
   // The footer (the server's one cost line and the Info button) and, when he opened it, the Info part. A split
   // sits in Info because helpers cannot run in a chat.
   function addFooter(root, plan) {
-    var note = plan.source === 'local' ? 'Built-in rules: the Relay server did not answer'
+    var note = plan.source === 'local' ? (isTemporary() ? 'Temporary chat: picked in your browser, nothing sent to Relay.'
+      : isPrivate() || wasPrivate(readDraft()) ? 'Words from a temporary chat: picked in your browser, nothing sent to Relay.' : 'Relay did not answer, so this is a simpler guess')
       : (plan.routerCost && plan.routerCost.short) || '';
-    var lines = infoLines(plan), split = state.split, picker = plan.source === 'server' && plan.picker, server = plan.source === 'server', more = lines.length > 0 || !!split || server || hz.hidden;
+    var lines = infoLines(plan), split = state.split, server = plan.source === 'server', more = lines.length > 0 || !!split || server || hz.hidden;
     if (!note && !more) return;
     var foot = el('div', null, 'relay-row relay-foot');
     if (note) foot.appendChild(el('span', note));
@@ -1235,13 +1296,6 @@
     if (!more || !state.infoOpen) return;
     var info = el('div', null, 'relay-row relay-info');
     lines.forEach(function (t) { info.appendChild(el('span', t)); });
-    if (picker) {
-      var prow = el('div', null, 'relay-infoact relay-picker');
-      prow.appendChild(el('span', 'Picker:'));
-      L.PICKERS.forEach(function (p) { prow.appendChild(btn(p, function () { setPicker(p); }, p === picker)); });
-      info.appendChild(prow);
-      info.appendChild(el('span', state.pickerError ? 'Could not change the picker' : L.PICKER_LINE));
-    }
     if (server) {
       var zrow = el('div', null, 'relay-infoact relay-pause');
       zrow.appendChild(btn('Pause Relay', function () { pauseRelay(); }));
@@ -1258,7 +1312,7 @@
       store.set('relayHatch', { off: hatchOff });
       render();
     }));
-    grow.appendChild(el('span', 'The glass over the Stop button.'));
+    grow.appendChild(el('span', 'Stops you pressing Stop by mistake.'));
     info.appendChild(grow);
     if (split) {
       info.appendChild(el('span', split.text, 'relay-infosplit'));
@@ -1553,37 +1607,44 @@
     return bar;
   }
 
+  var drawnModel = null;      // the model the last drawing saw, while Relay is closed
   function render() {
     if (dead) return;
     var root = ensureChip(), scrolled = root.scrollTop, was = root.querySelector('.relay-tour-count');
     while (root.firstChild) root.removeChild(root.firstChild);
-    if (state.closed) { root.setAttribute('data-show', '0'); return; }
+    // Relay closed or paused: nothing, but what needs no Relay stays: a summary he is waiting for, and the way back
+    // from a model Relay switched to (it would stay, with nothing on screen).
+    var now = state.serverPaused && state.prev && !state.awaiting ? currentPick().model : null;     // in the summary step Haiku is meant
+    drawnModel = now;
+    var left = !!now && now === state.prev.to && now !== state.prev.model;          // not a model he picked himself
+    if (state.closed || (state.serverPaused && !state.awaiting && !left)) { root.setAttribute('data-show', '0'); return; }
     var any = false;
 
-    if (state.msg) {
-      var row = el('div', null, 'relay-row relay-msg' + (state.msg.bad ? ' relay-bad' : ''));
-      row.appendChild(el('span', state.msg.text));
-      if (state.msg.undo && state.prev) row.appendChild(btn('Undo', undo));
-      row.appendChild(btn('Dismiss', function () { state.msg = null; render(); }));
+    var msg = left ? { text: 'You are still on ' + L.NAMES[now] + '. Change it back?', undo: true } : state.serverPaused && !state.awaiting ? null : state.msg;
+    if (msg) {
+      var row = el('div', null, 'relay-row relay-msg' + (msg.bad ? ' relay-bad' : ''));
+      row.appendChild(el('span', msg.text));
+      if (msg.undo && state.prev) row.appendChild(btn(left ? 'Change it back' : 'Undo', undo));
+      row.appendChild(btn('Dismiss', function () { if (left) state.prev = null; state.msg = null; render(); }));
       root.appendChild(row); any = true;
     }
 
-    var quiet = state.paused || state.serverPaused || state.suppressed;
+    var quiet = state.paused || state.suppressed;
     // On its way: the draft is still changing, or the final answer has not come.
-    var loading = !quiet && state.settling;
+    var loading = !quiet && state.settling && !state.serverPaused;
 
     if (state.busy) {
       var rb = el('div', null, 'relay-row'); rb.appendChild(el('span', state.notice || 'Working...'));
       root.appendChild(rb); any = true;
     }
 
-    if (!state.paused && !state.serverPaused && state.awaiting) {
+    if (!state.paused && state.awaiting) {
       var ra = el('div', null, 'relay-row relay-await');
       ra.appendChild(el('span', 'Waiting for the summary from this chat.'));
       ra.appendChild(btn('Use this summary', useSummary));
       ra.appendChild(btn('Cancel', cancelAwaiting));
       root.appendChild(ra); any = true;
-    } else if (!state.paused && !state.serverPaused && state.long && !state.busy && !state.quiet) {
+    } else if (!state.paused && state.long && !state.busy && !state.quiet) {
       var rl = el('div', null, 'relay-row relay-long');
       rl.appendChild(el('span', 'This chat is long (about ' + Math.round(state.long.tokens / 1000) + 'k tokens).'));
       rl.appendChild(btn('Continue in a fresh chat with a summary', continueFresh));
@@ -1598,19 +1659,25 @@
       root.appendChild(rn); any = true;
     }
 
+    if (!quiet && state.unknown) {
+      var ru = el('div', null, 'relay-row'); ru.appendChild(el('span', 'Relay does not know this model yet. Update Relay.', 'relay-note'));
+      root.appendChild(ru); any = true;
+    }
+
     // Rule 70: while the draft is changing no pick is shown, only the loading line in the top bar.
     if (!state.paused && state.pick && !state.busy && !state.settling) {
       var plan = state.pick.plan;
       // Rule 237, only when a free model can do it. It may come after the table, so it goes where the table does not move:
       // on top while the chip grows upwards from the message box, under the table where he dragged the chip (fixed top).
-      var freeOn = !!(plan.freeAnswer && plan.freeAnswer.eligible && !plan.freePending && plan.freeReq && !isTemporary());
+      var freeOn = !!(plan.freeAnswer && plan.freeAnswer.eligible && !plan.freePending && plan.freeReq && !isPrivate());
       if (freeOn && !state.pos) root.appendChild(freeRow(plan));
       if (plan.grid.length) {
         // Owner, 28 Nov 2026: the whole table of models and efforts, every time, with the best pick also said in words.
-        root.appendChild(el('div', L.bestLine(plan), 'relay-row relay-best'));
-        if (plan.fableWhy) root.appendChild(el('div', plan.fableWhy, 'relay-row relay-best relay-should'));
+        var gone = shut((L.recTarget(plan) || {}).model);
+        root.appendChild(el('div', L.bestLine(plan, gone), 'relay-row relay-best'));
+        if (plan.fableWhy && !gone) root.appendChild(el('div', plan.fableWhy, 'relay-row relay-best relay-should'));
         var should = state.quiet ? '' : L.switchLine(plan, state.pick.current);
-        if (should) {
+        if (should && !gone) {
           root.appendChild(el('div', should, 'relay-row relay-best relay-should'));
           if (state.quietKey) {
             var rq = el('div', null, 'relay-row relay-quiet');
@@ -1629,11 +1696,13 @@
         row2.appendChild(el('span', L.pickText(plan)));
         if (!canSwitch()) row2.appendChild(el('span', 'The model cannot be switched in this incognito chat.', 'relay-note'));
         else L.MODELS.forEach(function (m) {
-          row2.appendChild(btn(L.optionLabel(plan, m), function () {
+          var b = btn(L.optionLabel(plan, m), function () {
             var o = plan.options[m];
             ev('chosen', m, o && o.effort, plan.router);
             doSwitch(m, o && o.effort, currentPick(), false, plan);
-          }, m === state.pick.current));
+          }, m === state.pick.current);
+          b.disabled = shut(m);
+          row2.appendChild(b);
         });
         if (plan.why) row2.title = plan.why;
         root.appendChild(row2);
@@ -1805,7 +1874,7 @@
     }
   }
 
-  function onResize() { place(); placeDock(); memAnchor(); freeAnchor(free.card); hzAnchor(); }
+  function onResize() { place(); placeDock(); memAnchor(); freeAnchor(free.card); freeAnchor(hz.card); }
 
   // ---- Free answer (rule 237). His click sends the draft to Relay on this PC, which runs the privacy gate and asks a
   // free model. The answer shows in a panel beside the composer.
@@ -1840,7 +1909,7 @@
   function openFree(req) {
     if (dead || !req) return;
     closeFree(false);
-    var temp = isTemporary();
+    var temp = isPrivate();
     var wrap = el('div', null, 'relay-free-wrap');
     wrap.id = 'relay-free';
     wrap.setAttribute('data-relay-gen', GEN);
@@ -2011,8 +2080,7 @@
     try { mine = !!sender && sender.id === chrome.runtime.id && !sender.tab; } catch (e) { mine = false; }
     if (mine && msg.type === 'relay_human') {
       var good = typeof msg.text === 'string' && !!msg.text.trim();
-      if (good) hzResult(msg.text, msg.answer);
-      reply({ ok: good });
+      reply({ ok: good && hzResult(msg.text, msg.answer) });
       return false;
     }
     if (!mine || typeof msg.text !== 'string' || !msg.text.trim() || !composerEl()) { reply({ ok: false }); return false; }
@@ -2024,12 +2092,37 @@
   // ------------------------------------------------------------------ Humanize (rule 247)
   // One small button in the action row of every finished answer. The page redraws its rows as it likes, so a slow look
   // (hzSweep) puts back what is missing instead of an observer. The one card (first click, a question, the human version)
-  // sits at the end of the answer it belongs to. Nothing here takes the focus.
+  // stands by the message box: at the end of its answer that box hid it, or it was far off the screen. Nothing here takes the focus but sending the human version.
 
+  var HZ_PAGE_MS = T ? 1500 : 20000;       // for a chat Relay has just opened to show its messages
+  var HZ_WAIT_MS = T && T.hzWait || 120000;      // for Claude to finish writing
+  var HZ_BOX_MS = T ? 500 : 5000;          // for the box to hold the text and switch Send on
+  var HZ_SENT_MS = T ? 700 : 10000;        // for the message to show in the chat
   var DOC_WORDS = /\bartifacts?\b|\bpresentation\b|\bslides?\b|\bdeck\b|\bmarkdown\b|\.(?:pptx|docx|pdf|html?|md)\b/i;
   var HZ_TIP = 'Rewrite this answer with your own ChatGPT so it sounds human';
 
   function hzText(reply) { return L.domText(reply, SEL.notAnswer + ',:has(' + SEL.actions + ')'); }
+  function squeezed(s) { return String(s || '').replace(/[\s\u200b\ufeff]+/g, ''); }
+
+  // The part of this answer that he selected, as clean text; '' for none, and when words outside the answer are in it.
+  function hzPart(reply) {
+    var s = window.getSelection();
+    if (!s.rangeCount || s.isCollapsed) return '';
+    var all = s.getRangeAt(0), r = all.cloneRange(), box = document.createRange();
+    if (!all.intersectsNode(reply)) return '';
+    box.selectNodeContents(reply);         // a triple click reaches into the next block, without a word of it
+    if (r.compareBoundaryPoints(Range.START_TO_START, box) < 0) r.setStart(reply, 0);
+    if (r.compareBoundaryPoints(Range.END_TO_END, box) > 0) r.setEnd(reply, reply.childNodes.length);
+    if (squeezed(r.toString()) !== squeezed(all.toString())) return '';
+    var e = r.commonAncestorContainer, part = r.cloneContents(), out = document.createElement('div');
+    if (e.nodeType !== 1) e = e.parentElement;
+    if (e.closest(SEL.notAnswer)) return '';
+    for (; e !== reply; e = e.parentElement) { var around = e.cloneNode(false); around.appendChild(part); part = around; }     // a list, a table or code stays one
+    out.appendChild(part);
+    out.hidden = true;
+    reply.appendChild(out);                // for the moment of reading: only on the page is it known which line breaks count
+    try { return hzText(out); } finally { out.remove(); }
+  }
 
   // Which answer: its chat, its place on the page and a fingerprint of its words (never the words themselves).
   function hzPrint(text) {
@@ -2060,7 +2153,7 @@
   }
 
   function hzSweep() {
-    if (hz.card && !hz.card.isConnected) hzPlace();
+    if (hz.card) hzPlace();
     var off = hz.hidden || state.serverPaused || !isChatPage(), rows = safeQsa(SEL.actions);
     Array.from(document.getElementsByClassName('relay-hz-btn')).forEach(function (b) {
       if (off || b.getAttribute('data-relay-gen') !== GEN || b.closest(SEL.streaming) || (rows.length && !b.closest(SEL.actions))) b.remove();
@@ -2087,10 +2180,10 @@
     if (hz.busy) return;
     var text = hzText(reply), ref = { path: path(), n: firstMatches(SEL.replyMsg).indexOf(reply), print: hzPrint(text) };
     if (!text) { hzCard(ref, 'Humanize', 'There is no text in this answer to rewrite.', []); return; }
-    if (hz.seen) { hzStart(text, ref); return; }
+    if (hz.seen) { hzStart(text, ref, reply); return; }
     hzCard(ref, 'Humanize', 'Humanize opens ChatGPT in a new tab and asks it to make this answer sound more human. It uses your ' +
       'own ChatGPT account, free or paid. The text goes to OpenAI.', [
-      btn('Continue', function () { hzSave(true, false); hzStart(text, ref); }),
+      btn('Continue', function () { hzSave(true, false); hzStart(text, ref, reply); }),
       btn('Hide this button', function () {
         hzSave(true, true);
         hzCard(ref, 'Humanize', 'The button is hidden. To show it again later: type a message, open Info on the Relay box above ' +
@@ -2100,17 +2193,39 @@
 
   // Rule 267: a finished document has its words outside the chat, so Claude writes them out first. That answer starts with
   // DOC_MARK and goes to ChatGPT like any other; ref.doc says that its human version belongs back in the document.
-  function hzStart(text, ref) {
+  function hzStart(text, ref, reply) {
     var at = text.indexOf(L.DOC_MARK);
     if (at >= 0 && at < 400) { ref.doc = true; hzCheck(text.slice(at + L.DOC_MARK.length).trim(), ref); return; }
-    if (!DOC_WORDS.test(text) && !qs(SEL.doc)) { hzCheck(text, ref); return; }
-    hzCard(ref, 'Humanize', 'This chat has a document in it. Humanize the whole document, or only this answer?', [
+    var doc = DOC_WORDS.test(text) || qs(SEL.doc);
+    function picked() { return hzPart(reply.isConnected ? reply : hzFind(ref) || reply); }
+    var part = btn('', function () {
+      var t = picked();
+      if (t) hzCheck(t, Object.assign({}, ref, { part: L.humanPart(t) }));
+    });
+    var all = btn('All of it', function () { hzCheck(text, ref); }), was = null;
+    hzCard(ref, 'Humanize', '', [all, part].concat(doc ? [
       btn('Whole document', function () {
         hzCard(ref, 'Humanize', (addToComposer(L.DOC_ASK) ? 'The request is in the message box. Send it' : (copyText(L.DOC_ASK),
           'Relay could not write in the message box. The request is copied: paste it and send it')) + ', and when Claude has ' +
           'written the text out, click Humanize under that answer.', []);
-      }),
-      btn('Only this answer', function () { hzCheck(text, ref); })]);
+      })] : []));
+    hz.look = function () {
+      var t = picked(), w = t ? t.split(/\s+/) : [], body = hz.card.querySelector('.relay-human-text');
+      if (t === was) return;                 // the example's highlight moves once, not at every click on the page
+      was = t;
+      part.disabled = !t;
+      part.textContent = 'Only the marked part' + (t ? ' (' + w.length + (w.length === 1 ? ' word)' : ' words)') : '');
+      part.className = t ? 'relay-human-main' : ''; all.className = t ? '' : 'relay-human-main';
+      body.textContent = t ? 'You marked this part:' : 'Want only a part? Drag your mouse over it in the answer, like this:';
+      var show = el('div', t ? '' : 'Some words of the answer, ', 'relay-human-part');
+      show.appendChild(el('mark', !t ? 'the part you want' : w.length > 24 ? w.slice(0, 12).join(' ') + ' \u2026 ' + w.slice(-12).join(' ') : w.join(' ')));
+      if (!t) show.appendChild(document.createTextNode(', and the rest.'));
+      body.appendChild(show);
+      if (doc) body.appendChild(document.createTextNode('This chat has a document too. For that, Claude writes its text out first.'));
+    };
+    hz.frame = reply.isConnected ? reply : hzFind(ref) || reply;
+    hz.frame.setAttribute('data-relay-hz', '');       // a frame around the answer: where he can mark
+    hz.look();
   }
 
   function hzCheck(text, ref) {
@@ -2130,19 +2245,61 @@
       : 'Relay could not open ChatGPT. Reload this page and try again.', []);
   }
 
-  // "Use in Claude" was pressed under a ChatGPT answer: its text, under the answer it came from.
+  // "Use in Claude" was pressed under a ChatGPT answer: his click to send it here (rule 297). One at a time: false for
+  // another text while one is still on its way.
   function hzResult(text, ref) {
-    function put() { return addToComposer(ref && ref.doc ? L.DOC_USE + text : text); }
-    // "Use in Claude" on a whole document is the click for the message box too, as long as its chat is still open here.
-    if (ref && ref.doc && ref.path === path() && put()) {
-      hzCard(ref, 'Human version', 'It is in the message box, with the request to change the document. Send it when you are ready.', []);
-      return;
-    }
+    var msg = (ref && ref.doc ? L.DOC_USE : L.humanUse(ref && ref.part)) + text;
+    if (hz.msg) return hz.msg === msg;
+    hz.msg = msg;
+    hzDeliver(msg, text, ref || {}).catch(function () { hzSay('Relay could not send it. Look in the message box.', text); })
+      .then(function () { hz.msg = ''; });
+    return true;
+  }
+
+  // A line by the message box about the human version. `text`: what Copy copies; without it the line goes by itself.
+  function hzSay(line, text) {
     var cp = btn('Copy', function () {
       copyText(text).then(function (ok) { cp.textContent = ok ? 'Copied' : 'Could not copy'; });
     });
-    hzCard(ref, 'Human version', text, [btn('Put in message box', function () { if (put()) hzClose(); }), cp], true);
-    if (hz.card) hz.card.scrollIntoView({ block: 'nearest' });
+    hzCard(null, 'Human version', line, text ? [cp] : [], true);
+    var card = hz.card;
+    if (!text) setTimeout(function () { if (hz.card === card) hzClose(); }, 6000);
+  }
+
+  // Sends it only while the chat it came from is open, Claude is not writing and the box holds this message and nothing
+  // else. Send is pressed in one place, once; "Sent" is said when the message is seen in the chat.
+  async function hzDeliver(msg, text, ref) {
+    var run = hz.run, plain = function (s) { return String(s).replace(/[^\p{L}\p{N}]+/gu, ''); }, want = [msg, msg.replace(/^[\s>]*\d+[.)]\s+/gm, '')].map(plain);      // the page may show a numbered list, whose numbers are no text
+    function here() { return ref.path === path() && (/[\w-]{20,}/.test(ref.path) || !!hzFind(ref)); }     // a chat with no address of its own: only by its answer
+    function busy() { return !!(qs(SEL.stop) || safeQsa(SEL.streaming).length); }
+    function there() { return firstMatches(SEL.userMsg).some(function (u) { var t = plain(rawText(u)); return want.some(function (w) { return t.indexOf(w) >= 0; }); }); }
+    function files() { return safeQsa(SEL.thumb).some(function (e) { return !!removeLabel(e); }); }
+    function ours() { return squeezed(readDraft()) === squeezed(msg); }
+    function his() { return files() || (!!readDraft() && !ours()); }
+    function stopped() { return dead || run !== hz.run; }
+    function sendButton() { return safeQsa(SEL.send).filter(function (b) { return !b.disabled && b.getAttribute('aria-disabled') !== 'true'; })[0]; }
+
+    hzSay('Relay is putting it in this chat.', text);
+    await waitFor(function () { return stopped() || !here() || (!document.hidden && composerEl() && firstMatches(SEL.replyMsg).length); }, HZ_PAGE_MS);
+    if (!stopped() && here() && !his() && !there() && busy()) {
+      hzSay('Claude is still writing. Relay sends the human version when it has finished.', text);
+      for (var end = Date.now() + HZ_WAIT_MS; Date.now() < end && !stopped() && here() && !his() && busy();) await sleep(T ? 25 : 500);
+    }
+    if (stopped()) return;
+    if (!here() || !composerEl()) { hzSay('The chat it came from is not open here, so Relay sent nothing.', text); return; }
+    if (there()) { hzSay('It is already in this chat.'); return; }
+    if (his()) {
+      if (squeezed(readDraft()).indexOf(squeezed(msg)) < 0) setComposerText(readDraft() ? msg + '\n\n' + readDraft() : msg);
+      hzSay('You had your own words or files in the message box, so Relay did not send it. The human version is in the box with them.', text);
+      return;
+    }
+    if (!ours()) setComposerText(msg);
+    function ready() { return ours() && !files() && !busy() && here() && sendButton(); }
+    if (!(await waitFor(ready, HZ_BOX_MS)) || stopped() || !ready()) { hzSay('It is in the message box. Press Enter to send it.', text); return; }
+    ready().click();
+    if (await waitFor(there, HZ_SENT_MS)) hzSay('Sent.');
+    else hzSay(ours() ? 'It is in the message box. Press Enter to send it.'
+      : 'Relay pressed Send but cannot see the message in the chat. Look there before you send it again.', text);
   }
 
   function hzCard(ref, title, text, buttons, keep) {
@@ -2154,10 +2311,10 @@
     card.setAttribute('aria-label', title);
     var head = el('div', null, 'relay-human-head');
     head.appendChild(el('span', title, 'relay-human-title'));
-    head.appendChild(btn('Close', hzClose));
+    head.appendChild(btn('Close', function () { if (keep) hz.run++; hzClose(); }));      // a question's Close stops no sending
     var body = el('div', text, 'relay-human-text');    // text only: nothing from a page or a model is read as markup
     body.setAttribute('aria-live', 'polite');
-    if (keep) { body.tabIndex = 0; body.setAttribute('role', 'group'); body.setAttribute('aria-label', 'Text of the human version'); }   // a long one scrolls: keys must reach it
+    if (keep) { body.tabIndex = 0; body.setAttribute('role', 'group'); body.setAttribute('aria-label', title); }   // a long one scrolls: keys must reach it
     card.appendChild(head); card.appendChild(body); card.appendChild(credit());
     if (buttons.length) {
       var foot = el('div', null, 'relay-human-foot');
@@ -2169,22 +2326,18 @@
     hzPlace();
   }
 
-  // At the end of its answer. That answer is gone (another chat, scrolled out): the human version stays by the message
-  // box, a question goes.
+  // A question goes when its answer is gone (another chat, scrolled out); what is said about the human version (keep) stays.
   function hzPlace() {
-    var reply = hzFind(hz.ref);
-    if (!reply && !hz.keep) { hzClose(); return; }
-    hz.card.classList.toggle('relay-human-float', !reply);
-    hz.card.removeAttribute('style');
-    (reply || document.body).appendChild(hz.card);
-    hzAnchor();
+    if (!hz.keep && !hzFind(hz.ref)) { hzClose(); return; }
+    if (hz.card.isConnected) return;
+    document.body.appendChild(hz.card);
+    freeAnchor(hz.card);
   }
-
-  function hzAnchor() { if (hz.card && hz.card.classList.contains('relay-human-float')) freeAnchor(hz.card); }
 
   function hzClose() {
     if (hz.card) hz.card.remove();
-    hz.card = hz.ref = null;
+    if (hz.frame) hz.frame.removeAttribute('data-relay-hz');
+    hz.card = hz.ref = hz.look = hz.frame = null;
   }
 
   // Beside the composer: to its right when there is room, else just above it.
@@ -2315,7 +2468,7 @@
     else if (v === 'searching') list.appendChild(memLine('Searching...'));
     else if (v === 'none') list.appendChild(memLine('Nothing found'));
     else if (v === 'missing') list.appendChild(memLine('Relay Memory is not installed'));
-    else if (v === 'noserver') list.appendChild(memLine('The Relay server did not answer'));
+    else if (v === 'noserver') list.appendChild(memLine('Relay did not answer'));
     else if (v === 'down') {
       var line = memLine('Relay Memory is not running', 'relay-mem-down');
       var start = btn('Start it', function () {   // asks again; the server starts the page
@@ -2454,6 +2607,8 @@
   var sentTurns = {};
   var privateWords = Object.create(null);   // typed or shown in a temporary chat (memory only): never sent, wherever it shows later
   var privateEls = new WeakSet();
+  var carried = null;       // words from a temporary chat were put in an ordinary one: its chat id, '' while it is new
+  var unsent = null;        // those words as last seen in the new chat's box: the page may bring them back until they are sent
 
   function firstMatches(list) {
     for (var i = 0; i < list.length; i++) {
@@ -2520,11 +2675,17 @@
 
   function wasPrivate(s) { return !!privateWords[tight(s)] || !!privateWords['~' + letters(s)]; }
 
+  // The one test for "goes to no server and no disk": a temporary chat, or a chat its words were carried into.
+  function isPrivate() { return carried !== null || isTemporary(); }
+
   // In a temporary chat nothing is followed; what is typed or shown there is only remembered, to be refused later.
   function privatePage() {
-    if (!isTemporary()) return false;
-    remember(readDraft());
-    firstMatches(SEL.userMsg).forEach(function (u) { privateEls.add(u); remember(rawText(u)); });
+    if (!isPrivate()) return false;
+    var words = readDraft(), users = firstMatches(SEL.userMsg);
+    if (carried === '' && words) unsent = words;
+    else if (carried && unsent && users.some(function (u) { return sameWords(unsent, rawText(u)); })) unsent = null;
+    remember(words);
+    users.forEach(function (u) { privateEls.add(u); remember(rawText(u)); });
     typed = null; idle = null; turn = null;
     return true;
   }
@@ -2701,6 +2862,7 @@
     if (!f.chat || f.anchor === null || t.prompt !== f.anchor) return;
     if (wasPrivate(t.prompt) || t.users.some(function (u) { return privateEls.has(u); })) return;
     if (t.replies.some(hasBlockHead)) return;
+    if (L.isHuman(t.prompt)) return;       // Relay's own message (rule 297), not his
     // Either it is what was just in the box (a draft from the new-chat page only fits a chat with that one message),
     // or a chat already being watched changed under a stream (retry, edit).
     var typedHere = !!(f.sent && (f.sent.path === f.path || t.users.length === 1) && sameWords(f.sent.text, t.prompt));
@@ -2768,7 +2930,7 @@
 
   // Rule 70: every change of the draft restarts the wait. While it runs the chip shows only the loading line and
   // no call is made; one call goes out when the draft has been unchanged for settleMs.
-  var timer = null, qtimer = null, lateTimer = null, lateText = null, lateAsks = 0;
+  var timer = null, qtimer = null, lateTimer = null, lateText = null, lateAsks = 0, warmEnd = 0;
   // The box's text at the last noteChange. Text can come without an input event (a draft claude.ai puts back, dictated
   // speech, some pastes: 28 Dec 2026, no chip for any of them), so pollAttachments compares it too.
   var notedText = null;
@@ -2795,6 +2957,8 @@
     var c = composerEl();
     if (!c || !e.target || !(e.target === c || c.contains(e.target))) return;
     typedAt = Date.now();
+    lookHref();                        // typed before the next look at the address: the old chat's privacy must not decide
+    if (carried === '' && !readDraft() && !firstMatches(SEL.userMsg).length) carried = unsent = null;
     noteTyped(false);
     noteChange();
     followSoon();                      // the message box grows as he types
@@ -2829,6 +2993,7 @@
     polled = now;
     noteTyped(true);
     resumeIfReady();
+    if (state.serverPaused && state.prev && !state.awaiting && !state.busy && currentPick().model !== drawnModel) render();
     if (state.paused || !isChatPage()) return;
     checkReopen();                     // sending empties the box without an input event
     var sig, has;
@@ -2872,12 +3037,20 @@
     }
   }
 
-  var lastHref = null, lastPath = null;
+  var lastHref = null, lastPath = null, firstCheck = null;
+  function lookHref() {
+    var h = path() + '|' + location.search;
+    if (h !== lastHref) { lastHref = h; onUrlChange(); }
+  }
   async function onUrlChange() {
     state.seq++;      // a pick still on its way belongs to the old chat
+    var id = L.chatIdFromPath(path()) || '';
+    if (unsent && !id) carried = '';                  // back on the new chat page: they may still be in its box
+    else if (carried !== null && carried !== id) carried = carried ? null : id;      // '' to an id: the new chat got its own
+    if (ram.relayAwaiting && ram.relayAwaiting.chat !== id) delete ram.relayAwaiting;    // no way back to a temporary chat
     state.pick = null; state.msg = null; state.long = null; state.quiet = false; state.quietKey = null; state.convo = null; state.awaiting = null; state.notice = null;
     state.autoDone = false; state.suppressed = false; state.shownKey = null; state.prev = null; state.paused = false;
-    state.settling = false; state.quick = null; state.split = null; state.copied = false; state.offer = null; state.infoOpen = false;
+    state.settling = false; state.quick = null; state.split = null; state.copied = false; state.offer = null; state.infoOpen = false; state.unknown = false;
     clearTimeout(timer); clearTimeout(qtimer); clearTimeout(lateTimer); lateText = null; notedText = null;
     if (path() !== lastPath) state.closed = null;      // a new ?query alone keeps a dismissed box closed
     lastPath = path();
@@ -2886,6 +3059,7 @@
     render();
     if (!isChatPage()) return;
     if (await selfCheck()) {
+      await firstCheck;                // closed: known before anything of this page is shown
       await applyPending();
       await restoreAwaiting();
       if (L.chatIdFromPath(path())) { await refreshLong(); render(); }
@@ -2902,6 +3076,11 @@
     on(window, 'keydown', onMemoryKey, true);
     on(window, 'focus', function () { memCheck(false); });
     on(document, 'click', noteStop, { capture: true, passive: true });
+    on(document, 'selectionchange', function () {
+      clearTimeout(hz.timer);
+      if (hz.look) hz.timer = setTimeout(function () { if (hz.look) hz.look(); }, 80);
+    });
+    offs.push(hzClose);
     on(window, 'resize', onResize, { passive: true });
     try {                                      // Send to Claude from the Relay Free Chat page (free chat, 14 Dec 2026)
       if (chrome.runtime.onMessage) {
@@ -2926,7 +3105,10 @@
         place();
       });
     } catch (e) { /* no storage events here */ }
-    on(window, 'focus', function () { if (state.serverPaused || state.pick || state.split || state.long) checkPause(); });
+    on(window, 'focus', checkPause);
+    on(document, 'visibilitychange', function () { if (!document.hidden) checkPause(); });
+    every(function () { if (!document.hidden) checkPause(); }, PAUSE_POLL);
+    firstCheck = checkPause();
     on(window, 'scroll', function (e) {
       if (!(chip && e.target && e.target.nodeType === 1 && chip.contains(e.target))) followSoon();
     }, { passive: true, capture: true });
@@ -2938,10 +3120,7 @@
     on(window, 'pointercancel', endDock, { passive: true });
     memCheck(false);                   // is Relay Memory there? (the search dock; it needs no chip)
     lastHref = path() + '|' + location.search;
-    every(function () {
-      var h = path() + '|' + location.search;
-      if (h !== lastHref) { lastHref = h; onUrlChange(); }
-    }, 1000);
+    every(lookHref, 1000);
     every(onChange(learnPoll, function () { return turn; }), REPLY_POLL);
     every(onChange(hzSweep), REPLY_POLL);
     hzLoad();

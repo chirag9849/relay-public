@@ -170,9 +170,7 @@ class KeyBox : StackPanel
 
 partial class Wizard
 {
-    const string KeyPage = "https://platform.claude.com/keys/api-keys", BillingPage = "https://platform.claude.com/spending/billing";
     const string ClaudeChat = "https://claude.ai/new", ClaudeSettings = "https://claude.ai/settings/profile";
-    bool seenKeySteps;
     Button primaryButton;
     string Inviter { get { return isPublic ? "press **Copy details**, paste them into a chat with Claude and ask what to do." : "press **Copy details** and send them to the person who invited you."; } }
 
@@ -269,9 +267,8 @@ partial class Wizard
         title.VerticalAlignment = VerticalAlignment.Center;
         var logo = Ui.Drawing("RelayLogo", 76, 76); logo.VerticalAlignment = VerticalAlignment.Top; logo.Margin = new Thickness(0, 4, 0, 0);
         var need = Ui.Stack(Ui.T("What you need", 17, "Text", true));
-        var items = new List<string> { "**A Claude account.** The one you use on claude.ai or in the Claude app.", "**About 10 minutes.**" };
+        var items = new List<string> { "**A paid Claude plan** (Pro, Max, Team or Enterprise), the one you use on claude.ai. Relay runs on it and uses almost nothing.", "**About 10 minutes.**" };
         if (!isPublic) items.Insert(1, "**Your PIN,** from the person who invited you.");
-        items.Add("**An Anthropic key.** You do not have one? The next pages show you how to get it. It needs a card and 5 US dollars.");
         foreach (string s in items)
         {
             var tick = Ui.Tick("BlueLight", 13); tick.VerticalAlignment = VerticalAlignment.Top; tick.Margin = new Thickness(1, 5, 0, 0);
@@ -295,7 +292,7 @@ partial class Wizard
 
     void ShowPrepare()
     {
-        var p = new Page { Name = "prepare", Rail = isPublic ? "key" : "pin", Waiting = true, Primary = new Btn("primary", "One moment...", () => { }) };
+        var p = new Page { Name = "prepare", Rail = isPublic ? "plan" : "pin", Waiting = true, Primary = new Btn("primary", "One moment...", () => { }) };
         p.Body = Head("Getting your PC ready", "This takes a moment.");
         p.Body.Add(Ui.Card(Ui.Stack(Ui.T("Relay needs a free program called Python", 17, "Text", true),
             Ui.T("If your PC does not have it yet, it is installed now. That takes about 2 minutes.").At(0, 6),
@@ -336,8 +333,8 @@ partial class Wizard
         p.Body.Add(both); p.Body.Add(wrong);
         p.Body.Add(Ui.Card(Ui.Stack(Ui.T("Good to know", 16, "Text", true),
             Ui.T("Small letters are fine, and you can leave out the line in the middle. The PIN works on one PC only.").At(0, 6),
-            Ui.T("Relay asks its invite service about once an hour if your access is still on. It sends your invite number, a scrambled ID of this PC and a random number. The person who invited you can switch your access off.").At(0, 10),
-            Ui.T("Relay also shares numbers with that person: how often you use it, ratings and what you saved. **Never your words,** unless that person switches on message sharing. Relay then tells you first, and you can stop it.").At(0, 10))).At(0, 24));
+            Ui.T("About once an hour, Relay checks online that you may still use it. It sends your invite number, a code that stands for this PC, and a random number. The person who invited you can switch your access off.").At(0, 10),
+            Ui.T("Relay also shares numbers with that person: how often you use it and how much usage you saved. **Never your words.**").At(0, 10))).At(0, 24));
         Show(p);
     }
     /// The service's own sentence, as one short line and one next step. A third entry: only waiting helps.
@@ -363,55 +360,82 @@ partial class Wizard
         return new[] { "That did not work.", error };
     }
 
-    // ---------------------------------------------------------------- 3. Key
+    // ---------------------------------------------------------------- 3. The person's own Claude plan
 
-    static readonly string[] KeyTitles = { "Open the key page and sign in", "Add credit", "Make your key and copy it" };
-
-    /// Getting a key, one numbered step at a time.
-    void ShowKeyStep(int n)
+    /// Asked only while something is missing. The states and answers are the ones of Invoke-PlanStep in Relay-Common.ps1:
+    /// "" goes on (install, sign in, try again, yes), l = sign in with a paid or another account, s = finish later or
+    /// stop, r = look again: the page's timer sends it, so a step done outside this window is noticed by itself.
+    void ShowPlan(Msg d)
     {
-        seenKeySteps = true;
-        var p = new Page { Name = "key_step" + n, Rail = "key" };
-        p.Primary = new Btn("primary", n == 1 ? "Next" : n == 2 ? "Next" : "I copied my key", () => { if (n < 3) ShowKeyStep(n + 1); else ShowKey("key"); });
-        if (n > 1) p.Right.Add(new Btn("back", "Back", () => ShowKeyStep(n - 1)));
-        p.Left.Add(new Btn("have", "I already have a key", () => ShowKey("key")));
-        if (n == 1)
+        string state = d.S("state"), problem = d.S("error"), email = d.S("email"), why = d.S("why");
+        if (email != "" && !secrets.Contains(email)) secrets.Add(email);      // never in the details or a report
+        bool waiting = state == "waiting" || state == "installing";
+        var p = new Page { Name = "plan_" + state, Rail = "plan" };
+        string title, text; Btn main = null;
+        Btn later = new Btn("later", waiting ? "Stop" : "Finish later", () => Answer("s", "One moment..."));
+        Action go = () => Answer("", "One moment...");
+        switch (state)
         {
-            p.Body = Head("Get your key", "");
-            p.Body.Add(Ui.Card(Ui.Stack(Ui.T("What is a key?", 17, "Text", true),
-                Ui.T("It is like a password. With it, Relay can ask Anthropic, the company that makes Claude, which model fits your message.").At(0, 5),
-                Ui.T("You pay for it apart from your Claude plan: a few paise for each message. **Relay stops at Rs 300 a month.**").At(0, 6))).At(0, 0, 0, 20));
+            case "not_found":
+                title = "Claude Code is not on this PC yet."; main = new Btn("primary", "Install Claude Code", go);
+                text = "Relay works through Claude Code, a free program from the makers of Claude. **If Windows asks to allow the install, click Yes.**"; break;
+            case "old":
+                title = "Your Claude Code is too old for Relay."; main = new Btn("primary", "Install a new one", go);
+                text = "Press **Install a new one**. It takes a few minutes."; break;
+            case "signed_out":
+                title = "Claude Code is not signed in yet."; main = new Btn("primary", "Sign in to Claude", go);
+                text = "The Claude app and claude.ai in your browser do not sign in Claude Code, so you sign in once more. A window opens, then your browser. Relay never sees your password."; break;
+            case "not_plan":
+                title = "Relay needs a paid Claude plan."; main = new Btn("primary", "Sign in with my paid plan", () => Answer("l", "One moment..."));
+                text = "This Claude Code is signed in with a free account, or one that charges for each use. Sign in with a Pro, Max, Team or Enterprise account: Claude Code on this PC changes to it too. If your browser signs you in with the same free account, sign out on claude.ai first. If you finish later, Relay starts by itself once you have a paid plan."; break;
+            case "account":
+                title = "Is this the one with your paid plan?"; main = new Btn("primary", "Yes, use this account", go);
+                later = new Btn("other", "Use another account", () => Answer("l", "One moment..."));
+                text = "Relay will use **" + email + "**. If you use another account, Claude Code on this PC changes to it too."; break;
+            case "failed":
+                title = "Claude Code did not answer."; main = new Btn("primary", "Try again", go);
+                text = "Check your internet and press **Try again**."; break;
+            case "no_answer":
+                title = "Your Claude plan did not answer a test question."; main = new Btn("primary", "Try again", go);
+                text = (why == "" ? "" : "Claude said: " + why + ". ") + "Check your internet and press **Try again**."; break;
+            case "installing":
+                title = "Installing Claude Code..."; text = "This can take several minutes. A window may show how far it is. Press **Stop** to give up and finish later."; break;
+            default:
+                title = "Waiting for you to sign in..."; text = "Finish signing in: look for the black window and your browser. Press **Stop** to finish later."; break;
         }
-        else p.Body = Head("Get your key", n == 2 ? "A key works only when its account has credit." : "The key is shown only once, so copy it right away.");
-        p.Body.Add(Dots(n, 3));
-        string drawing = n == 1 ? "KeyStep1SignIn" : n == 2 ? "KeyStep2Credit" : "KeyStep3Create";
-        var words = Ui.Stack(Ui.T(KeyTitles[n - 1], 19, "Text", true)).At(24, 0);
-        if (n == 1)
+        p.Primary = main;
+        p.Right.Add(later);
+        p.Body = Head("Relay uses your Claude plan", "For each message you write, it asks Claude which model fits, using your own plan. On Claude Pro, 15,000 messages use about 1% of your week. You will run out of things to say first.");
+        var steps = Ui.Stack();
+        var names = new[] { "Claude Code", "Signed in", "Paid plan" };
+        bool signedIn = state == "not_plan" || state == "account" || state == "no_answer";
+        var done = new[] { state != "not_found" && state != "old" && state != "installing", signedIn, state == "account" || state == "no_answer" };
+        for (int i = 0; i < names.Length; i++)
         {
-            words.Children.Add(Ui.T("Press the button. A page opens in your browser. Sign in there with your email. No account yet? Make one there, it is free.").At(0, 8, 0, 14));
-            words.Children.Add(LinkButton("open_key", "Open the key page", KeyPage));
+            var mark = new Grid { Width = 24, Height = 24 };
+            if (done[i]) mark.Children.Add(Ui.Tick("Mint", 16));
+            else mark.Children.Add(new Border { Width = 10, Height = 10, CornerRadius = new CornerRadius(5), BorderBrush = Ui.Colour("LineStrong"), BorderThickness = new Thickness(2) });
+            var row = Ui.Columns("a 1", mark, Ui.T(names[i], 16, done[i] ? "Soft" : "Text").At(12, 0)).At(0, i == 0 ? 0 : 6);
+            AutomationProperties.SetName(row, names[i] + (done[i] ? ", done" : ", not yet"));
+            steps.Children.Add(row);
         }
-        else if (n == 2)
-        {
-            words.Children.Add(Ui.T("Open the billing page and press **Buy credits**. The smallest amount is 5 US dollars. That is enough to start.").At(0, 8, 0, 14));
-            words.Children.Add(LinkButton("open_billing", "Open the billing page", BillingPage));
-        }
-        else
-        {
-            words.Children.Add(Ui.T("Go back to the key page and press **Create key**. Do you see other choices first? Press **Somewhere else**.").At(0, 8, 0, 14));
-            words.Children.Add(LinkButton("open_key", "Open the key page", KeyPage));
-        }
-        var d = Ui.Drawing(drawing, 172); d.VerticalAlignment = VerticalAlignment.Top;
-        p.Body.Add(Ui.Columns("1.2 1", d, words));
-        if (n == 2) p.Body.Add(Ui.Panel("info", "", "You pay Anthropic, not Relay. The credit lasts one year and is not paid back. It is separate from your Claude plan.").At(0, 24));
-        if (n == 3)
-        {
-            var list = Ui.Stack(Ui.T("The page asks a few things", 16, "Text", true));
-            foreach (string s in new[] { "**Name:** type Relay.", "**Expires:** pick no end date, or one far away. Relay stops working on that day.", "**Anything else:** leave it as it is.", "**Copy** the long key. It starts with sk-ant. Then come back here." }) list.Children.Add(Ui.T(s).At(0, 7));
-            p.Body.Add(Ui.Card(list).At(0, 22));
-        }
+        p.Body.Add(Ui.Card(steps).At(0, 0, 0, 18));
+        if (problem != "") p.Body.Add(Ui.Panel("warn", "That did not work.", problem).At(0, 0, 0, 18));
+        p.Body.Add(Ui.Panel("warn", title, text).At(0, 0, 0, 18));
+        p.Body.Add(Ui.Card(Ui.Stack(Ui.T("Good to know", 16, "Text", true),
+            Ui.T("Claude Code needs a paid Claude plan (Pro, Max, Team or Enterprise). Choosing a model uses a little of that plan.").At(0, 6),
+            Ui.T("When your plan reaches its limit, Relay still suggests a model, only less cleverly, until the limit starts again. **Nothing is charged.**").At(0, 8),
+            Ui.T("To choose a model, Relay sends your message to Claude on your own plan.").At(0, 8))).At(0, 0, 0, 18));
+        p.Body.Add(LinkButton("claude_app", "Get the Claude app too (an extra)", "https://claude.ai/claude-code/desktop-download?platform=win"));
         Show(p);
+        planSeen = state + problem + email;
+        if (state == "account" || state == "no_answer") return;              // only the person decides these
+        watch = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };      // stopped with every other page
+        watch.Tick += (s, e) => { if (asking && !polling) { polling = true; asking = false; inst.Send("r"); } };
+        watch.Start();
     }
+    string planSeen = "", held;          // held: a button pressed while a "look again" was on its way
+    bool polling;
     Button LinkButton(string name, string text, string url)
     {
         var b = Ui.Button(new Btn(name, text, () => Open(url)), "Secondary");
@@ -426,89 +450,12 @@ partial class Wizard
         return r;
     }
 
-    static string KeyShape(string k)
-    {
-        if (k == "") return "Paste your key here first.";
-        if (!k.StartsWith("sk-ant", StringComparison.Ordinal) || k.Length < 8 || k[6] != '-') return "This is not an Anthropic key. The key starts with sk-ant. Copy it again on the key page. Nothing was sent.";
-        return "";
-    }
-    KeyBox NewKeyBox() { return new KeyBox("Your Anthropic key", "Paste it here. It starts with sk-ant", Paste); }
-
-    void ShowKey(string name)
-    {
-        var box = NewKeyBox();
-        var p = new Page { Name = name, Rail = "key", Key = box };
-        Action test = () => { string k = box.Value, w = KeyShape(k); if (w != "") box.Wrong(w); else AnswerSecret(k, "Testing your key..."); };
-        box.Entered = test;
-        p.Primary = new Btn("primary", "Test my key", test);
-        p.Left.Add(new Btn("steps", "Show me how to get a key", () => ShowKeyStep(1)));
-        p.Body = Head("Paste your key", "Relay tests it with one tiny question. That costs almost nothing.");
-        p.Body.Add(box);
-        p.Body.Add(Ui.Card(Ui.Stack(Ui.T("Where your key goes", 16, "Text", true),
-            Ui.T("Relay saves it on this PC, for your Windows account. It is sent only to Anthropic.").At(0, 6),
-            Ui.T("To choose a model, Relay sends your message to Anthropic with this key. Anthropic also runs Claude.").At(0, 8))).At(0, 26));
-        Show(p);
-    }
-
-    /// Anthropic did not say yes: what is wrong, and one next step.
-    void ShowKeyProblem(string id, string reason)
-    {
-        var p = new Page { Name = id == "key_unreachable" && reason != "" ? id + "_" + reason : id, Rail = "key" };
-        if (id == "key_refused")
-        {
-            var box = NewKeyBox();
-            Action again = () => { string k = box.Value, w = KeyShape(k); if (w != "") box.Wrong(w); else { newKey = k; Answer("", "Testing your key..."); } };
-            box.Entered = again; p.Key = box;
-            p.Primary = new Btn("primary", "Test my key", again);
-            p.Left.Add(new Btn("steps", "Open the key page", () => Open(KeyPage)));
-            p.Body = Head("This key does not work", "");
-            p.Body.Add(Ui.Panel("bad", "Anthropic does not know this key.", "Maybe a part of it is missing, or it was deleted. Copy the whole key again. If you cannot see it any more, make a new one on the key page.").At(0, 0, 0, 24));
-            p.Body.Add(box);
-        }
-        else if (id == "key_unreachable")
-        {
-            p.Primary = new Btn("primary", "Test again", () => Answer("", "Testing your key..."));
-            p.Right.Add(new Btn("save", "Save it and go on", () => Answer("s", "One moment...")));
-            p.Body = Head("The key could not be tested", "");
-            if (reason == "busy") p.Body.Add(Ui.Panel("warn", "Anthropic is busy right now.", "Your key is not the problem. Wait a minute, then press Test again."));
-            else if (reason == "offline") p.Body.Add(Ui.Panel("warn", "Your PC could not reach Anthropic.", "Check that your internet works, then press Test again."));
-            else p.Body.Add(Ui.Panel("warn", "Anthropic gave an answer that Relay does not know.", "This is most likely not your key. Wait a minute, then press Test again."));
-            p.Body.Add(Ui.Card(Ui.Stack(Ui.T("Still no luck?", 16, "Text", true), Ui.T("Press **Save it and go on**. Relay is installed with this key, and you can test it later in **Check Relay** in the Start menu.").At(0, 6))).At(0, 18));
-        }
-        else
-        {
-            bool saved = id == "key_saved_nocredit";
-            p.Primary = new Btn("primary", "Test again", () => Answer("", "Testing your key..."));
-            p.Right.Add(new Btn("other", "Use another key", () => ShowOtherKey(id)));
-            p.Body = Head("The key is right, but it has no credit", "");
-            p.Body.Add(Ui.Panel("warn", saved ? "The key saved on this PC has no credit left." : "Your Anthropic account has no credit yet.", "Without credit Anthropic does not answer. Add credit, then press **Test again**. You do not have to paste the key again."));
-            var words = Ui.Stack(Ui.T("Add credit", 19, "Text", true), Ui.T("Press **Buy credits** on the billing page. The smallest amount is 5 US dollars. It can take a minute until it counts.").At(0, 8, 0, 14), LinkButton("open_billing", "Open the billing page", BillingPage)).At(24, 0);
-            var d = Ui.Drawing("KeyStep2Credit", 172); d.VerticalAlignment = VerticalAlignment.Top;
-            p.Body.Add(Ui.Columns("1.2 1", d, words).At(0, 24));
-        }
-        Show(p);
-    }
-    /// The question that waits takes "n" for another key and then asks for it.
-    void ShowOtherKey(string from)
-    {
-        var box = NewKeyBox();
-        var p = new Page { Name = "key_other", Rail = "key", Key = box };
-        Action test = () => { string k = box.Value, w = KeyShape(k); if (w != "") box.Wrong(w); else { newKey = k; Answer("n", "Testing your key..."); } };
-        box.Entered = test;
-        p.Primary = new Btn("primary", "Test my key", test);
-        p.Right.Add(new Btn("back", "Back", () => ShowKeyProblem(from, "")));
-        p.Left.Add(new Btn("steps", "Open the key page", () => Open(KeyPage)));
-        p.Body = Head("Use another key", "Its account needs credit too.");
-        p.Body.Add(box);
-        Show(p);
-    }
-
     // ---------------------------------------------------------------- 4. Choices
 
     static readonly string[][] Parts =
     {
         new[] { "code", "Claude Code", "Relay's advice in the Code tab." },
-        new[] { "extras", "Helpers for Claude Code", "Four small helpers, two skills and Relay's rules." },
+        new[] { "extras", "Helpers for Claude Code", "Four small helpers, two skills and some working notes for Claude." },
         new[] { "desk", "Claude desktop app", "Relay's advice in the Chat tab of the app." },
         new[] { "browser", "Browser", "Relay's advice on claude.ai in Brave, Chrome or Edge." }
     };
@@ -517,8 +464,8 @@ partial class Wizard
     // claude-mem's three tiers. Which one fits this PC is decided by the installer (Get-PcSize) and comes with the plan.
     static readonly string[][] Tiers =
     {
-        new[] { "full", "Full memory", "Also finds by meaning. About 1 GB of memory." },
-        new[] { "light", "Light memory", "About 40% less memory, a third fewer Claude calls." },
+        new[] { "full", "Full memory", "Finds old notes even if you use other words. Uses about 1 GB of your PC's memory." },
+        new[] { "light", "Light memory", "Uses about 40% less of your PC's memory, and asks Claude less often." },
         new[] { "off", "No memory", "Not installed. Relay works the same." }
     };
     static string TierName(string id) { return Tiers.First(t => t[0] == id)[1]; }
@@ -588,7 +535,7 @@ partial class Wizard
         var card = Ui.Card(inside).At(0, 14);
         card.Padding = new Thickness(20, 18, 10, 2);
 
-        var why = Ui.Stack(Ui.T("Relay everywhere you use Claude, and the free extra tools it works well with. **Best for most people.** Next: free models with one free key, which you can skip."),
+        var why = Ui.Stack(Ui.T("Installs Relay everywhere you use Claude, plus some free tools that work well with it. **Best for most people.** Next: free models with one free key, which you can skip."),
             Ui.T(memory).At(0, 8)).At(0, 4);
         var easy = new RadioButton { GroupName = "how", Tag = "recommended", Content = Ui.Stack(Ui.T("Recommended", 18, "Text", true), why) };
         var own = new RadioButton { GroupName = "how", Tag = "custom", Margin = new Thickness(0, 14, 0, 0), Content = Ui.Stack(Ui.T("Let me choose", 18, "Text", true), Ui.T("Pick the parts and free models yourself.").At(0, 4)) };
@@ -716,9 +663,9 @@ partial class Wizard
 
     static readonly Dictionary<string, string> Plain = new Dictionary<string, string>
     {
-        { "python", "Get Python" }, { "key", "Save your key" }, { "freemodels", "Turn on free models" },
+        { "python", "Get Python" }, { "plan", "Set up your Claude plan" }, { "freemodels", "Turn on free models" },
         { "copy", "Copy Relay to this PC" }, { "shortcuts", "Make the Relay icon" }, { "settings", "Connect Relay to Claude Code" }, { "agents", "Add four small helpers" },
-        { "claudemd", "Add Relay's working rules" }, { "skills", "Add two skills" }, { "tools", "Get the free extra tools" }, { "start", "Start Relay" }
+        { "claudemd", "Tell Claude how to work with Relay" }, { "skills", "Add two skills" }, { "tools", "Get the free extra tools" }, { "start", "Start Relay" }
     };
     StackPanel rows;
     TextBox details;
@@ -908,7 +855,7 @@ partial class Wizard
     {
         var p = new Page { Name = server ? "ext_look" : "ext_look_ask", Rail = "browser" };
         p.Left.Add(Later(() => Answer("l", "One moment...")));
-        string look = "It shows just above the box where you type. The yellow words are Relay's pick.";
+        string look = "It shows just above the box where you type. The yellow words are the model Relay suggests.";
         if (server)
         {
             p.Primary = new Btn("primary", "Look again", () => { Answer("", "Looking for Relay..."); ShowBrowserWait(); });
@@ -1007,14 +954,21 @@ partial class Wizard
     {
         Ui.Root = Root;
         string target = m.S("target");
-        var head = Ui.Stack(Ui.T("Relay is installed", 42, "Text", true), Ui.T("You are finished. You can close this window.", 20, "GreenSoft").At(0, 2)).At(30, 0);
+        // "finished" only when the plan answered a test question
+        var plan = m.Items("checks").FirstOrDefault(c => c.S("id") == "plan" && c.S("status") == "NOT YET");
+        string note = plan == null ? "" : plan.S("note");
+        string say = plan == null ? "You are finished. You can close this window."
+            : note.Contains("paid Claude plan") ? "Relay needs a paid Claude plan. It starts by itself once you have one."
+            : note.ToLower().Contains("not signed in") || note.Contains("not on this PC") ? "Sign in to Claude to start. Relay starts by itself once you do."
+            : note;
+        var head = Ui.Stack(Ui.T("Relay is installed", 42, "Text", true), Ui.T(say, 20, "GreenSoft").At(0, 2)).At(30, 0);
         head.VerticalAlignment = VerticalAlignment.Center;
         var how = Ui.Stack(Ui.T("How to use it", 18, "Text", true));
         var lines = new List<string>
         {
             m.B("claude_open") ? "**Close Claude fully and open it again.** Right-click its icon at the bottom right of the screen, next to the clock, and choose Quit." : "**Open Claude,** in the app or on claude.ai.",
             "**Write a message** as you always do.",
-            "**Look for Relay's pick.** It says which model fits: Haiku, Sonnet or Opus."
+            "**Look for Relay's advice.** It says which model to use: Haiku, Sonnet or Opus."
         };
         for (int i = 0; i < lines.Count; i++) how.Children.Add(Ui.Numbered(i + 1, Ui.T(lines[i], 16, "GreenSoft"), "GreenBg", "GreenLine").At(0, 14));
         if (!partsOff.Contains("browser") || !partsOff.Contains("desk")) how.Children.Add(Ui.T("**Humanize:** click it under a Claude answer and your own ChatGPT makes it sound human.", 16, "GreenSoft").At(0, 16));
@@ -1025,7 +979,7 @@ partial class Wizard
         UIElement cards = Ui.Card(seen && left.Count == 0 ? Ui.Columns("1 a", how, Ui.Drawing("ClaudeLabel", 186, 345).At(28, 0)) : (UIElement)how, "GreenCard", "GreenLine", 24);
         if (left.Count > 0)
         {
-            var list = Ui.Stack(Ui.T("When you have time", 18, "Text", true), Ui.T("Relay works already. These make it better.", 15, "GreenSoft").At(0, 3));
+            var list = Ui.Stack(Ui.T("When you have time", 18, "Text", true), Ui.T(plan == null ? "Relay works already. These make it better." : "Do these to finish.", 15, "GreenSoft").At(0, 3));
             foreach (var x in left) list.Children.Add(Ui.Columns("a 1", new Border { Width = 8, Height = 8, CornerRadius = new CornerRadius(4), Background = Ui.Colour("GreenSoft"), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(2, 8, 0, 0) },
                 Ui.Stack(Ui.T(x[0], 16, "Text", true), Ui.T(x[1], 15, "GreenSoft")).At(12, 0)).At(0, 11));
             list.Children.Add(Ui.T("**Check Relay** in the Start menu helps you with each of these.", 15, "GreenSoft").At(0, 14));
@@ -1040,10 +994,13 @@ partial class Wizard
         bool tour = !update && !(partsOff.Contains("browser") && partsOff.Contains("desk")) && !m.Items("checks").Any(c => c.S("id") == "server" && c.S("status") != "OK");
         var open = Ui.Button(new Btn("open_relay", "Open Relay", () => OpenRelay(target)), tour ? "EndSecondary" : "EndPrimary");
         var close = Ui.Button(new Btn("close", "Close", Close), "EndSecondary");
-        if (!tour) { close.IsDefault = true; ShowFull("done", "GreenBg", body, open, close); return; }
-        var take = Ui.Button(new Btn("tour", "Take the tour", () => Open("http://127.0.0.1:8765/tour")), "EndPrimary");
-        take.IsDefault = true;
-        ShowFull("done", "GreenBg", body, take, open, close);
+        var buttons = new List<Button>();
+        if (plan != null) buttons.Add(Ui.Button(new Btn("finish_plan", "Finish the Claude step", () => FinishPlan(target)), "EndPrimary"));
+        if (tour) buttons.Add(Ui.Button(new Btn("tour", "Take the tour", () => Open("http://127.0.0.1:" + (m.Has("port") ? m.N("port") : 8765) + "/tour")), plan == null ? "EndPrimary" : "EndSecondary"));
+        if (!tour) open = Ui.Button(new Btn("open_relay", "Open Relay", () => OpenRelay(target)), plan == null ? "EndPrimary" : "EndSecondary");
+        buttons.Add(open); buttons.Add(close);
+        if (buttons.Count > 2) buttons[0].IsDefault = true; else close.IsDefault = true;
+        ShowFull("done", "GreenBg", body, buttons.ToArray());
     }
 
     /// What is not done yet, in plain words: name and next step. Nothing here changes the verdict.
@@ -1055,7 +1012,7 @@ partial class Wizard
             string id = c.S("id"), status = c.S("status");
             if (status == "OK" || status == "") continue;
             string[] x;
-            if (id == "key") x = new[] { "Test your key", "Your key is saved but was not tested. Do it when you are online." };
+            if (id == "plan") x = new[] { "Set up your Claude plan", c.S("note") + " " + c.S("fix") };
             else if (id == "extension") x = new[] { "Add Relay to your browser", "Then its advice shows on claude.ai too." };
             else if (id == "profile") x = new[] { "Tell Claude about Relay", "Paste Relay's short text into your Claude settings." };
             else if (id == "tools" || id == "plugins" || id == "claudecode") x = new[] { "Get the free extra tools", "Some are missing. Open this setup file again to install them." };
@@ -1064,6 +1021,15 @@ partial class Wizard
             if (!all.Any(a => a[0] == x[0])) all.Add(x);
         }
         return all;
+    }
+
+    /// Check Relay's plan step, in a window of its own.
+    void FinishPlan(string target)
+    {
+        string args = "-NoProfile -ExecutionPolicy Bypass -NoExit -File \"" + target + "\\Check-Relay.ps1\" -Only plan";
+        if (script != null) { script.Opened.Add(args); return; }
+        try { System.Diagnostics.Process.Start("powershell.exe", args); }
+        catch (Exception) { Notice("That did not open. Open Check Relay in the Start menu."); }
     }
 
     void OpenRelay(string target)
@@ -1117,15 +1083,11 @@ partial class Wizard
             what = known ? w[0] + " " + nothing : words ? pinError + " " + nothing : "The PIN could not be checked. " + nothing;
             todo = !known ? "Press **Try again**. If it stops again, " + Inviter : w.Length > 2 ? w[1] + " You can close this window and open this file again then." : w[1] + " Then press **Try again**.";
         }
-        else if (step == "key")
-        {
-            what = "The setup stopped at the key. Relay needs one to work.";
-            todo = "Press **Try again**. The setup takes you back to the key.";
-        }
         else if (block.Count > 0 && why == "")
         {
-            what = "This does not work yet: " + string.Join(", ", block.Select(c => c.S("label"))) + ".";
-            if (block.Any(c => c.S("id") == "server")) todo = "Restart your PC, then open this setup file again. If it stops again, " + Inviter;
+            what = "This does not work yet. " + string.Join(" ", block.Select(c => c.S("label") + ": " + c.S("note")));
+            // a restart does not help when someone else holds Relay's port
+            if (block.Any(c => c.S("id") == "server" && !c.S("note").StartsWith("Another "))) todo = "Restart your PC, then open this setup file again. If it stops again, " + Inviter;
         }
         var head = Ui.Stack(Ui.T(title, 38, "Text", true), Ui.T(under, 19, "RedSoft").At(0, 4)).At(30, 0);
         head.VerticalAlignment = VerticalAlignment.Center;
@@ -1170,13 +1132,12 @@ partial class Wizard
             text = "Relay is already installed. Only the browser and the Claude settings are left. You can do them any time with **Check Relay** in the Start menu.";
         }
         else if (update) text = Copying() ? "The update is not finished. If you stop now, Relay starts again, but parts of it are still the old version." : "The update has changed nothing yet. If you stop now, Relay keeps working as before.";
-        else if (done.Contains("key") && !asking) text = "Relay is still being installed. If you stop now, it does not work yet.";
+        else if (done.Contains("plan") && !asking) text = "Relay is still being installed. If you stop now, it does not work yet.";
         else text = "Relay is not installed yet.";
         if (update && !StartedRelay()) keep = "To finish the update, open this file again.";
         else if (!StartedRelay())
         {
             if (done.Contains("copy")) keep = "What is done so far is kept.";
-            else if (done.Contains("key")) keep = isPublic ? "Your key is saved." : "Your PIN and your key are saved. You do not need them again.";
             else if (done.Contains("activate") && !isPublic) keep = "Your PIN is saved. You do not need it again.";
             keep = (keep == "" ? "" : keep + " ") + "To go on later, open this file again.";
         }

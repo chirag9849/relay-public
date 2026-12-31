@@ -96,7 +96,8 @@ def breathe():
 
 # ------------------------------------------------------------------ files already read
 # One row per transcript: what parse_file got from it (numbers only), good while the file's size and time and this
-# code stay the same. Any trouble with the cache just means the file is read again.
+# code stay the same. Any trouble with the cache just means the file is read again, so it holds nothing that cannot
+# be computed again.
 CACHE_NAME = "savings_cache.db"
 REQUEST = ("t", "fam", "model", "c5", "c1", "cr", "ctx", "out", "think", "effort", "p")   # as _parse builds them
 CODE = hashlib.sha256(b"".join(Path(__file__).with_name(n).read_bytes()
@@ -105,19 +106,33 @@ _db = None
 _saved = 0.0
 
 
+def _open(path):
+    """The cache, ready to use, or None for this run. A damaged file is put aside as .damaged and started again."""
+    for _ in range(2):
+        db = None
+        try:
+            db = sqlite3.connect(path, timeout=5)
+            db.execute("CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, key TEXT, got TEXT)")
+            # reads every page: damage past the table list would otherwise only fail row by row, on every run
+            if db.execute("PRAGMA quick_check").fetchone()[0] == "ok":
+                return db
+        except sqlite3.Error as e:
+            if type(e) is not sqlite3.DatabaseError:        # locked, disk full and the like are not damage
+                if db:
+                    db.close()
+                return None
+        db.close()
+        try:
+            os.replace(path, "%s.damaged" % path)
+        except OSError:
+            return None
+
+
 @contextlib.contextmanager
 def remember(path):
     """While open, parse_file does not read a file again that has not changed since the last run."""
     global _db
-    try:
-        _db = sqlite3.connect(path, timeout=5)
-        _db.execute("CREATE TABLE IF NOT EXISTS files (path TEXT PRIMARY KEY, key TEXT, got TEXT)")
-    except sqlite3.Error:          # damaged: start again next run
-        if _db:
-            _db.close()
-        _db = None
-        with contextlib.suppress(OSError):
-            os.remove(path)
+    _db = _open(path)
     try:
         yield
     finally:

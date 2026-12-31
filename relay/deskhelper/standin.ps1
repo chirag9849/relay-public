@@ -17,7 +17,7 @@ Chat capture stand-in (-Chat, tests of ChatCapture.ps1; the shape ChatCapture.ps
   like a thinking or tool block inside the last reply), status <text> / statusopen <text> (the thinking line, folded or
   unfolded, at the top of the last reply), file <name> (a file tile in the last message), bar (the row of buttons at the end of the
   last reply, scrolled into view), scroll top|end, stop on|off (the Stop button), url <address>, private on|off (a
-  button named "Incognito chat"). cmd.txt "done" still adds Copy and Retry below the messages. Nothing is ever typed.
+  button named "Incognito chat"), select <text> (with -SidePage: what is selected on the page; nothing for no selection). cmd.txt "done" still adds Copy and Retry below the messages. Nothing is ever typed.
 Run with: powershell -STA -File standin.ps1 -Dir <dir> [-Missing Sonnet] [-Flat] [-KeepOpen] [-NoActivate] [-Invisible]
           [-Fable (the menu also has Fable)] [-OnFable (and the chat starts on it)]
           [-Messages N -MessageChars C] [-Width W] [-Height H] [-Chat [-Url <address>]]
@@ -37,7 +37,9 @@ param(
     [string]$Paste = '',     # "120 lines|first preview line": a pasted-block thumbnail
     [switch]$SidePage,       # a second page (Document) beside the app's own, as its browser pane: 40,000 characters and a file tile over the chat's column
     [switch]$Stop,           # a "Stop" button beside the box, as while Claude answers; cmd.txt "stopgone" / "stopback" / "focusbox|focusstop|focusplain|focusmenu|focusdialog|focussheet|focussearch": where it says the keyboard is; "stopother": the same button becomes "Stop dictation"; "busy" / "idle": the text "Claude is responding"; "stopswap": 12 new Stop buttons, one each 75 ms; "boxswap": a new message box; "chatswap": a new row with a new box, its Stop 150 ms later
+    [switch]$Split,          # with -Stop: a second chat right of the first, as in the app's split view: its own box and Stop. The verbs above with a 2 (stopgone2, stopback2, idle2, focusbox2, focusstop2, focusplain2) are for it; focusplain0: a button of neither chat; "draft2": Send in Stop's place and the sign; "wide<n>": the first chat is n wide; "close2" / "open2"
     [switch]$ReadOnlyBox,    # the box refuses SetValue (tests the copy fallback of "Add to my message")
+    [switch]$Send,           # with -Chat: a "Send message" button beside the box, usable while the box has words: it empties the box and shows them as his message (standin.json: sends, sent)
     [switch]$NoTabs,         # the app layout seen 28 Nov: no Claude / Code radio buttons, the Code tab box is "Prompt"
     [int]$Left = 120,        # window position (placement tests move the composer near a screen edge)
     [int]$Top = 120,
@@ -154,6 +156,7 @@ public class RawText : TextBlock
 public class DocBox : Border
 {
     public string Url = "";
+    public TextBox Sel;      // its selection is the page's
     protected override AutomationPeer OnCreateAutomationPeer() { return new DocBoxPeer(this); }
 }
 
@@ -168,6 +171,7 @@ public class DocBoxPeer : FrameworkElementAutomationPeer, IValueProvider
     public override object GetPattern(PatternInterface pi)
     {
         if (pi == PatternInterface.Value) return this;
+        if (pi == PatternInterface.Text && d.Sel != null) return new TextBoxAutomationPeer(d.Sel).GetPattern(pi);
         return base.GetPattern(pi);
     }
     public string Value { get { return d.Url; } }
@@ -188,6 +192,11 @@ public class KeyBtn : Button
     protected override AutomationPeer OnCreateAutomationPeer() { return new KeyPeer(this); }
     class KeyPeer : ButtonAutomationPeer { public KeyPeer(Button o) : base(o) { } protected override bool HasKeyboardFocusCore() { return StandIn.Focus == ((KeyBtn)Owner).Key; } }
 }
+public class SendBtn : Button
+{
+    protected override AutomationPeer OnCreateAutomationPeer() { return new SendPeer(this); }
+    class SendPeer : ButtonAutomationPeer { public SendPeer(Button o) : base(o) { } protected override bool IsEnabledCore() { StandIn.Raced(); return base.IsEnabledCore(); } }
+}
 // A menu or a dialog of the page, with one button in it.
 public class KindPanel : StackPanel
 {
@@ -201,10 +210,10 @@ public class KindPanel : StackPanel
 public class StandIn
 {
     public static string Focus = "box";
-    static int stopPresses = 0, stopBack = 0;      // stopBack: the tick count when Stop last came back
-    static Button NewStop()
+    static int stopPresses = 0, stopPresses2 = 0, stopBack = 0;      // stopBack: the tick count when Stop last came back
+    static Button NewStop(string key = "stop")
     {
-        Button b = new KeyBtn(); b.Content = "Stop"; SetName(b, "Stop"); b.Click += delegate { stopPresses++; }; b.Width = 35; b.Height = 35;
+        Button b = new KeyBtn { Key = key }; b.Content = "Stop"; SetName(b, "Stop"); b.Click += delegate { if (key == "stop") stopPresses++; else stopPresses2++; }; b.Width = 35; b.Height = 35;
         return b;
     }
     public static string dir;
@@ -215,14 +224,25 @@ public class StandIn
     static ExpBtn modelBtn, moreBtn, effortBtn;
     static StackPanel menu, morePanel, effortPanel, conv;
     static ScrollViewer sv;
-    static KindPanel bar;
+    static KindPanel bar, chat2;      // chat2: the second chat (-Split)
+    static Grid chats;
     static ChatMsg proText;      // the text of a project's answer
     static string lastCmd = "";
     static string model = "Opus 5.5", effort = "High";
     static int keys = 0, clicks = 0, deact = 0;
     static string tab = "chat";
     static string lastDraft = "", lastTab = "", lastJson = "", lastChat = "";
-    public static bool SidePage, Stop;
+    public static bool SidePage, Stop, Split, Send;
+    static int sends = 0; static string sent = "";
+    // "race <address or words>": what he does in the moment between the helper's look at the chat and its press on Send
+    static string Race = "";
+    public static void Raced()
+    {
+        if (Race == "" || box.Text == "") return;
+        string r = Race; Race = "";
+        if (r.StartsWith("https:")) doc.Url = r; else box.Text += r;
+    }
+    static TextBox sel = new TextBox { AcceptsReturn = true };
     public static bool Chat;
     public static string ChatUrl = "";
     public static int WinWidth = 760, WinHeight = 640;
@@ -262,6 +282,13 @@ public class StandIn
         bar = new KindPanel(AutomationControlType.ToolBar, ""); SetName(bar, "Message actions"); bar.Orientation = Orientation.Horizontal;
         foreach (string n in new string[] { "Copy", "Give positive feedback", "Give negative feedback", "Retry" }) bar.Children.Add(Btn(n));
         return bar;
+    }
+
+    static string Place(Button b, string next)      // where it is on the screen, then the next one's place
+    {
+        if (PresentationSource.FromVisual(b) == null) return next;
+        Point t = b.PointToScreen(new Point(0, 0)), e = b.PointToScreen(new Point(b.ActualWidth, b.ActualHeight));
+        return (int)t.X + "," + (int)t.Y + "," + (int)(e.X - t.X) + "," + (int)(e.Y - t.Y) + (next == "" ? "" : "," + next);
     }
 
     static string BarRect()      // up to its last button; in a project the answer's text
@@ -342,7 +369,9 @@ public class StandIn
         else if (verb == "scroll") { if (arg == "top") sv.ScrollToTop(); else sv.ScrollToEnd(); }
         else if (verb == "stop") Shown(stopBtn, arg != "off");
         else if (verb == "url") { if (doc != null) doc.Url = arg; }
+        else if (verb == "race") Race = arg;
         else if (verb == "private") Shown(incognitoBtn, arg == "on");
+        else if (verb == "select") { sel.Text = arg; sel.SelectAll(); }
     }
 
     static void SetName(DependencyObject d, string n) { AutomationProperties.SetName(d, n); }
@@ -407,13 +436,22 @@ public class StandIn
         StackPanel root = new StackPanel();
         if (SidePage)
         {
-            DocBox page = new DocBox(); page.Child = root;
+            DocBox page = new DocBox(); page.Child = root; page.Sel = sel;
             StackPanel other = new StackPanel(); other.VerticalAlignment = VerticalAlignment.Top;
             other.Children.Add(Tb(new string('s', 40000)));
             other.Children.Add(Tb("other.pdf")); other.Children.Add(Btn("Remove other.pdf"));
             DocBox side = new DocBox(); side.Child = other;
             Grid both = new Grid(); both.Children.Add(page); both.Children.Add(side);
             win.Content = both;
+        }
+        else if (Split)
+        {
+            KindPanel first = new KindPanel(AutomationControlType.Group, ""); first.Children.Add(root);
+            chat2 = new KindPanel(AutomationControlType.Group, "");
+            chats = new Grid(); chats.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(760) }); chats.ColumnDefinitions.Add(new ColumnDefinition());
+            Grid.SetColumn(chat2, 1); chats.Children.Add(first); chats.Children.Add(chat2);
+            chats.Children.Add(new KeyBtn { Key = "plain0", Content = "of neither chat", VerticalAlignment = VerticalAlignment.Bottom });
+            win.Content = chats;
         }
         else win.Content = root;
 
@@ -484,14 +522,24 @@ public class StandIn
         modelBtn = new ExpBtn(); modelBtn.Width = 200;
         menu = new StackPanel(); menu.Visibility = Visibility.Collapsed;
         modelBtn.Target = menu;
+        KindPanel row2 = new KindPanel(AutomationControlType.Group, "");
         StackPanel row = Stop ? new KindPanel(AutomationControlType.Group, "") : new StackPanel(); row.Orientation = Orientation.Horizontal;      // with Stop: a group round the box, as in the app
         row.Children.Add(box);
         if (Stop) root.LayoutUpdated += delegate      // else UI Automation shows a new button up to 0.7 s late
         {
-            foreach (UIElement u in new UIElement[] { win, row }) { AutomationPeer e = UIElementAutomationPeer.FromElement(u); if (e != null) e.ResetChildrenCache(); }
+            foreach (UIElement u in Split ? new UIElement[] { win, row, chats.Children[0], chat2, row2 } : new UIElement[] { win, row }) { AutomationPeer e = UIElementAutomationPeer.FromElement(u); if (e != null) e.ResetChildrenCache(); }
         };
         Button boxStop = NewStop();
-        TextBlock busySign = Tb("Claude is responding");
+        TextBlock busySign = Tb("Claude is responding"), busySign2 = Tb("Claude is responding");
+        Button boxStop2 = NewStop("stop2"), send2 = Btn("Send");
+        send2.Width = send2.Height = 35;
+        TextBox box2 = new PromptBox { Key = "box2", Width = 400, Height = 60 }; SetName(box2, AutomationProperties.GetName(box));
+        if (Split)
+        {
+            box2.Margin = new Thickness(20, 0, 0, 0);
+            row2.Orientation = Orientation.Horizontal; row2.Children.Add(box2); if (Stop) row2.Children.Add(boxStop2);
+            chat2.Children.Add(new Border { Height = 220 }); chat2.Children.Add(row2); chat2.Children.Add(new KeyBtn { Key = "plain2", Content = "plain" });
+        }
         Button dictation = Btn("Dictate"); dictation.Width = 28;
         if (Stop)
         {
@@ -501,6 +549,12 @@ public class StandIn
         }
         row.Children.Add(modelBtn);
         root.Children.Add(row);
+        if (Send)
+        {
+            Button send = new SendBtn(); send.Content = "Send message"; SetName(send, "Send message"); send.Width = 60; send.IsEnabled = false; row.Children.Insert(1, send); box.Width = 460;
+            box.TextChanged += delegate { send.IsEnabled = box.Text.Trim() != ""; };
+            send.Click += delegate { sends++; sent = box.Text; Msg("You said", box.Text); box.Text = ""; sv.ScrollToEnd(); };
+        }
         if (Stop)      // not in conv: its scroll area is a Pane, where Esc is left alone
         {
             root.Children.Add(new KeyBtn { Key = "plain", Content = "plain" });
@@ -584,6 +638,17 @@ public class StandIn
                         else if (verb == "stopother") SetName(boxStop, "Stop dictation");
                         else if (verb == "busy") { busySign.Text = "Claude is responding"; conv.Children.Insert(0, busySign); }
                         else if (verb == "idle") { busySign.Text = ""; conv.Children.Remove(busySign); }
+                        else if (verb == "idle2") { busySign2.Text = ""; chat2.Children.Remove(busySign2); }
+                        else if (verb == "draft2") { chat2.Children.Insert(0, busySign2); row2.Children.Remove(boxStop2); row2.Children.Add(send2); }
+                        else if (verb == "stopgone2") row2.Children.Remove(boxStop2);
+                        else if (verb == "stopback2") { row2.Children.Remove(send2); row2.Children.Add(boxStop2); }
+                        else if (verb == "close2" || verb == "open2")
+                        {
+                            bool open = verb == "open2";
+                            if (open) chats.Children.Add(chat2); else chats.Children.Remove(chat2);
+                            chats.ColumnDefinitions[0].Width = new GridLength(open ? 760 : win.Width); box.Width = (open ? 760 : win.Width) - 160;
+                        }
+                        else if (verb.StartsWith("wide")) { double w = double.Parse(verb.Substring(4)); chats.ColumnDefinitions[0].Width = new GridLength(w); box.Width = w - 160; }
                         else if (verb == "stopgone") row.Children.Remove(boxStop);
                         else if (verb == "stopback") { row.Children.Insert(2, boxStop); stopBack = Environment.TickCount; }
                         else if (verb == "stopswap")
@@ -632,7 +697,7 @@ public class StandIn
                 Point p = box.PointToScreen(new Point(0, 0));
                 Point ba = box.PointToScreen(new Point(0, 0)), bz = box.PointToScreen(new Point(box.ActualWidth, box.ActualHeight));
                 string json = "{\"model_button\":\"" + "Model: " + model + " " + effort + "\",\"tab\":\"" + tab + "\",\"keys\":" + keys +
-                    ",\"clicks\":" + clicks + ",\"stop_presses\":" + stopPresses + ",\"stop_back\":" + stopBack + ",\"deactivated\":" + deact + ",\"active\":" + (win.IsActive ? "true" : "false") + ",\"actions\":" + actions +
+                    ",\"clicks\":" + clicks + ",\"sends\":" + sends + ",\"sent\":" + Json(sent) + ",\"stop_presses\":" + stopPresses + ",\"stop_presses2\":" + stopPresses2 + ",\"stops\":[" + Place(boxStop, Place(boxStop2, "")) + "],\"stop_back\":" + stopBack + ",\"deactivated\":" + deact + ",\"active\":" + (win.IsActive ? "true" : "false") + ",\"actions\":" + actions +
                     ",\"opacity\":" + win.Opacity.ToString(System.Globalization.CultureInfo.InvariantCulture) +
                     ",\"url\":" + Json(doc != null ? doc.Url : "") + ",\"conv\":" + conv.Children.Count +
                     ",\"stop\":" + ((chatBar != null && chatBar.Children.Contains(stopBtn)) ? "true" : "false") +
@@ -673,6 +738,6 @@ public class StandIn
 '@
 [StandIn]::WinLeft = $Left; [StandIn]::WinTop = $Top; [StandIn]::NoTabs = [bool]$NoTabs
 [StandIn]::WinWidth = $Width; [StandIn]::WinHeight = $Height
-[StandIn]::SidePage = [bool]$SidePage; [StandIn]::Stop = [bool]$Stop; [StandIn]::Chat = [bool]$Chat; [StandIn]::ChatUrl = $Url
+[StandIn]::SidePage = [bool]$SidePage; [StandIn]::Stop = [bool]$Stop; [StandIn]::Send = [bool]$Send; [StandIn]::Split = [bool]$Split; [StandIn]::Chat = [bool]$Chat; [StandIn]::ChatUrl = $Url
 [StandIn]::Fable = [bool]($Fable -or $OnFable); [StandIn]::OnFable = [bool]$OnFable
 [StandIn]::Run($Dir, $Missing, [bool]$Flat, [bool]$KeepOpen, [bool]$NoActivate, [bool]$Invisible, $Messages, $MessageChars, $Attach, $Paste, [bool]$ReadOnlyBox)

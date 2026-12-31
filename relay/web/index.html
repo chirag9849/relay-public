@@ -125,12 +125,34 @@ a { color: var(--accent); }
 }
 .update span { margin-right: auto; font-weight: 600; }
 
+/* how picks are made */
+.plan { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 16px; background: var(--surface); border-bottom: 1px solid var(--border); }
+.plan svg {
+  width: 38px; height: 38px; flex: none; padding: 8px; border-radius: 50%; background: var(--surface-2); color: var(--muted);
+  fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
+}
+.plan.good svg { color: var(--good); }
+.plan.warn svg { color: var(--warn); }
+.plan.bad svg { color: var(--bad); }
+.plan.key svg { color: var(--claude); }
+.plan p { flex: 1; min-width: 200px; margin: 0; font-size: 17px; font-weight: 600; }
+.plan span { font-size: 14px; overflow-wrap: anywhere; }
+.seg { display: flex; gap: 2px; padding: 3px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface-2); }
+.seg button { border: 0; border-radius: 999px; background: none; padding: 5px 16px; font-size: 14px; cursor: pointer; white-space: nowrap; }
+.seg button[aria-pressed=true] { background: var(--accent); color: var(--accent-text); font-weight: 600; }
+/* what Relay itself takes of the Claude plan */
+.plan-use { margin: 0; padding: 8px 16px; font-size: 14px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+
+/* what starts with the computer (rule 282) */
+.startup { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 16px; background: var(--surface); border-bottom: 2px solid var(--warn); }
+.startup p { flex: 1; min-width: 220px; margin: 0; font-weight: 600; }
+
 /* conversation */
 #log { flex: 1; overflow-y: auto; padding: 16px; scroll-behavior: auto; }
-.inner { max-width: 860px; margin: 0 auto; }
-.welcome { color: var(--muted); max-width: 620px; margin: 8vh auto 0; }
+.welcome { color: var(--muted); margin-top: 4vh; }
 .welcome h2 { color: var(--text); font-size: 20px; margin: 0 0 8px; }
-.welcome ul { padding-left: 20px; }
+.welcome ul { list-style: none; padding: 0; display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+.welcome li { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px; }
 .welcome code { font-family: var(--mono); background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
 .msg { margin: 0 0 18px; display: flex; flex-direction: column; }
 .msg.user { align-items: flex-end; }
@@ -245,6 +267,9 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
   body { font-size: 15px; }
   .top { padding: 8px 12px; gap: 8px; }
   .chips { order: 3; flex-basis: 100%; }
+  .plan { padding: 8px 12px; }
+  .seg { flex-basis: 100%; }
+  .seg button { flex: 1; }
   #newChat { margin-left: auto; }
   #log { padding: 12px; }
   .composer { padding-left: 12px; padding-right: 12px; }
@@ -254,6 +279,11 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
 </style>
 </head>
 <body>
+<div class="startup" id="startupBar" hidden>
+  <p id="startupText" role="status"></p>
+  <button type="button" class="btn small primary" id="startupOn"></button>
+  <button type="button" class="btn small" id="startupLater">Not now</button>
+</div>
 <div class="update" id="updateStrip" role="status" hidden>
   <span id="updateText"></span>
   <button type="button" class="btn small primary" id="updateNow">Update now</button>
@@ -277,7 +307,18 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
   <a class="btn small" href="/tour" aria-label="Take the tour">Tour</a>
   <button type="button" class="btn small" id="newChat" aria-label="Start a new chat">New chat</button>
 </header>
+<div class="plan" id="planBar" hidden>
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path id="planPath"/></svg>
+  <p id="planText" role="status"></p>
+  <span id="planWho" hidden></span>
+  <button type="button" class="btn small" id="planSign" hidden></button>
+  <div class="seg" id="planSeg" role="group" aria-label="How Relay chooses a model" hidden>
+    <button type="button" id="planOn">Claude plan</button>
+    <button type="button" id="planKey">API key</button>
+  </div>
+</div>
 <p class="status-note" id="statusNote" role="status" hidden></p>
+<p class="plan-use" id="planUse" hidden></p>
 
 <main id="log" aria-label="Conversation">
   <div class="inner" id="thread">
@@ -471,8 +512,22 @@ const RelayMarkdown = (function () {
   return { escapeHtml: escapeHtml, renderMarkdown: renderMarkdown };
 })();
 
+/* ---------------------------------------------------------------- how picks are made: the "plan" of /api/status.
+   Its words come from the server (plan_calls.status); here only the colour and the icon of each state. */
+const PLAN_LOOKS = { ready: ["good", "check"], full: ["warn", "full"], signed_out: ["bad", "person"],
+  not_found: ["bad", "warn"], failed: ["warn", "warn"], paused: ["", "pause"] };
+
+function planView(plan) {
+  if (!plan || typeof plan.on !== "boolean") return null;
+  const key = plan.has_key === true;
+  const look = plan.on ? PLAN_LOOKS[plan.state] || ["", "wait"] : key ? ["key", "key"] : ["", "warn"];
+  return { on: plan.on, key: key, tone: look[0], icon: look[1], text: plan.text || "", button: plan.button || "",
+    ask: plan.ask || "", email: plan.email || "" };
+}
+
 if (typeof module === "object" && module && module.exports) {
   module.exports = RelayMarkdown;
+  module.exports.planView = planView;
 }
 
 /* ---------------------------------------------------------------- the app */
@@ -497,7 +552,8 @@ if (typeof document !== "undefined") (function app() {
     chipClaude: $("chipClaude"), localValue: $("chipLocalValue"), cloudValue: $("chipCloudValue"),
     claudeValue: $("chipClaudeValue"), statusNote: $("statusNote"),
     updateStrip: $("updateStrip"), updateText: $("updateText"), updateNow: $("updateNow"), updatePage: $("updatePage"),
-    updateLater: $("updateLater")
+    updateLater: $("updateLater"),
+    planBar: $("planBar"), planPath: $("planPath"), planText: $("planText"), planSeg: $("planSeg"), planOn: $("planOn"), planKey: $("planKey"), planWho: $("planWho"), planSign: $("planSign")
   };
 
   let messages = [];
@@ -505,7 +561,7 @@ if (typeof document !== "undefined") (function app() {
   const views = new Map();    // message id -> DOM parts
   let lastStatus = null;
   let statusError = null;
-  let statusBusy = false;
+  let statusBusy = false, statusAgain = false;
   let saveTimer = null;
   const dirty = new Set();
   let frame = 0;
@@ -1061,6 +1117,70 @@ if (typeof document !== "undefined") (function app() {
     chip.title = title || "";
   }
 
+  const PLAN_ICONS = {
+    check: "M5 13l4 4L19 7",
+    key: "M8 11a4 4 0 1 0 .01 0zM11 12l9-9M16 7l3 3",
+    full: "M7 3h10M7 21h10M8 3c0 7 8 11 8 18M16 3c0 7-8 11-8 18",
+    person: "M12 4a4 4 0 1 0 .01 0zM5 21c1-8 13-8 14 0",
+    warn: "M12 3l10 18H2zM12 10v4M12 17.5v.01",
+    pause: "M9 5v14M15 5v14",
+    wait: "M12 3a9 9 0 1 0 .01 0zM12 7v5l3 2"
+  };
+  let planTimer = null;
+
+  function renderPlan() {
+    const v = planView(lastStatus && lastStatus.plan);
+    els.planBar.hidden = !v || !!statusError;
+    if (!v) return;
+    els.planBar.className = "plan " + v.tone;
+    els.planPath.setAttribute("d", PLAN_ICONS[v.icon]);
+    if (els.planText.textContent !== v.text) els.planText.textContent = v.text;
+    els.planWho.textContent = v.email;
+    els.planWho.hidden = !v.email;
+    els.planSign.textContent = v.button;
+    els.planSign.hidden = !v.button;
+    els.planSeg.hidden = v.on && !v.key;        // off with no key: the one button that turns the plan on
+    els.planKey.hidden = !v.key;
+    els.planOn.textContent = v.key ? "Claude plan" : "Use my plan";
+    els.planOn.setAttribute("aria-pressed", String(v.on));
+    els.planKey.setAttribute("aria-pressed", String(!v.on));
+    if (v.icon === "wait" && !planTimer) {       // starting takes seconds: look again soon, not in half a minute
+      planTimer = setTimeout(function () { planTimer = null; refreshStatus(); }, 3000);
+    }
+  }
+
+  async function setPlan(on) {
+    if (!lastStatus || !lastStatus.plan || lastStatus.plan.on === on) return;
+    els.planOn.disabled = els.planKey.disabled = true;
+    try {
+      const res = await fetch("/api/plan", { method: "POST", cache: "no-store",
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ on: on }) });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      await refreshStatus();
+    } catch (e) {
+      els.planText.textContent = "Could not switch. " + sentence(e && e.message);
+    } finally {
+      els.planOn.disabled = els.planKey.disabled = false;
+    }
+  }
+
+  async function signIn() {
+    const v = planView(lastStatus && lastStatus.plan);
+    if (!v || (v.ask && !window.confirm(v.ask))) return;
+    els.planSign.disabled = true;
+    try {
+      const res = await fetch("/api/signin", { method: "POST", cache: "no-store",
+        headers: { "Content-Type": "application/json" }, body: "{}" });
+      if (!res.ok) throw new Error((await res.json()).error);
+      await refreshStatus();
+    } catch (e) {
+      els.planText.textContent = "Could not open the sign-in. " + sentence(e && e.message);
+    } finally {
+      els.planSign.disabled = false;
+    }
+  }
+
   function renderChips() {
     const s = lastStatus;
     if (statusError || !s) {
@@ -1104,13 +1224,27 @@ if (typeof document !== "undefined") (function app() {
     }
   }
 
+  // status.plan_use (plan_meter.py). Relay's share comes only with a measured figure for the plan.
+  function renderPlanUse() {
+    const u = lastStatus && lastStatus.plan_use, box = $("planUse");
+    box.hidden = !!statusError || !(u && u.tokens);
+    if (box.hidden) return;
+    const num = function (n, digits) { return Number(n).toLocaleString("en-US", digits ? { maximumSignificantDigits: digits } : {}); };
+    const pct = u.week_percent;
+    let line = "Relay asked Claude " + num(u.questions) + (u.questions === 1 ? " short question" : " short questions") + " this week to choose models. That used ";
+    line += typeof pct !== "number" ? num(u.tokens) + " tokens of your Claude plan."
+      : (pct < 0.1 ? "under 0.1%" : "about " + num(pct, 2) + "%") + " of your weekly Claude limit.";
+    if (typeof u.used_percent === "number") line += " In all, you have used " + u.used_percent + "% of that limit.";
+    box.textContent = line;
+  }
+
   async function refreshStatus() {
-    if (statusBusy) return;
+    if (statusBusy) { statusAgain = true; return; }      // the running look may be older than this change
     statusBusy = true;
     try {
       const opts = { cache: "no-store" };
       if (window.AbortSignal && AbortSignal.timeout) opts.signal = AbortSignal.timeout(20000);
-      const res = await fetch("/api/status", opts);
+      const res = await fetch("/api/status?account=1", opts);
       if (!res.ok) throw new Error("HTTP " + res.status);
       lastStatus = await res.json();
       statusError = null;
@@ -1120,7 +1254,10 @@ if (typeof document !== "undefined") (function app() {
       statusBusy = false;
     }
     renderChips();
+    renderPlan();
+    renderPlanUse();
     if (els.setup.open) renderSetup();
+    if (statusAgain) { statusAgain = false; await refreshStatus(); }
   }
 
   function cmd(text) { return el("code", "cmd", text); }
@@ -1287,6 +1424,57 @@ if (typeof document !== "undefined") (function app() {
     else updateFailed(data && data.error ? sentence(data.error) : "Cannot reach Relay. Try again.");
   }
 
+  /* what starts with the computer (rule 282): the server's own line and button words. "Not now" lasts until this page
+     is opened again. It keeps looking, so the line comes and goes by itself with the real state. */
+  (function startupNotice() {
+    const bar = $("startupBar"), text = $("startupText"), on = $("startupOn"), later = $("startupLater");
+    let asked = false, done = false, hidden = false, timer = 0;
+    function show(line, button) {
+      text.textContent = line;
+      on.textContent = button;
+      on.hidden = !button;
+      later.textContent = done ? "Close" : "Not now";
+      bar.hidden = false;
+    }
+    async function look() {
+      let s;
+      try { s = (await (await fetch("/api/status", { cache: "no-store" })).json()).startup; } catch (e) { s = undefined; }
+      if (hidden) return;
+      if (s && s.line) {
+        if (!asked) { done = false; show(s.line, s.button); }
+      } else if (s) {
+        asked = false;
+        if (done) bar.hidden = true;
+        else if (!bar.hidden) { done = true; show("Done.", ""); }
+      }
+      clearTimeout(timer);
+      timer = setTimeout(look, s && bar.hidden ? 30000 : s === null ? 3000 : 6000);      // null: the first read is not in yet
+    }
+    document.addEventListener("visibilitychange", function () { if (document.visibilityState === "visible" && !hidden) look(); });
+    on.addEventListener("click", async function () {
+      const words = on.textContent;
+      on.disabled = true;
+      try {
+        const res = await fetch("/api/startup", { method: "POST", cache: "no-store",
+          headers: { "Content-Type": "application/json" }, body: JSON.stringify({ on: true }) });
+        const got = await res.json();
+        if (!res.ok) throw new Error(got.error);
+        asked = true;
+        done = got.done;
+        show(got.line, got.done ? "" : words);
+      } catch (e) {
+        show("Could not switch it on. Try again.", words);
+      } finally {
+        on.disabled = false;
+      }
+    });
+    later.addEventListener("click", function () { hidden = true; bar.hidden = true; });
+    look();
+  })();
+
+  els.planOn.addEventListener("click", function () { setPlan(true); });
+  els.planKey.addEventListener("click", function () { setPlan(false); });
+  els.planSign.addEventListener("click", signIn);
   els.updateNow.addEventListener("click", updateNow);
   els.updateLater.addEventListener("click", function () {
     storeSet(LATER_KEY, JSON.stringify({ version: newest, until: Date.now() + 24 * 3600 * 1000 }));

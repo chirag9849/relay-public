@@ -99,7 +99,9 @@
   var TEXT = 'Rewrite the answer below.\nKeep the facts.\n\nThe answer:\n\n# Title\n\n1. One  \n2. Two \ud83d\ude00\n\n```python\nx = 1\n```\n';
   var job = { state: 'waiting', at: Date.now(), message: TEXT }, asked = [], states = [], chats = [], results = [], copied = [], stored = true;
   var worker = { result: { ok: true, data: { where: 'claude' } } };
-  Object.defineProperty(navigator, 'clipboard', { value: { writeText: function (t) { copied.push(t); return Promise.resolve(); } } });
+  var front = true;                       // the tab is in front: only then the browser takes a copy
+  document.hasFocus = function () { return front; };
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText: function (t) { if (!front || page.noCopy) return Promise.reject(new Error('not in front')); copied.push(t); return Promise.resolve(); } } });
   window.chrome = { runtime: { sendMessage: function (m, cb) {
     var r = { ok: false };
     if (m.type === 'humanize_job') { asked.push(m.body); r = job ? { ok: true, data: JSON.parse(JSON.stringify(job)) } : { ok: false }; }
@@ -135,7 +137,7 @@
     check('the states', states.join() === 'sending,sent', states.join());
     check('no buttons while the answer comes', !bars().length);
     check('buttons under the finished answer, after its action row', await until(function () { return bars().length === 1; }) &&
-      bars()[0].previousElementSibling.getAttribute('data-markdown-copy') === 'exclude' && bars()[0].textContent === 'Use in ClaudeCopy');
+      bars()[0].previousElementSibling.getAttribute('data-markdown-copy') === 'exclude' && /^Use in ClaudeCop(y|ied)$/.test(bars()[0].textContent));
     var t = document.querySelector('[data-talvt-turn-state]'), copy = t.cloneNode(true);
     copy.querySelector('.relay-gpt').remove(); t.replaceWith(copy);
     check('back after a redraw, never twice', await until(function () { return bars().length === 1; }) && (await sleep(200), bars().length === 1));
@@ -178,7 +180,7 @@
     check('buttons under both answers, none under the old one', await until(function () { return page.sends.length === 1 && bars().length === 2; }) && !document.querySelector('[data-turn-key="old"] .relay-gpt'), bars().length + line());
     var said = []; var pass = chrome.runtime.sendMessage;
     chrome.runtime.sendMessage = function (m, cb) { if (m.type === 'humanize_result') said.push(m.body.n); return pass(m, cb); };
-    bars()[1].querySelector('button').click(); bars()[0].querySelector('button').click();
+    bars()[1].querySelector('button').click(); await until(function () { return said.length === 1; }); await sleep(100); bars()[0].querySelector('button').click();
     check('each says which text it belongs to', await until(function () { return said.length === 2; }) && said.join() === '1,0', said.join());
   };
   // He asks ChatGPT for a change himself: that answer gets the buttons too, and "Use in Claude" takes the one he clicks.
@@ -203,7 +205,7 @@
     check('none in a chat of his own', !bars().length, bars().length);
     show(home);
     check('and back again', await until(function () { return bars().length === 1; }), bars().length);
-    check('nothing typed, sent or clicked', !page.sends.length && !boxText().trim() && !page.clicks.length && !line(), line());
+    check('nothing typed, sent, clicked or copied', !page.sends.length && !boxText().trim() && !page.clicks.length && !line() && !copied.length, line());
   };
   S.gpt_same_chat_deleted = async function () {
     job.path = '/c/' + 'a'.repeat(36); window.RELAY_TEST.path = job.path;
@@ -287,7 +289,7 @@
     await sleep(300);
     check('his own paste is not sent for him', !page.sends.length);
     submit();
-    check('when he sends it himself the answer still gets its buttons, and the line goes', await until(function () { return bars().length === 1 && !line(); }), line());
+    check('when he sends it himself the answer still gets its buttons, and the hint makes way', await until(function () { return bars().length === 1 && line().indexOf('The answer is copied.') > 0; }), line());
   };
   S.gpt_not_taken = async function () {
     drawComposer(); page.stuck = true; await start();
@@ -304,7 +306,7 @@
   };
   S.gpt_reload_not_sent = async function () {
     job.state = 'sending'; drawComposer(); await start();
-    check('it does not try again by itself', await until(function () { return line().indexOf('only once') > 0; }) && !page.sends.length && boxText() === '' && copied[0] === TEXT, line());
+    check('it does not try again by itself', await until(function () { return line().indexOf('will not send it again') > 0; }) && !page.sends.length && boxText() === '' && copied[0] === TEXT, line());
   };
   async function answered() {
     drawComposer(); await start();
@@ -316,13 +318,45 @@
   S.gpt_use_in_claude = async function () {
     var want = await answered();
     check('the answer as clean text, to the clipboard and to the worker', results[0] === want && copied[0] === want, JSON.stringify(results[0]));
-    check('it says where', await until(function () { return line().indexOf('Shown in your Claude tab.') > 0; }), line());
+    check('it says where', await until(function () { return line().indexOf('Relay sends it in your Claude chat now.') > 0; }), line());
+    press(bars()[0], 'Use in Claude'); press(bars()[0], 'Use in Claude');
+    await sleep(200);
+    check('a double click hands it over once', results.length === 2, results.length);
+  };
+  // The finished answer is copied by itself, once (rule 297).
+  S.gpt_copies_itself = async function () {
+    var want = 'A plain answer.\n\n- one\n- two\n\n```\nx = 1\n```';
+    front = false; drawComposer(); await start();
+    await until(function () { return bars().length === 1; }); await sleep(300);
+    check('the tab is not in front: not copied, and not said', !copied.length && bars()[0].lastChild.textContent === 'Copy', bars()[0].textContent);
+    page.noCopy = true; front = true; await sleep(200);
+    check('refused: never a false "Copied"', !copied.length && bars()[0].lastChild.textContent === 'Copy');
+    page.noCopy = false;
+    check('taken when it can be', await until(function () { return copied.length === 1; }) && copied[0] === want && await until(function () { return bars()[0].lastChild.textContent === 'Copied'; }), JSON.stringify(copied));
+    var t = document.querySelector('[data-talvt-turn-state]'), again = t.cloneNode(true);
+    again.querySelector('.relay-gpt').remove(); t.replaceWith(again);
+    await until(function () { return bars().length === 1; }); await sleep(300);
+    check('once, also after a redraw, which still says so', copied.length === 1 && bars()[0].lastChild.textContent === 'Copied', copied.length);
+    check('and it is said: he may have copied something else meanwhile', line().indexOf('The answer is copied.') > 0, line());
+    page.answer = '<p>Shorter.</p>'; turnFor('make it shorter', 150);
+    check('the next answer too, and only it says "Copied"', await until(function () { return copied.length === 2 && bars().length === 2; }) && copied[1].indexOf('Shorter.') === 0 &&
+      await until(function () { return bars()[1].lastChild.textContent === 'Copied' && bars()[0].lastChild.textContent === 'Copy'; }), bars().map(function (b) { return b.textContent; }).join());
     press(bars()[0], 'Copy');
-    check('Copy copies the same', await until(function () { return copied.length === 2 && bars()[0].textContent.indexOf('Copied') > 0; }) && copied[1] === want && results.length === 1);
+    check('his own Copy of the older one stays', await until(function () { return copied.length === 3; }) && copied[2] === want && (await sleep(200), copied.length === 3) && bars()[0].lastChild.textContent === 'Copied');
+    check('no other click on the page, nothing sent again', page.sends.length === 1 && onlySend(), page.clicks.join());
+  };
+  S.gpt_only_his_click = async function () {
+    window.RELAY_TEST.strict = true; drawComposer(); await start();
+    await until(function () { return bars().length === 1; });
+    press(bars()[0], 'Use in Claude'); await sleep(200);
+    check('a click made by the page itself sends nothing', !results.length, results.length);
+    var b = bars()[0].firstChild; b.scrollIntoView({ block: 'center' });
+    var r = b.getBoundingClientRect(); window.__mouse = [r.left + r.width / 2, r.top + r.height / 2, 'click'];
+    check('his own does', await until(function () { return results.length === 1; }), results.length);
   };
   S.gpt_use_no_tab = async function () {
     worker.result = { ok: false }; await answered();
-    check('the Claude tab is gone: it is on the clipboard', await until(function () { return line().indexOf('The text is on the clipboard') > 0; }) && copied.length === 1, line());
+    check('the Claude tab is gone: it is on the clipboard', await until(function () { return line().indexOf('The text is on the clipboard') > 0; }) && copied[copied.length - 1] === results[0], line());
   };
   S.gpt_use_server = async function () {
     worker.result = { ok: true, data: { where: 'server' } }; await answered();

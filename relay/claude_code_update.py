@@ -9,10 +9,14 @@ It is not a service and not a hook: it runs only when setup or Update Relay runs
 never hides or skips that prompt, never edits the user's settings (not DISABLE_AUTOUPDATER either) and always ends with exit code 0, so it can
 never stop an install. The desktop app's Code tab ships its own Claude Code and updates it with the app: this leaves
 that one alone. Standard library only.
+
+find_claude is for Relay's hidden Claude Code (plan_calls.py): it looks further than PATH, the desktop app's copy too.
 """
 from __future__ import annotations
 
+import glob
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -23,6 +27,7 @@ VERSION_TIMEOUT_S = 30
 UPDATE_TIMEOUT_S = 180
 _NO_WINDOW = 0x08000000   # CREATE_NO_WINDOW: no console flashes, also under pythonw
 _NO_RIGHTS = re.compile(r"(?i)EACCES|EPERM|permission denied|access is denied|operation not permitted|administrator")
+_BREW_BINS = ("/opt/homebrew/bin", "/usr/local/bin")     # Apple silicon, Intel
 
 
 def parse(text) -> tuple | None:
@@ -41,8 +46,55 @@ def _run(command, timeout, runner):
                   encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
 
 
-def find_claude(which=shutil.which):
-    return which("claude")
+def _newest(*patterns) -> str | None:
+    """The file with the highest version among what the patterns match. "" matches nothing."""
+    found = [p for pattern in patterns for p in glob.glob(pattern) if os.path.isfile(p)]
+    return max(found, key=lambda p: parse(re.split("claude-code|node", p)[-1]) or (), default=None)
+
+
+def _behind(shim: str) -> str:
+    """npm's claude.cmd only starts claude.exe: start that one, so cmd.exe never reads the person's paths (& ^ %)
+    and a time-out leaves nothing running."""
+    real = os.path.join(os.path.dirname(shim), "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe")
+    return real if shim.lower().endswith(".cmd") and os.path.isfile(real) else shim
+
+
+def find_claude(which=shutil.which, env=os.environ, platform=sys.platform):
+    """The claude command for the hidden Claude Code, or None. A server started by launchd or at sign-in can have a
+    short PATH, so the usual install places are looked in too. Order: the native install (it updates itself), PATH,
+    the other installs, and the desktop app's own copy last."""
+    win = platform == "win32"
+
+    def at(var, *parts):      # "" when the variable is not set: never a path under the current folder
+        base = env.get(var)
+        return os.path.join(glob.escape(base), *parts) if base else ""
+
+    home = "USERPROFILE" if win else "HOME"
+    native = _newest(at(home, ".local", "bin", "claude.exe" if win else "claude"))
+    if native:
+        return native
+    found = which("claude")
+    # an old desktop app put its own Claude.exe in WindowsApps: starting that would open the app
+    if found and not (win and "windowsapps" in found.lower()):
+        return _behind(found)
+    if win:
+        others = [at("LOCALAPPDATA", "Microsoft", "WinGet", "Links", "claude.exe"),
+                  at("ProgramFiles", "WinGet", "Links", "claude.exe"), at("APPDATA", "npm", "claude.cmd")]
+        apps = [at("APPDATA", "Claude"), at("LOCALAPPDATA", "Claude-Data", "*"),
+                at("LOCALAPPDATA", "Packages", "Claude_*", "LocalCache", "Roaming", "Claude")]
+        tails = [("claude.exe",)]
+    else:
+        others = [os.path.join(glob.escape(d), "claude") for d in _BREW_BINS] + [
+            at(home, ".npm-global", "bin", "claude"), at(home, ".nvm", "versions", "node", "*", "bin", "claude")]
+        apps = [at(home, "Library", "Application Support", "Claude")]
+        tails = [("claude",), ("claude.app", "Contents", "MacOS", "claude")]
+    for pattern in others:
+        found = _newest(pattern)
+        if found:
+            return _behind(found)
+    # <app folder>/claude-code/<version>[/<hash>]/claude
+    return _newest(*(os.path.join(a, "claude-code", *deep, *tail)
+                     for a in apps if a for deep in (("*",), ("*", "*")) for tail in tails))
 
 
 def read_version(exe: str, runner=subprocess.run) -> str | None:
@@ -57,7 +109,7 @@ def read_version(exe: str, runner=subprocess.run) -> str | None:
 
 def check(runner=subprocess.run, which=shutil.which) -> dict:
     """Changes nothing. found: the command exists; version: text or None; ok: version meets the minimum."""
-    exe = find_claude(which)
+    exe = which("claude")
     if not exe:
         return {"found": False, "version": None, "ok": False, "minimum": MIN_CLAUDE_CODE}
     version = read_version(exe, runner)
@@ -66,7 +118,6 @@ def check(runner=subprocess.run, which=shutil.which) -> dict:
 
 def folder_writable(exe: str) -> bool:
     """False when Claude Code sits in a folder this user cannot write to (Program Files, a shared npm prefix)."""
-    import os
     try:
         return os.access(os.path.dirname(os.path.realpath(exe)) or ".", os.W_OK)
     except OSError:
@@ -81,7 +132,6 @@ _ELEVATE_PS = (
 
 def elevated_update(exe: str, runner=subprocess.run) -> str:
     """Runs `claude update` once with the Windows admin prompt. Returns "ok", "declined" or "failed"."""
-    import os
     if sys.platform != "win32":
         return "failed"
     env = dict(os.environ, RELAY_CLAUDE_EXE=exe)
@@ -100,7 +150,7 @@ def ensure(say=print, runner=subprocess.run, which=shutil.which, elevate=elevate
     """Reads the version, runs `claude update` once (with the admin prompt, once, only if that failed for lack of rights),
     reads the version again and says what happened in plain lines.
     Returns {"result": "missing" | "updated" | "current" | "failed" | "declined" | "timeout", "before", "after", "ok", "asked_admin"}."""
-    exe = find_claude(which)
+    exe = which("claude")
     if not exe:
         say("Claude Code (the claude command) was not found on this PC, so I could not check its version.")
         return {"result": "missing", "before": None, "after": None, "ok": False, "asked_admin": False}

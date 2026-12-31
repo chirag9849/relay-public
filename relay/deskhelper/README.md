@@ -2,7 +2,7 @@
 
 Files
 - `DeskHelper.ps1`: the helper (PowerShell 5.1, .NET UI Automation, a WinForms chip window).
-- `config.json`: settings (auto switch on or off, 85% bar, new chat text limit, long chat limit, `settle_ms`, action button names).
+- `config.json`: settings (auto switch on or off, 85% bar, new chat text limit, long chat limit, action button names; `settle_ms` when only this helper should wait differently).
   Optional keys with built-in defaults: the attachment names (`attach_remove_rx`, `attach_file_rx`, `attach_strip_rx`, `pasted_rx`,
   `pasted_count_rx`, `attach_above_px`), what the picker offers until its menu is read (`picker_models`, `picker_efforts`) and
   `alive_file`.
@@ -36,8 +36,11 @@ What it does
 
 Waiting for the finished prompt (rule 70)
 - While the draft changes the chip shows a small spinner ("Relay is waiting for you to stop typing") and calls nothing.
-  Only when the draft has stayed the same for `settle_ms` (config, default 2000; `-SettleMs` overrides) it calls
+  Only when the draft has stayed the same for `settle_ms` (`SETTLE_MS` in `..\ext\logic.js`, 2000, the extension's too; `settle_ms` in the config or `-SettleMs` overrides) it calls
   `POST /route` once. Typing again goes back to the spinner and drops the old picks. `POST /draft` is sent only for a settled draft.
+- A later message in the Chat tab goes with the last exchange (`history`), as the extension's: Claude's last answer (about 1,500
+  characters) and his message before it (about 600). It is read from the page once, for that one call (`Get-LastExchange`), never on a
+  tick, for the fast ask or in a temporary chat, and it is never stored or logged.
 - Loading words (rule 97): just before that full call the words change to "Relay is working out the pick" (a first-paint table
   stays under them). No answer in 6 s: the words stay and it asks again, twice at most (`Request-Again`, the same way as for a late
   Opus). After that, or when the server is down, it tries every 5 s and shows nothing until an answer comes; a changed draft starts fresh.
@@ -59,15 +62,14 @@ Layout, top to bottom (owner, 28 Nov 2026: far less text; nothing else is shown)
    only when the server really compared those costs: the chat has history, the current model is known, the pick is at least
    85 percent sure, and it is not simply the router's own sure pick (the same rule as the extension's `countedNote`).
 4. Code tab only, when the server sent `split`: the split line, then `Add to my message` and what it adds.
-5. Footer in the smallest dim type: `router_cost.short` (the Relay cost of this message and the total) and an `Info` button.
+5. Footer in the smallest dim type: `router_cost.short` (what the pick cost, and whether it ran on local Claude or the API) and an `Info` button.
 6. Info, closed by default; it opens and closes on its button and is closed again for a new draft and after Close. In
    order: what a cell means (100 = the `base` model and effort), what the gold box and `now` mean, that the costs assume
-   the chat is still cached (only when the pick line says "even counting"), `* from your ratings` (only when a cell has
-   it), `router_cost.text`, the long `split.text`, and outside the Code tab "Helpers run only in the Code tab." with Copy. A month figure or limit in an older server's router text is cut out.
+   the chat is still cached (only when the pick line says "even counting"), `router_cost.text`, the long `split.text`, and outside the Code tab "Helpers run only in the Code tab." with Copy. A month figure or limit in an older server's router text is cut out.
 - The score (`score`) is not shown.
 
 The table and "now" (rules 71, 75, 83; server v4.1 and v4.2; owner 28 Nov 2026)
-- The chip reads `grid` (20 cells) from `/route` (`choices` only when there is no `grid`).
+- The chip reads `grid` (20 cells) from `/route`.
 - The full table is always on the chip: no quick picks and no toggle. Models are the columns (Haiku, Sonnet, Opus, Fable),
   efforts the rows (low, medium, high, extra, max; the server's id for extra is `xhigh`), every cell with conf and index (`93% (dot) 13`, `*` when the
   confidence comes from his own ratings). Nothing is capped. A click sets model and effort in the app's picker (same
@@ -105,9 +107,9 @@ The table and "now" (rules 71, 75, 83; server v4.1 and v4.2; owner 28 Nov 2026)
   the message that was in the box, the pick that was on the chip (`"none"` when none had appeared) and how long ago the box
   was last seen holding it. The server records it only against a message the Code hook logs within a few seconds, so a
   draft that was cleared records nothing.
-- Never types, never sends, never takes focus (WS_EX_NOACTIVATE, MA_NOACTIVATE), never blocks Enter. The only text it ever
-  writes into the box is `split.how`, after his click on "Add to my message", and Humanize's result or whole-document request, after
-  "Put in message box" or "Whole document".
+- Never types, never takes focus (WS_EX_NOACTIVATE, MA_NOACTIVATE), never blocks Enter. The only text it ever writes into the box is
+  `split.how`, after his click on "Add to my message", Humanize's whole-document request, after "Whole document", and its result, after
+  "Use in Claude" in ChatGPT. That last one is also the only thing it ever sends (rule 297, `Step-HumanSend`).
 
 Pasted blocks and attached files (rule 76)
 - At the moment of the `/route` call it reads thumbnails around the composer (up to `attach_above_px` above it, in its column)
@@ -203,13 +205,23 @@ Hidden start for daily use: run the `powershell.exe ... -WindowStyle Hidden -Fil
   `GET /humanize/result` every 1.5 s until the panel is closed, a 404, five failures in a row or 30 minutes. Still waiting after
   12 s (no extension in that browser): the request goes on the clipboard and the panel says to press Ctrl+V in ChatGPT. Sent, but
   nothing back after 2 minutes: the panel says so and what to do.
-- The result shows as "Human version" with Copy and "Put in message box" (keeps the draft, never sends). The panel is a
-  never-activating window: beside the message box while Claude is in front, otherwise in the screen's bottom right corner.
+- The panel first asks "All of it" or "Only the marked part": what he has selected in that answer is read through the page's TextPattern
+  (`Read-HumanPart`; tried on a Chromium window, not in the app itself). If it cannot be read, "Use copied text" takes a part he copied.
+- The result, his click on "Use in Claude" in ChatGPT, is sent to the chat it came from (rule 297, `Step-HumanSend`): `Get-HumanUse`
+  (or `$DocUse`), then the text. When the app is not in front or shows another chat, `claude://claude.ai/chat/<id>` opens it. It sends
+  only with that chat open, Claude not writing (it waits `-HumanWaitMs`, 2 minutes) and nothing but this message in the box, by one
+  Invoke of the "Send" / "Send message" button, never a key; chat and box are read once more right before it. His own words or files
+  stay, the text is added and not sent. No chat id, or two message boxes on screen (split view: the address does not say whose box it
+  is): it goes in no box, the panel offers Copy. No such button or any other doubt: it stays in the box and the panel says "Press Enter
+  to send it". "Sent." only once the message is seen in the chat. Such a turn is not posted to `/chat_turn`. "Close" stops a waiting one.
+- The chat is noted when the answer is read (`Send-LastAnswer`). If he opens another chat while the panel still asks something, it closes,
+  and a press that comes sooner sends nothing. "Use copied text" later on is a new request, for the chat that is open then.
+- The panel is a never-activating window: beside the message box while Claude is in front, otherwise in the screen's bottom right corner.
 - A whole document: when the last answer mentions an artifact, presentation, slides, a deck or a .pptx, .docx, .pdf or .html
-  file (`Test-HasDocument`), the panel first asks "Whole document" or "Only this answer". "Whole document" (also offered when the
+  file (`Test-HasDocument`), the panel has a "Whole document" button too. It (also offered when the
   answer cannot be read) puts `$DocAsk` in the message box and never sends it (copied instead if the box refuses). An answer or
   copied text with `$DocMark` ("Full text for Humanize:") in its first 400 characters goes without the mark and without a
-  question, and "Put in message box" then puts `$DocUse` before the human version. The three texts are the same as in `ext/logic.js`.
+  question, and `$DocUse` goes before the human version. The three texts are the same as in `ext/logic.js`.
 - The first click explains it and asks. "Hide this button" and Info > "Show Humanize" / "Hide Humanize" are kept in
   `deskhelper_humanize.json` next to the rated file.
 - Texts are never logged or put in the state file.
@@ -236,6 +248,9 @@ Hidden start for daily use: run the `powershell.exe ... -WindowStyle Hidden -Fil
   neither does a failed reading, a slow tick or a fault of the chip. After 5 s without one good reading it goes, so Stop works as always.
 - Two threads of its own, in the screen's real pixels (his screens have two scales): one reads the button each 0.1 s, one draws. The helper's
   tick only tells it which box and window. While Stop cannot be seen the app's page is not read at all.
+- Split view (31 Dec 2026): each message box on the page has its own Stop and its own glass (`Pane`). The page is searched once for all of
+  them, and only when something changed or each 30 s. Esc is held once, for the chat that has the keyboard: if that one is not answering, Esc
+  is the app's own. If it cannot be told which chat has it, Esc stays held for the last one that did. Tests: `test_stophatch_split.py`.
 - Info > "Uncover Stop" / "Cover Stop", kept in `deskhelper_hatch.json` next to the rated file.
 
 ## Relay Memory: search past chats from the app (Dec 2026)
@@ -277,7 +292,8 @@ Hidden start for daily use: run the `powershell.exe ... -WindowStyle Hidden -Fil
 ## Chat tab turn capture (on for everyone since 30 Nov 2026, rule 196)
 
 `ChatCapture.ps1` posts each finished Chat tab turn to `POST /chat_turn` (`surface: "desktop"`) so Relay can check the
-reply like a Code tab turn (rule 126). `"capture_chat": false` in `deskhelper/config.json` turns it off; if the file is
+reply like a Code tab turn (rule 126). The check was removed 31 Dec 2026, rule 310: the turn is counted and its text
+is not kept. `"capture_chat": false` in `deskhelper/config.json` turns it off; if the file is
 missing or fails to parse, the helper logs that and runs without it. It is in the friend pack.
 
 - Flow: the box empties (a send while watching) -> the helper waits for a new Copy/Retry button twice, no Stop button, and
@@ -293,7 +309,7 @@ missing or fails to parse, the helper logs that and runs without it. It is in th
   messages are Groups named "Message N of M", only the few near the screen exist; the first Text (class `sr-only`) starts
   "You said" or "Claude responded"; the thinking line is a Group of class `group/status-line`; the action row a ToolBar;
   a file a Group of class `group/tile`. All in `$capDefaults`, and config can change them. The desktop app itself was not
-  read in the Chat tab: `Probe-ChatCapture.ps1` (read only; counts, kinds and text lengths, no text) shows what it has.
+  read in the Chat tab.
 - Tests: `standin.ps1 -Chat [-Url ...]` shows that shape (`chat.txt`: `user`, `claude`, `begin`, `append`, `block`, `status`,
   `statusopen`, `file`, `stop on|off`, `url`, `private on|off`, `bar`, `scroll top|end`; `cmd.txt` `done` adds Copy and Retry), `driver.ps1 -Action
   chatparts` reads what a reader finds, and `ChatCaptureTests` in `test_deskhelper.py` cover it. The stand-in window stays

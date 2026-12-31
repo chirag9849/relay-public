@@ -275,24 +275,12 @@ class TestRoute(V3Case):
                 self.post_json("/route", self.ROUTE)
                 self.assertEqual(len(self.plans), 1 if cached else 2)
 
-    def test_the_picker_is_read_once_and_named_only_when_it_answered(self):
-        import picker
-        picker.choose("10p", self.tmp.name)
-        seen = []
-
-        def plan(req):
-            seen.append(picker.current(self.tmp.name))
-            picker.choose("17p", self.tmp.name)             # changed while this request is being worked out
-            return dict(PLAN, haiku={"model": "sonnet", "picker": "10p"})
-        self.httpd.plan_fn = plan
-        _, _, body = self.post_json("/route", self.ROUTE)
-        self.assertEqual((seen, body["picker"], self.shown()[-1]["picker"]), (["10p"], "10p", "10p"))
-        self.httpd.plan_fn = self._plan                     # the next request reads 17p, another cache key
-        for haiku, label in ((None, None), ({"model": "sonnet"}, "7p"), ({"model": "sonnet", "picker": "17p"}, "17p")):
+    def test_the_note_names_the_picker_only_when_it_answered_and_the_chip_gets_no_choice(self):
+        for haiku, label in ((None, None), ({"model": "sonnet"}, "7p"), ({"model": "sonnet", "picker": "10p"}, "10p")):
             self.httpd.route_cache.clear()
             self.next_plan = dict(PLAN, haiku=haiku)
             _, _, body = self.post_json("/route", self.ROUTE)
-            self.assertEqual((body["picker"], self.shown()[-1]["picker"]), ("17p", label))
+            self.assertEqual(("picker" in body, self.shown()[-1]["picker"]), (False, label))
 
     def test_a_long_message_is_recorded_whole_so_its_pick_is_found(self):
         import judge
@@ -464,16 +452,18 @@ class TestChatTurn(V3Case):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def waiting(self):
-        return list((Path(self.tmp.name) / "chat_turns").glob("*.json"))
+    def logged(self):
+        import learning
+        return learning.Learning(Path(self.tmp.name) / "learning.db")._exec("SELECT source, routed_to FROM tasks", fetch=True)
 
     def test_the_extension_and_local_helpers_can_post(self):
         status, hdrs, body = self.post_json("/chat_turn", self.TURN, origin=EXT_ORIGIN)
-        self.assertEqual((status, body["ok"], body["stored"]), (200, True, True))
+        self.assertEqual((status, body["ok"], body["stored"]), (200, True, False))
         self.assertEqual(hdrs.get("access-control-allow-origin"), EXT_ORIGIN)
         status, _, body = self.post_json("/chat_turn", dict(self.TURN, surface="desktop", turn="t2"))
-        self.assertEqual((status, body["stored"]), (200, True))
-        self.assertEqual(len(self.waiting()), 2)
+        self.assertEqual((status, body["ok"]), (200, True))
+        self.assertEqual([r[0] for r in self.logged()], ["chat-web", "chat-desktop"])
+        self.assertFalse((Path(self.tmp.name) / "chat_turns").exists())
 
     def test_web_pages_cannot_post(self):
         for origin in ("https://claude.ai", "https://evil.example", "http://localhost:3000", "null",
@@ -483,14 +473,14 @@ class TestChatTurn(V3Case):
         self.assertEqual(self.post_json("/chat_turn", self.TURN, headers={"Host": "evil.example"})[0], 403)
         self.assertEqual(self.post_json("/chat_turn", self.TURN, headers={"Content-Type": "text/plain"})[0], 415)
         self.assertEqual(self.call("OPTIONS", "/chat_turn", headers={"Origin": "https://evil.example"})[0], 403)
-        self.assertEqual(self.waiting(), [])
+        self.assertEqual(self.logged(), [])
 
     def test_a_bad_or_too_large_body_stores_nothing(self):
         self.assertEqual(self.post_json("/chat_turn", ["x"])[0], 400)
         self.assertEqual(self.post_json("/chat_turn", dict(self.TURN, surface=[]))[0], 400)
         big = dict(self.TURN, reply="a" * server.CHAT_TURN_MAX_BODY)
         self.assertEqual(self.post_json("/chat_turn", big)[0], 413)
-        self.assertEqual(self.waiting(), [])
+        self.assertEqual(self.logged(), [])
 
     def test_a_failure_answers_500_and_prints_no_chat_text(self):
         import chat_capture
@@ -506,9 +496,9 @@ class TestChatTurn(V3Case):
         self.assertNotIn("ZEBRA", shown)
         self.post_json("/chat_turn", self.TURN)
         import judge
-        self.assertEqual(judge.load_queue(self.tmp.name)[0]["pick"], judge.shown_pick(
-            self.tmp.name, self.TURN["prompt"], ("extension",), self.httpd.clock()))
-        self.assertIn(judge.load_queue(self.tmp.name)[0]["pick"], judge.FAMILIES)
+        pick = judge.shown_pick(self.tmp.name, self.TURN["prompt"], ("extension",), self.httpd.clock())
+        self.assertEqual(self.logged(), [("chat-web", pick)])
+        self.assertIn(pick, judge.FAMILIES)
 
 
 class TestChatDislike(V3Case):

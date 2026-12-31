@@ -1,5 +1,5 @@
-"""The pick he was shown, one row per message (4 Dec 2026: 248 of 346 judged messages could never be judged, because the
-pick on screen was not recorded on every path).
+"""The pick he was shown, one row per message (4 Dec 2026: the pick on screen was not
+recorded on every path).
 
 Every surface that works out a pick for a message writes one row here, keyed by the message's task id in learning.db (the
 join key that every path already has: the route hook, /sent and /chat_turn all log or find that task):
@@ -34,7 +34,7 @@ FAMILIES = ("haiku", "sonnet", "opus", "fable")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # who wrote the row: the hook's own answer to the mod, a free / decider mode switch, the Code tab chip found by the exact
 # message or by the nearest answer in time, /sent (the chip at the send), the Chat tab sender, the chip's /route row for
-# a chat turn, a pick worked out but never on screen, a recovered old row (recover_picks.py), and the line printed in
+# a chat turn, a pick worked out but never on screen, a recovered old row, and the line printed in
 # the `claude` terminal (terminal.py: data/terminal/<session>.json says the line was really printed)
 SOURCES = ("mod", "mode", "chip", "chip-nearest", "sent", "sender", "computed", "unseen", "recovered", "terminal")
 AUTHORITATIVE = ("sent",)            # may replace a shown row with an unshown one

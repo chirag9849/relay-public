@@ -101,6 +101,7 @@ async function toClaude(body) {
 // may stop at any moment). {from, answer} is where it came from on claude.ai; {id} a job of the Relay server (the Claude
 // app). The text is dropped from it as soon as it is sent.
 const HUMANIZE_MAX = 100000;
+const CHAT_OPEN_MS = 20000;                  // for a Claude chat Relay opens to load
 const HUMANIZE_ID = /^[\w-]{20,64}$/;
 // Rule 259: a new chat on ChatGPT's "Instant" setting by default. The address names no model on purpose: ChatGPT keeps
 // its newest quick model behind Instant, so a new one is used the day it comes. Instant costs a paid plan none of its
@@ -189,7 +190,8 @@ async function humanizeChat(tab, path) {
   if (!job.chat) return { ok: false };
   const all = await gptChats(), old = all[job.chat];
   delete all[job.chat];
-  const kept = (j) => ({ id: j.id, answer: j.answer, chat: job.chat, old: j.old });       // no tab id: it means nothing later
+  // No tab id: it means nothing later. Of a part no words, only that it was one.
+  const kept = (j) => ({ id: j.id, answer: j.answer && j.answer.part ? Object.assign({}, j.answer, { part: {} }) : j.answer, chat: job.chat, old: j.old });
   all[job.chat] = { c: path, n: old && old.c === path ? old.n + 1 : 1,
     job: Object.assign(kept(job), { past: (job.past || []).map((p) => Object.assign(kept(p), { used: true })) }) };      // used: it keeps no tab open
   Object.keys(all).slice(0, -GPT_KEEP).forEach((k) => delete all[k]);
@@ -246,7 +248,32 @@ async function gptDone(tab, job, one, ms) {
   if (job.mine && [job].concat(job.past || []).every((j) => j.used)) setTimeout(() => chrome.tabs.remove(tab.id).catch(() => {}), ms);
 }
 
-// "Use in Claude" under a ChatGPT answer: to the Relay server's job, or to the claude.ai tab it came from.
+// The claude.ai tab that shows the chat a text came from; opened when there is none. His tab may have gone on to another
+// chat, with a draft of his in it, so it is never sent back. A chat with no address of its own is only in its own tab.
+async function claudeTab(one) {
+  const open = one.from ? await chrome.tabs.get(one.from).catch(() => null) : null;
+  if (!one.chat) return open;
+  const shows = (t) => !!t && !!t.url && new URL(t.url).pathname === one.chat;
+  return shows(open) ? open : (await chrome.tabs.query({ url: 'https://claude.ai' + one.chat + '*' })).find(shows) ||
+    chrome.tabs.create({ url: 'https://claude.ai' + one.chat });
+}
+
+// To content.js in that tab, which sends it there once. Only a message that reached nobody (the page is still loading) is
+// tried again.
+async function showTab(id) {
+  const shown = await chrome.tabs.update(id, { active: true });
+  await chrome.windows.update(shown.windowId, { focused: true });
+}
+async function toChat(tabId, msg) {
+  for (const end = Date.now() + CHAT_OPEN_MS; ;) {
+    try { return await chrome.tabs.sendMessage(tabId, msg); } catch (e) {
+      if (!/Receiving end does not exist/.test(String(e && e.message)) || Date.now() > end) return null;
+      await new Promise((r) => setTimeout(r, 300));
+    }
+  }
+}
+
+// "Use in Claude" under a ChatGPT answer: to the Relay server's job, or to the Claude chat it came from.
 async function humanizeResult(tab, body) {
   const job = await readJob(tab.id);
   const text = typeof body.text === 'string' ? body.text.slice(0, 2 * HUMANIZE_MAX) : '';
@@ -259,15 +286,15 @@ async function humanizeResult(tab, body) {
     return { ok: true, data: { where: 'server' } };
   }
   try {
-    if (!one.from) one.from = (await chrome.tabs.query({ url: 'https://claude.ai' + one.chat + '*' }))[0].id;     // a chat opened again later
-    const r = await chrome.tabs.sendMessage(one.from, { type: 'relay_human', text: text, answer: one.answer });
-    if (!r || !r.ok) return { ok: false };
+    const there = await claudeTab(one);
+    if (!there) return { ok: false };
+    await showTab(there.id);           // first: a tab the browser put to sleep does not answer
+    const r = await toChat(there.id, { type: 'relay_human', text: text, answer: one.answer });
+    if (!r || !r.ok) { await showTab(tab.id); return { ok: false }; }      // ChatGPT's tab says what to do
     await gptDone(tab, job, one, 0);
-    const from = await chrome.tabs.update(one.from, { active: true });
-    await chrome.windows.update(from.windowId, { focused: true });
     return { ok: true, data: { where: 'claude' } };
   } catch (e) {
-    return { ok: false };              // that tab is closed or shows something else
+    return { ok: false };              // that tab was closed meanwhile
   }
 }
 
@@ -424,12 +451,6 @@ async function handle(msg, sender) {
       surface: 'chat', files: cleanFiles(b.files), prior_turns: cleanTurns(b.prior_turns)
     }, BRAIN_LIMIT_MS, MEMORY_HEADERS);
   }
-  if (msg.type === 'picker') {
-    // Only one of the three picker names goes out, nothing else from the page.
-    const p = msg.body && msg.body.picker;
-    if (['7p', '10p', '17p'].indexOf(p) < 0) return { ok: false, error: 'picker' };
-    return postJson('/api/picker', { picker: p }, EVENT_LIMIT_MS * 2);
-  }
   if (msg.type === 'profile') {
     // One word about his Claude profile (match or old), nothing from it.
     const st = msg.body && msg.body.state;
@@ -464,10 +485,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 // local server which version runs (/ext_hello), so the Relay window can say whether a manual reload is still needed.
 // Brave and Chrome reload an unpacked extension only while Developer mode is on (it must be on to load it at all);
 // if it was turned off, the reload switches the extension off and the Relay window shows the steps instead.
-// A new version is reloaded only after it was seen twice at least SETTLE_MS apart, so a half-copied folder never loads.
+// A new version is reloaded only after it was seen twice at least RELOAD_WAIT_MS apart, so a half-copied folder never loads.
 // This file may run under an older manifest (the browser restarts the worker from disk), so every newer API is checked.
 const CHECK_GAP_MS = 15000;
-const SETTLE_MS = 10000;
+const RELOAD_WAIT_MS = 10000;
 const PAGE_FILES = ['engine.js', 'logic.js', 'content.js', 'stopguard.js'];
 let lastCheck = 0;
 let seen = null;          // {version, at}: a newer version on disk, first seen at
@@ -569,12 +590,12 @@ async function checkUpdate(force) {
   let disk = await diskVersion();
   if (disk === running) disk = await changedFiles();      // the same label, other files
   if (disk && disk !== running) {
-    if (seen && seen.version === disk && now - seen.at >= SETTLE_MS) {
+    if (seen && seen.version === disk && now - seen.at >= RELOAD_WAIT_MS) {
       chrome.runtime.reload();
       return;
     }
     if (!seen || seen.version !== disk) seen = { version: disk, at: now };
-    setTimeout(() => checkUpdate(true), SETTLE_MS + 500);
+    setTimeout(() => checkUpdate(true), RELOAD_WAIT_MS + 500);
     return;
   }
   seen = null;

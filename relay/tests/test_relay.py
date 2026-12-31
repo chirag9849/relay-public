@@ -1726,6 +1726,8 @@ class TestDocuments(unittest.TestCase):
 
     def test_cli_status_prints_text_and_json_on_request(self):
         class FakeRelay:
+            cfg = {}
+
             def status(self):
                 return {"local": {"running": True, "model_installed": True, "model": "m"}, "cloud": [],
                         "cloud_ready": 0, "today": []}

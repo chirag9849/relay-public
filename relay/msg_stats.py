@@ -12,28 +12,22 @@ version, Relay's pick against the model that actually answered.
   "pick unknown". tasks.suggested (learning.recommend) is never used.
 - Accuracy (verdict per message):
     pick stronger than the model used, or Opus on Opus: "right" (no API call; a stronger model is no worse)
-    otherwise judge.judge_one, only when judge.plan can say something about the pick: it answers the same message
-      (or the stronger model does) and the judge (judge.judge_model) compares blind, with the tool results when the tools only read; a turn
-      that changed things is reviewed from its trail, only when the pick is the model that ran
-    a weaker pick on a turn that changed things: "unknown" (the pick never ran, so nothing can be claimed)
-    sensitive text, a private chat, a short reply that led to no work, or a turn not found: "unknown" (never sent)
+    otherwise the verdict a check once recorded for that pick, if any; else "unknown". The paid checks are over
+    (learning.closed), so nothing is sent anywhere.
 - used_verdict ("good" or "bad", only on some rows): when Relay's pick has no right or wrong (not recorded, or
-  nothing could be said about it) but a check was bought about the model that really answered. It is that model's
-  verdict, counted apart and never part of Relay's accuracy.
-  Verdicts are learning.db outcomes (judge "auto", "evidence" or "outcome"; candidate = Relay's pick), so nothing is
-  paid twice; "estimate" verdicts bought before 28 Nov evening are still read.
+  nothing could be said about it) but a check was once bought about the model that really answered. It is that
+  model's verdict, counted apart and never part of Relay's accuracy.
+  Verdicts are old learning.db outcomes (judge "auto", "evidence", "outcome" or "estimate"; candidate = the pick).
 - clicked: true on a row when he clicked any Relay choice for that message, whether or not the model he used is
   the pick (he has taken its advice either way).
-- The two paid weeks (judge.in_window; no check is ever bought after them) and the owner's remote switch
-  (learning_switch.py): the same rules as judge.py, the same money limits, one lock (a pass is skipped while the other holds it) and one check a job between the two.
-  Messages are read as judge.typed_text reads them.
+- Messages are read as judge.typed_text reads them.
 - Writes data/msg_stats.json: rows {task, ts, pick, used, verdict, basis, used_cost, pick_cost, pick_reread}, every message since the
   new version (the newest LIMIT_ROWS of each kind are re-checked, and any older row still pending; the rest are
   carried over); Chat tab
-  turns (chat_capture.py) are rows too, judged only by judge.run_once, with no costs; costs in US$ for this
+  turns (chat_capture.py) are rows too, with no costs; costs in US$ for this
   PC only (the public page gets only counts and a percentage, via relay_stats.py). Never any message text.
 Not owner only: it ships in the friend pack (build_pack.py RELAY_FILES) because judge.py's worker runs it on each PC.
-It writes data/msg_stats.json on that PC only; its judging calls go through judge.py on that PC's own key.
+It writes data/msg_stats.json on that PC only and calls no API.
 """
 from __future__ import annotations
 
@@ -41,9 +35,7 @@ import hashlib
 import io
 import json
 import os
-import random
 import time
-from datetime import datetime
 from pathlib import Path
 
 import budget
@@ -56,6 +48,7 @@ PROJECTS = Path(os.path.expanduser("~")) / ".claude" / "projects"
 OUT_NAME = "msg_stats.json"
 LIMIT_ROWS = 200
 CHAT_SOURCES = ("chat-web", "chat-desktop")
+DONE_JUDGES = "('auto','evidence','outcome')"     # learning.db judges of the old paid checks
 # a click on any Relay choice (the chips' events through server.save_event, and the Code tab mod's)
 CLICK_EVENTS = ("switched", "chosen", "choice", "picked", "split_added", "cache_switch", "failed")
 CLICK_SOURCE = {"code": "claude-code", "extension": "chat-web", "desktop": "chat-desktop"}     # no surface = the mod
@@ -78,9 +71,9 @@ def find_transcript(session: str, projects: Path = PROJECTS) -> Path | None:
 
 
 def _real_prompt(d: dict) -> tuple[str, bool] | None:
-    """The owner's typed text when this line is a real prompt (same filter as judge.read_turn), or a message he
+    """The owner's typed text when this line is a real prompt, or a message he
     sent while Claude was working (stored as a queued_command attachment): (text, queued)."""
-    if d.get("isSidechain"):                             # a helper's own prompt is not a job (judge.read_turn skips it)
+    if d.get("isSidechain"):                             # a helper's own prompt is not a job
         return None
     att = d.get("attachment") if d.get("type") == "attachment" else None
     if isinstance(att, dict) and att.get("type") == "queued_command":
@@ -142,9 +135,8 @@ def turns(data: bytes) -> list[dict]:
 
 
 def _unread() -> dict:
-    """turns; pos: the next byte to read; size; mark: the last bytes read; lines read, timed: (line, time) of the last
-    one with a time; private: where the chat became someone else's (judge.private_line)."""
-    return {"turns": [], "pos": 0, "size": 0, "mark": b"", "lines": 0, "timed": None, "private": None}
+    """turns; pos: the next byte to read; size; mark: the last bytes read."""
+    return {"turns": [], "pos": 0, "size": 0, "mark": b""}
 
 
 def _chat(path: Path) -> dict:
@@ -170,26 +162,6 @@ def _chat(path: Path) -> dict:
     return chat
 
 
-def _quiet(chat: dict, now: float, quiet_s: float) -> bool:
-    """judge.quiet, from what _scan noted."""
-    n, when = chat["timed"] or (0, 0.0)
-    return chat["lines"] - n >= 200 or now - when >= quiet_s
-
-
-def _turn_text(path: Path, chat: dict, n: int, context_chars: int) -> dict | None:
-    """judge.read_turn for job n, reading only that job and as many before it as the context needs."""
-    jobs, back = chat["turns"], 1
-    while True:
-        first = max(0, n - back)
-        got = judge.read_turn(path, context_chars, upto=jobs[n]["end"], start=jobs[first]["start"] if first else 0)
-        if not got or not first or len(got["context"]) >= context_chars:
-            break
-        back *= 4
-    if got and chat["private"] is not None and chat["private"] < jobs[n]["end"]:
-        got["excluded"] = True
-    return got
-
-
 def _scan(lines, chat: dict) -> dict:
     """Adds the lines of an open file, from chat["pos"] on, to chat."""
     out, pos, raw = chat["turns"], chat["pos"], b""
@@ -201,18 +173,9 @@ def _scan(lines, chat: dict) -> dict:
                 break                                    # still being written: read again next time
             d = None
         start, pos = pos, pos + len(raw)
-        chat["lines"] += 1
         chat["mark"], raw = raw[-200:], b""
-        if out:
-            out[-1].pop("checks", None)                  # this job or what follows it changed
         if not isinstance(d, dict):
             continue
-        try:
-            chat["timed"] = chat["lines"], datetime.fromisoformat(d["timestamp"]).timestamp()
-        except (ValueError, KeyError, TypeError):
-            pass
-        if chat["private"] is None and judge.private_line(d):
-            chat["private"] = start
         got = _real_prompt(d)
         if got is not None:
             prompt, queued = got
@@ -222,7 +185,7 @@ def _scan(lines, chat: dict) -> dict:
             if out:
                 out[-1]["end"] = start
             out.append({"prompts": [prompt], "start": start, "end": None, "model": None, "requests": {}, "tools": 0,
-                        "stop": None, "uuid": d.get("uuid")})
+                        "stop": None})
             continue
         msg = d.get("message")
         if not out or d.get("type") != "assistant" or d.get("isSidechain") or not isinstance(msg, dict):
@@ -286,12 +249,10 @@ def _tasks(learn, since: float, limit_rows: int) -> list[dict]:
 
 def _chat_rows(data_dir, learn, since: float, pending: dict) -> tuple[list[dict], int]:
     """(Chat tab rows, the first task id of the newest LIMIT_ROWS): the pick the chip showed against the model that
-    answered. pending = older rows to check again. No API call here and no text: judge.run_once judges them while
-    chat_capture still holds the text."""
+    answered. pending = older rows to check again."""
     got = learn._exec(f"SELECT id, ts, routed_to, model FROM tasks WHERE source IN {CHAT_SOURCES} AND ts>=? "
                       "ORDER BY id DESC LIMIT ?", (since, -1 if pending else LIMIT_ROWS), fetch=True)
     floor = got[:LIMIT_ROWS][-1][0] if got else 0
-    waiting = {q.get("task") for q in judge.load_queue(data_dir) if q.get("capture")}
     rows = []
     for task, ts, pick, used in reversed([g for g in got if g[0] >= floor or g[0] in pending]):
         pick = pick if pick in RANK else None
@@ -308,7 +269,7 @@ def _chat_rows(data_dir, learn, since: float, pending: dict) -> tuple[list[dict]
         elif _by_rule(pick, used):
             verdict = "right"
         else:
-            verdict = _verdict(learn, [task], pick) or ("pending" if task in waiting else "unknown")
+            verdict = _verdict(learn, [task], pick) or "unknown"
         row = {"task": task, "ts": float(ts), "pick": pick, "used": used, "verdict": verdict,
                "used_cost": 0.0, "pick_cost": 0.0, "surface": "chat"}
         if not seen:
@@ -413,37 +374,21 @@ def _note_used(learn, row: dict, task_ids: list) -> None:
     """used_verdict: what a check of its own work said about the model that answered (never an estimate), on a row
     where Relay's pick has no right or wrong. It is never counted in Relay's accuracy."""
     if row["used"] in RANK and row["verdict"] not in ("right", "wrong"):
-        got = _verdict(learn, task_ids, row["used"], judge.DONE_JUDGES)
+        got = _verdict(learn, task_ids, row["used"], DONE_JUDGES)
         if got:
             row["used_verdict"] = "good" if got == "right" else "bad"
 
 
-def build(data_dir, learn, cfg, **kw) -> dict | None:
-    """The stats rows; judges what still needs it, up to `limit` calls (none: the week's money decides). None
-    when another judge pass holds the lock: this one is skipped."""
+def build(data_dir, learn, **kw) -> dict | None:
+    """The stats rows. None when another pass holds the lock: this one is skipped."""
     with judge.only_one(data_dir) as free, learn.kept_open():
-        return _build(data_dir, learn, cfg, **kw) if free else None
+        return _build(data_dir, learn, **kw) if free else None
 
 
-def _build(data_dir, learn, cfg, projects: Path = PROJECTS, post=None, now: float | None = None, rng=None,
-           limit: int | None = None, since: float | None = None, hook_state: dict | None = None) -> dict:
+def _build(data_dir, learn, projects: Path = PROJECTS, now: float | None = None, since: float | None = None) -> dict:
     import datetime as _dt
-    live = now is None                                  # no injected clock: each purchase reads the time again
     now = time.time() if now is None else now
-    rng = rng or random.Random()
-    base = judge.live_opts(data_dir, cfg)
-    o = judge.in_window(data_dir, base, now)
     since = (_dt.datetime(2026, 11, 28, 3, 51, tzinfo=budget.IST).timestamp() if since is None else since)
-    if not o["enabled"]:
-        limit = 0                                       # also the owner's remote switch, whatever limit is passed
-    elif limit is None:
-        limit = float("inf")
-    log_rows = judge.read_log(data_dir)
-    # turns judge.run_once is about to take: it goes first, then its verdict is reused here
-    queued = set() if o.get("over") else {q.get("task") for q in judge.load_queue(data_dir)}
-    hook_state = judge._hook_state(data_dir) if hook_state is None else hook_state
-    pool_cfg = judge.pool_cfg(o)
-    post = post or judge.default_post(o)
     cache: dict[str, dict] = {}
     rows, assigned = [], []
     previous = _previous(data_dir)
@@ -471,8 +416,7 @@ def _build(data_dir, learn, cfg, projects: Path = PROJECTS, post=None, now: floa
             path = find_transcript(t["session"], projects)
             chat = _chat(path) if path else _unread()
             tl = chat["turns"]
-            cache[t["session"]] = {"tl": tl, "path": path, "cursor": 0, "size": chat["size"], "chat": chat,
-                                   "quiet": _quiet(chat, now, float(o["quiet_s"])),
+            cache[t["session"]] = {"tl": tl, "path": path, "cursor": 0,
                                    "flat": [(i, p) for i, tn in enumerate(tl) for p in tn["prompts"]]}
         c = cache[t["session"]]
         hit = next((k for k in range(c["cursor"], len(c["flat"])) if _matches(t, c["flat"][k][1])), None)
@@ -489,12 +433,11 @@ def _build(data_dir, learn, cfg, projects: Path = PROJECTS, post=None, now: floa
         assigned.append((t, row, c["flat"][hit][0]))
     for path in set(_CHATS) - {c["path"] for c in cache.values()}:
         del _CHATS[path]
-    # one job can hold several messages (sent while Claude worked): its cost is split, it is judged once per pick
+    # one job can hold several messages (sent while Claude worked): its cost is split, one verdict per pick
     jobs: dict = {}
     for t, _row, ti in assigned:
         jobs.setdefault((t["session"], ti), []).append(t["task"])
     done: dict = {}
-    settings = _settings(o)
     for t, row, ti in assigned:
         c = cache[t["session"]]
         turn, pick = c["tl"][ti], t["pick"]
@@ -504,13 +447,6 @@ def _build(data_dir, learn, cfg, projects: Path = PROJECTS, post=None, now: floa
         job = jobs[(t["session"], ti)]
         n = len(job)
         row.update(used=used, used_cost=round(price(used, turn["requests"]) / n, 6), used_effort=turn.get("effort"))
-        if used == "fable" and ((cfg or {}).get("router_v5") or {}).get("fable_pick") is True:
-            try:                                         # rule 221: a free evidence row for his own Fable use
-                import fable_pick
-                fable_pick.note_use(data_dir, t["task"], ts=t["ts"])
-                row["evidence"] = "fable"
-            except Exception:
-                pass
         if pick is None:
             continue
         row["pick_cost"] = round(price(pick, turn["requests"]) / n, 6)
@@ -529,52 +465,7 @@ def _build(data_dir, learn, cfg, projects: Path = PROJECTS, post=None, now: floa
         if known:
             row["verdict"] = done[key] = known
             continue
-        running = turn["end"] == c["size"] and (turn["stop"] == "tool_use" or not c["quiet"])
-        if running or queued.intersection(job):
-            row["verdict"] = "pending"
-            continue
-        job_key = f"{t['session']}:{turn['uuid'] or turn['start']}"               # as judge.job_of names it
-        if judge.asked(log_rows, job, pick, now) or job_key in judge.paid_jobs(log_rows):
-            done[key] = row["verdict"] = "unknown"
-            continue
-        item = {"task": t["task"], "model": used, "session": t["session"]}
-        rt, checks = None, turn.setdefault("checks", {})    # what can be checked, until the job or a setting changes
-        excluded = ((hook_state.get("sessions") or {}).get(t["session"]) or {}).get("excluded")
-        ask = (pick, t["sensitive"], bool(excluded), settings)
-        if ask not in checks:
-            rt = _turn_text(c["path"], c["chat"], ti, int(o["context_chars"]))
-            task_row = {"category": None, "sensitive": t["sensitive"], "source": "claude-code"}
-            checks[ask] = (None if judge.skip_reason(item, rt, task_row, hook_state, o)
-                           else judge.plan(rt, used, pick, o))
-        todo = checks[ask]
-        if todo is None or todo[1] != pick:              # nothing grounded can be said about the pick
-            done[key] = row["verdict"] = "unknown"
-            continue
-        if live and limit > 0:                          # a long pass: the window and week as they are now
-            now = time.time()
-            o = judge.in_window(data_dir, base, now)
-            limit = limit if o["enabled"] else 0
-        row["verdict"] = "unknown" if o.get("over") else "pending"     # after the two weeks nothing is bought
-        if (limit <= 0 or not judge.log_writable(data_dir)
-                or not judge.affordable(o, judge.worst_usd(o, todo[0], used, pick), now)):
-            continue
-        rt = rt or _turn_text(c["path"], c["chat"], ti, int(o["context_chars"]))
-        spend = judge.spender(data_dir, pool_cfg, now, {"task": t["task"], "candidate": pick, "job": job_key,
-                                                        "via": "msg_stats"})
-        res = judge.judge_one(item, rt, o, post, rng, spend, pick=pick)
-        if res["usd"] or res["verdict"]:
-            limit -= 1
-        entry = {"ts": now, "task": t["task"], "opus": used == "opus", "usd": res["usd"], "mode": res.get("mode"),
-                 "verdict": res["verdict"], "candidate": pick, "via": "msg_stats", "job": job_key}
-        judge.log_result(data_dir, entry)
-        log_rows.append(entry)                          # one check a job, within this pass too
-        if res["verdict"]:
-            learn.record_outcome(int(t["task"]), judge.JUDGE_OF[res["mode"]], res["verdict"], candidate=pick,
-                                 note=judge.note("msg_stats", res["mode"], res["reason"]))
-            row["verdict"] = _right(res["verdict"])
-        else:
-            row["verdict"] = "unknown"                  # unclear or a failed call: nothing recorded
-        done[key] = row["verdict"]
+        row["verdict"] = "unknown"                      # no check will ever be bought
     for t, row, ti in assigned:
         _note_used(learn, row, jobs[(t["session"], ti)])
         _note_basis(row)
@@ -594,15 +485,6 @@ def _build(data_dir, learn, cfg, projects: Path = PROJECTS, post=None, now: floa
             r["clicked"] = True
     return {"since": _iso(since), "generated_at": _iso(now),
             "rows": sorted(older + rows + chat, key=lambda r: r.get("ts", 0))}
-
-
-def _settings(o: dict) -> str:
-    """Everything outside the chat that decides whether a job can be checked."""
-    try:
-        import privacy
-        return repr((sorted(o.items()), privacy.load_terms()))
-    except ImportError:
-        return repr(sorted(o.items()))
 
 
 def _previous(data_dir) -> list:
@@ -625,28 +507,23 @@ def write(data_dir, stats: dict) -> Path:
     return p
 
 
-def update(data_dir, learn, cfg, **kw) -> dict | None:
-    """One pass for the judge Worker: build (judging within the daily limit) and write the file. None, and nothing
-    written, while another judge pass holds the lock."""
+def update(data_dir, learn, **kw) -> dict | None:
+    """One pass for judge.Worker: build and write the file. None, and nothing written, while another pass holds the
+    lock."""
     with judge.only_one(data_dir) as free, learn.kept_open():
         if not free:
             return None
-        stats = _build(data_dir, learn, cfg, **kw)
+        stats = _build(data_dir, learn, **kw)
         write(data_dir, stats)
     return stats
 
 
 if __name__ == "__main__":
-    import argparse
     import learning
-    import relay as relay_core
-    ap = argparse.ArgumentParser(description="Per-message Relay stats for this PC.")
-    ap.add_argument("--limit", type=int, default=0, help="API judgings allowed in this run (0 = none, a dry run)")
-    a = ap.parse_args()
     d = judge._data_dir(None)
-    s = update(d, learning.Learning(d / "learning.db"), relay_core.load_config(), limit=a.limit)
+    s = update(d, learning.Learning(d / "learning.db"))
     if s is None:
-        raise SystemExit("Another judge pass is running. Try again in a minute.")
+        raise SystemExit("Another pass is running. Try again in a minute.")
     v = [r["verdict"] for r in s["rows"]]
     print(f"{len(v)} messages: "
           + ", ".join(f"{k} {v.count(k)}" for k in ("right", "wrong", "unknown", "pick unknown", "pending")))

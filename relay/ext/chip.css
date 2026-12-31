@@ -162,8 +162,6 @@
 #relay-chip .relay-info > span.relay-infosplit { margin-top: 2px; padding-top: 6px; border-top: 1px solid var(--sui-hair); }
 #relay-chip .relay-infoact { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 #relay-chip .relay-infoact button { padding: 1px 8px; font-size: 11px; }
-#relay-chip .relay-info .relay-picker button { padding: 1px 8px; font-size: 11px; }
-#relay-chip .relay-info .relay-picker button[aria-pressed="true"] { border: 2px solid var(--sui-best); box-shadow: inset 0 0 0 1px var(--sui-black); }
 
 /* The tour (rule 274): one card under the table. Width 0 with min-width 100%: its words wrap to the table's width and
    never widen the chip. Two columns, so the left words of a card line up. */
@@ -383,8 +381,7 @@
 }
 .relay-free-foot button[hidden] { display: none; }
 
-/* Humanize (rule 247). The button sits in claude.ai's own action row, so it takes that row's colours; the card under an
-   answer, the line at the top of ChatGPT and the row under its answers have Relay's look on light and dark pages. */
+/* Humanize (rule 247). The button sits in claude.ai's own action row, so it takes that row's colours; its card, the line at the top of ChatGPT and the row under its answers have Relay's look on light and dark pages. */
 .relay-hz-btn {
   align-self: center;
   margin: 0 2px;
@@ -405,8 +402,7 @@
   font: 400 13px/1.5 "Segoe UI", system-ui, sans-serif;
 }
 .relay-human, .relay-gpt-line { color: var(--sui-text); background: var(--sui-panel); border: 1px solid var(--sui-line); border-radius: 6px; }
-.relay-human { width: 100%; margin: 10px 0 4px; }
-.relay-human.relay-human-float {
+.relay-human {
   position: fixed;
   z-index: 2147483000;
   width: 420px;
@@ -419,6 +415,14 @@
 .relay-human-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px 0; }
 .relay-human-title { font-weight: 600; color: var(--sui-white); }
 .relay-human-text { min-height: 0; max-height: 50vh; overflow-y: auto; padding: 6px 12px 10px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+/* Which part (rule 315): an example, then his own marked words, in the colour his selection has inside the framed answer. */
+.relay-human-part { margin: 6px 0; padding: 6px 8px; border: 1px solid var(--sui-line); border-radius: 5px; color: var(--sui-dim); }
+.relay-human-part mark { padding: 1px 0; color: #fff; background: linear-gradient(#1a5fe0, #1a5fe0) no-repeat 0 / 100% 100%; animation: relay-mark 1.2s ease-in-out 0.4s both; }
+@keyframes relay-mark { from { background-size: 0 100%; } }
+@media (prefers-reduced-motion: reduce) { .relay-human-part mark { animation: none; } }
+[data-relay-hz] { outline: 2px dashed #1e6cff; outline-offset: 6px; border-radius: 4px; }
+[data-relay-hz]::selection, [data-relay-hz] ::selection { color: #fff; background: #1a5fe0; }
+.relay-human button:disabled { opacity: 0.5; cursor: default; }
 .relay-human-foot { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 12px 10px; }
 .relay-gpt { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
 .relay-gpt-line {

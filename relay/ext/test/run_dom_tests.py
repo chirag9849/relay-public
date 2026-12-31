@@ -1,6 +1,6 @@
 """DOM tests for the Relay Brave extension, run in headless Brave (no network, no real account).
 
-    python ext/test/run_dom_tests.py [--brave PATH] [--only NAME] [--repeat N]
+    python ext/test/run_dom_tests.py [--brave PATH] [--only NAME] [--part K/N] [--repeat N]
 
 Each scenario is one page load of fixture.html (a stand-in for claude.ai, from a temp folder) with the real
 engine.js, logic.js and content.js, the real policy pack, a fake service worker and a fake conversation API.
@@ -66,6 +66,9 @@ SCENARIOS = {
     "paused_slow_page": "&nopicker=1",
     "enter_untouched": "",
     "server_down_local": "",
+    "relay_closed": "",
+    "relay_closed_at_open": "",
+    "relay_closed_route": "",
     "stuck_midchat_local": "&model=Sonnet",
     "follow_up_quiet_local": "",
     "server_hang_local": "",
@@ -83,6 +86,24 @@ SCENARIOS = {
     "paused_hides": "",
     "draft_posted_once": "",
     "incognito_no_route_no_draft": "",
+    "route_history": "",
+    "cancel_gives_back": "",
+    "cancel_empty_box": "",
+    "temporary_summary_in_memory": "",
+    "undo_failed_keeps_offer": "",
+    "left_on_model_own_pick": "",
+    "cancel_unknown_model_keeps_message": "",
+    "temporary_summary_stays_private": "",
+    "temporary_summary_unsent": "",
+    "temporary_summary_left_while_read": "",
+    "temporary_cancel_stays_cancelled": "",
+    "left_on_offer_follows_his_pick": "",
+    "closed_keeps_summary": "",
+    "missing_model": "&missing=Sonnet",
+    "temporary_footer": "",
+    "claude_prefix_in_menu": "",
+    "unknown_model": "",
+    "left_on_model": "",
     "incognito_no_picker": "&nopicker=1",
     "no_dislike_line": "",
     "update_line": "",
@@ -135,8 +156,6 @@ SCENARIOS = {
     "server_down_spinner_ends": "",
     # v6
     "footer_and_info": "",
-    "picker_row": "",
-    "picker_row_absent": "",
     "pause_button": "",
     "footer_without_short": "",
     "router_rules_no_cost": "",
@@ -149,6 +168,8 @@ SCENARIOS = {
     "close_chip": "",
     "hand_change_moves_now": "",
     "late_opus_asks_once_more": "",
+    "plan_starting_asks_once_more": "",
+    "plan_reasons_show_a_rules_pick": "",
     "cleared_box": "",
     "drag_chip": "",
     "drag_while_loading": "",
@@ -206,12 +227,12 @@ for _w, _h in ((1440, 900), (768, 1024), (375, 812)):
     SCENARIOS[f"chip_top_right {_w}"] = f"&w={_w}&h={_h}&strip=roomy"
 SCENARIOS["chip_place_from_other_tab"] = "&w=1440&h=900&strip=roomy"
 # Humanize (rule 247): on claude.ai (fixture.html), then on ChatGPT (chatgpt.html, every name that starts with gpt_).
-for _n in ("hz_button", "hz_text", "hz_first_click", "hz_secret", "hz_result", "hz_result 390", "hz_doc_choice", "hz_doc_round",
+for _n in ("hz_button", "hz_text", "hz_first_click", "hz_secret", "hz_result", "hz_result 390", "hz_part", "hz_part 390", "hz_part_lines", "hz_card_seen 1920", "hz_card_seen 390", "hz_sent_list", "learn_humanized", "hz_send_doubt", "hz_send_waits", "hz_send_limit", "hz_doc_choice", "hz_doc_round",
            "gpt_no_job", "gpt_types_and_sends", "gpt_long_text", "gpt_page_starts_slowly", "gpt_starter_page", "gpt_starter_late", "gpt_starter_between", "gpt_old_request", "gpt_same_chat", "gpt_same_chat_twice", "gpt_same_chat_deleted",
            "gpt_sign_in","gpt_sign_in_page", "gpt_draft",
            "gpt_no_typing", "gpt_not_taken", "gpt_reload_sent", "gpt_reload_not_sent", "gpt_use_in_claude", "gpt_use_no_tab",
-           "gpt_use_server", "gpt_own_prompt", "gpt_opened_again", "gpt_old_marks", "gpt_line_fits 390"):
-    SCENARIOS[_n] = "&w=390&h=800" if _n.endswith(" 390") else ""
+           "gpt_use_server", "gpt_copies_itself", "gpt_only_his_click", "gpt_own_prompt", "gpt_opened_again", "gpt_old_marks", "gpt_line_fits 390"):
+    SCENARIOS[_n] = "&w=390&h=800" if _n.endswith(" 390") else "&w=1920&h=950" if _n.endswith(" 1920") else ""
 
 
 # ---------------------------------------------------------------- a tiny WebSocket client (stdlib only)
@@ -404,9 +425,11 @@ def run_one(port: int, site: Path, name: str, extra: str, timeout: float = 45.0)
                     return json.loads(val[len("RESULT "):])
                 except ValueError:
                     return {"scenario": name, "pass": False, "error": "unreadable result", "checks": []}
-            if val.startswith("MOUSE "):   # a real mouse move for a scenario that tests :hover
-                x, y = map(float, val.split()[1:])
+            if val.startswith("MOUSE "):   # a real mouse move for a scenario that tests :hover, or "x y click"
+                x, y = map(float, val.split()[1:3])
                 ws.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y})
+                for kind in ("mousePressed", "mouseReleased") if val.endswith("click") else ():
+                    ws.call("Input.dispatchMouseEvent", {"type": kind, "x": x, "y": y, "button": "left", "clickCount": 1})
                 ws.call("Runtime.evaluate", {"expression": "window.__mouse=null"})
             time.sleep(0.25)
         return {"scenario": name, "pass": False, "error": "no result in the page", "checks": []}
@@ -425,12 +448,15 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--brave", default=BRAVE)
     ap.add_argument("--only")
+    ap.add_argument("--part", default="1/1", help="2/4: the second of four parts, to run side by side")
     ap.add_argument("--repeat", type=int, default=1)
     args = ap.parse_args()
     if not Path(args.brave).exists():
         print("Brave not found: " + args.brave)
         return 2
     names = [n for n in SCENARIOS if args.only in (n, n.split()[0])] if args.only else list(SCENARIOS)
+    part, parts = map(int, args.part.split("/"))
+    names = names[part - 1::parts]
     bad = 0
     work = Path(tempfile.mkdtemp(prefix="relay-dom-"))
     proc = None

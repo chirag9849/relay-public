@@ -25,37 +25,6 @@ class Stop(BaseException):
     """Ends the loop thread quietly (not an Exception, so the loop does not swallow it)."""
 
 
-class RatingsPathTests(unittest.TestCase):
-    def setUp(self):
-        self.dir = Path(tempfile.mkdtemp(prefix="relay-shared-"))
-        self.addCleanup(shutil.rmtree, self.dir, True)
-
-    def path_for(self, cfg):
-        fake = types.SimpleNamespace(data_dir=self.dir, _v3_config=lambda: cfg)
-        return server.RelayHTTPServer._ratings_path(fake)
-
-    def test_off_uses_his_own_ratings(self):
-        (self.dir / "effort_ratings_blended.json").write_text("{}", encoding="utf-8")
-        self.assertEqual(self.path_for({"shared": {"enabled": False}}).name, "effort_ratings.json")
-        self.assertEqual(self.path_for({}).name, "effort_ratings.json")
-
-    def test_on_uses_the_blend_when_it_exists(self):
-        self.assertEqual(self.path_for({"shared": {"enabled": True}}).name, "effort_ratings.json")
-        (self.dir / "effort_ratings_blended.json").write_text("{}", encoding="utf-8")
-        self.assertEqual(self.path_for({"shared": {"enabled": True}}).name, "effort_ratings_blended.json")
-
-    def test_only_true_counts_as_on(self):
-        (self.dir / "effort_ratings_blended.json").write_text("{}", encoding="utf-8")
-        for v in ("true", 1, "yes", None):
-            self.assertEqual(self.path_for({"shared": {"enabled": v}}).name, "effort_ratings.json", v)
-
-    def test_broken_config_falls_back(self):
-        def boom():
-            raise ValueError("bad json")
-        fake = types.SimpleNamespace(data_dir=self.dir, _v3_config=boom)
-        self.assertEqual(server.RelayHTTPServer._ratings_path(fake).name, "effort_ratings.json")
-
-
 class LoopTests(unittest.TestCase):
     def run_loop(self, rounds, tick_side_effect=None, configs=None):
         calls, waits = [], []

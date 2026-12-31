@@ -25,19 +25,28 @@ Endpoints:
   POST /sent       JSON {surface: "code", text, pick, ago_ms} -> {ok: true}; the desk helper: the message box
                    emptied, and this pick ("none" when no pick had appeared) was on the chip. It is linked only to
                    a Code message logged within a few seconds, so a draft he cleared records nothing.
-  GET  /api/picker -> {picker, choices}; POST {picker: "7p"|"10p"|"17p"}: which reader picks first messages (picker.py).
+  GET, POST /api/picker -> {picker: "10p", choices: ["10p"], fixed: true}: for older chips; there is one picker and nothing to save.
   GET  /memory/status, /memory/search?q=&limit=   Relay Memory (Chat Search) for the extension's search panel; read-only,
                    also while paused; the words and results are never logged (chatsearch_bridge.py). Only the
                    extension (its Origin) or a local helper sending "X-Relay-Client: deskhelper" (or "extension"),
                    never a request marked Sec-Fetch-Site cross-site / same-site without the extension's Origin.
   Humanize (humanize.py, rule 247: text for ChatGPT, memory only, the ids are never logged):
-  POST /humanize/job {text, chat?} -> {id, url, message}; GET /humanize/result?id= -> {state, text, n}: the desk helper.
+  POST /humanize/job {text, chat?} -> {id, url, message}; GET /humanize/result?id= -> {state, text, n};
+  POST /humanize/close {id}: the desk helper.
   GET  /humanize/job?id= -> {text, chat}; POST /humanize/state {id, state}; POST /humanize/result {id, text}: the extension.
   GET  /api/update -> {installed, newest, whats_new, can_update, page, updating} (update_notice.py): the Relay
        page or the extension, gated as GET /api/pause.
   POST /api/update  install it, as the Relay window's Update button does: the Relay page only.
   POST /load/pre, /load/post   Claude Code's own http hooks around a shell command (pc_load.py, rule 269): always 200, never
        a decision; a heavy command may wait here while the PC is full. GET /load/status -> settings, load, last 7 days.
+  POST /api/plan {on}  the switch between the person's Claude plan and the API key (smart_router.plan), written to
+        config.local.json: the Relay page, the Relay window and the extension. Off is refused without a saved API key.
+  POST /api/signin  opens Claude Code's own sign-in in a window on this PC (plan_calls.Hidden.open_sign_in). Same guards
+                    as /api/plan. GET /api/status?account=1 adds the signed-in e-mail, for this PC's page and window only.
+  POST /api/startup {on: true}  sets back what starts with the computer (startup_app.py); GET /api/status "startup"
+       says what is off. The Relay page only.
+  POST /plan/call, /plan/next, /plan/done   smart_router.plan: a question for Relay's hidden Claude Code and its
+  reply (plan_calls.py). No Origin, and X-Relay-Client "relay-plan" (call) or "claude-code" (next, done).
   The three v3 endpoints answer only requests from 127.0.0.1 whose Origin is absent (a local helper) or is
   chrome-extension://<config extension.ext_id> (the Brave extension); any other Origin gets 403. CORS headers
   are sent for that one origin only.
@@ -48,6 +57,7 @@ import argparse
 import base64
 import errno
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -65,6 +75,10 @@ from urllib.parse import parse_qs, urlsplit
 import activation
 import pause as pause_mod
 import picker
+import plan_calls
+import plan_meter
+import tray
+import startup_app
 import profile_check
 import ext_installs
 import ext_version
@@ -84,7 +98,7 @@ ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data"
 picker.TOTAL_S = 4.8             # the chips wait 6 s for /route; the hooks' own process keeps the shorter limit
 picker.HAIKU_S = 4.6             # a slow Haiku answer beats the rules' guess; 3.2 cut some off (its slowest took 3.16)
-picker.LATE_S = 12.0             # an Opus answer too late for the chip is kept for its next ask
+picker.LATE_S = 12.0             # a second reader's answer too late for the chip is kept for its next ask
 INDEX_PATH = ROOT / "web" / "index.html"
 TOUR_PATH = ROOT / "web" / "tour.html"
 
@@ -98,16 +112,22 @@ LOOPBACK_NAMES = {"127.0.0.1", "localhost", "::1"}
 DISCONNECT_ERRORS = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError)
 
 
+# Which install is answering: two Windows users share port 8765, and setup must not take the other one's Relay for its own.
+# abspath, not resolve(): setup (Get-InstallId, Stop-RelayProcesses) keeps a Windows folder link as written
+INSTALL_ID = hashlib.sha256(os.path.dirname(os.path.abspath(__file__)).lower().encode("utf-8")).hexdigest()[:16]
+
 V3_PATHS = {"/route": "_route", "/handover": "_handover", "/event": "_event",
             "/draft": "_draft_post", "/api/pause": "_pause_post", "/api/resume": "_resume_post",
-            "/turn_done": "_turn_done", "/chat_turn": "_chat_turn", "/sent": "_sent", "/api/picker": "_picker_post",
+            "/turn_done": "_turn_done", "/chat_turn": "_chat_turn", "/sent": "_sent", "/api/picker": "_picker_get",
             "/profile_check": "_profile_check_post", "/ext_hello": "_ext_hello_post",
             "/free_answer": "_free_answer",       # rule 237: refused while paused (not in PAUSED_OK)
             "/free_brain": "_free_brain",         # rule 238: the free brain's decision; refused while paused too
             "/humanize/job": "_humanize_job_post", "/humanize/state": "_humanize_state",     # rule 247
-            "/humanize/result": "_humanize_result_post",
+            "/humanize/result": "_humanize_result_post", "/humanize/close": "_humanize_close",
             "/load/pre": "_load_pre", "/load/post": "_load_post",   # rule 269: the start gate (pc_load.py)
-            "/api/update": "_update_post", "/tour": "_tour_post"}
+            "/plan/call": "_plan_call", "/plan/next": "_plan_next", "/plan/done": "_plan_done",   # plan_calls.py
+            "/api/update": "_update_post", "/tour": "_tour_post", "/api/plan": "_plan_switch", "/api/signin": "_plan_sign_in",
+            "/api/startup": "_startup_post"}      # startup_app.py, rule 282
 V3_GET_PATHS = {"/api/update": "_update_get",     # the gate of /api/pause: the Relay page or the extension
                 "/draft": "_draft_get", "/api/pause": "_pause_get", "/rating_due": "_rating_due",
                 "/api/picker": "_picker_get", "/api/profile_text": "_profile_text_get",   # v4: same origin rule as the POSTs
@@ -130,7 +150,10 @@ CHAT_TURN_MAX_BODY = 512 * 1024     # one finished Chat tab turn
 PAUSED_OK = {"/route", "/api/pause", "/api/resume", "/draft", "/sent", "/turn_done", "/chat_turn", "/ext_hello",
              "/load/pre", "/load/post",  # paused: the command runs at once
              "/api/update",             # his own click, as the Relay window's Update button, which pause does not stop
-             "/tour"}                   # his own click too: the tour can be skipped while paused
+             "/tour",                   # his own click too: the tour can be skipped while paused
+             "/plan/done",              # an answer already asked for: the caller is waiting for it
+             "/api/startup"}            # his own click too: setting the start back is not Relay working
+LOCAL_CONFIG = ROOT / "config.local.json"     # this PC's own settings, over config.json
 DRAFT_SECONDS = 120                  # a draft expires after this long (memory only, never written anywhere)
 DRAFT_MAX_CHARS = 20000
 DEFAULT_INR_PER_USD = 88
@@ -140,7 +163,7 @@ ROUTE_CACHE_SECONDS = 300
 FRESH_TOPIC_TOKENS = 20_000      # a chat smaller than this (choices.LONG_CHAT) is cheap to switch models in
 FAILED_PLAN = ("error:", "learning store unavailable")   # no real pick: never cached or recorded as one
 # the reader did not answer (smart_route.LAST reasons): the pick is the rules' own, so the next ask tries again
-READER_FAILED = re.compile(r"timeout|network|rate_limit|bad_answer|bad_reply|empty|budget|paused|(?:server|http|auth)_\d+")
+READER_FAILED = re.compile(r"timeout|network|rate_limit|bad_answer|bad_reply|empty|budget|paused|plan_[a-z_-]+|(?:server|http|auth)_\d+")
 CHAT_EVENT_SURFACES = {"extension": "web", "desktop": "desktop"}   # an /event surface -> its /chat_turn surface
 SENT_PICKS = ("haiku", "sonnet", "opus", "none")
 SENT_BEFORE_S, SENT_WINDOW_S = 2, 15  # a task logged this close to when the box last held the message is that message
@@ -149,12 +172,25 @@ SENT_MAX_AGE_MS = 120_000
 BUDGET_NOTE = "API budget reached, rules only"
 
 
+def _has_key() -> bool:
+    return bool(relay_core.get_key("RELAY_ANTHROPIC_API_KEY"))
+
+
+def _history(v) -> list:
+    """The last exchange the extension sends with a later message, as [{"role", "text"}], oldest first. Anything odd is
+    dropped, and [] is a request without it. It lives in the request only: never logged, stored or answered back."""
+    from followup import clip
+    return [{"role": t["role"], "text": clip(t["text"], 2000)} for t in (v[-4:] if isinstance(v, list) else [])
+            if isinstance(t, dict) and t.get("role") in ("user", "assistant")
+            and isinstance(t.get("text"), str) and t["text"].strip()]
+
+
 def _failed(plan: dict) -> bool:
     return str(plan.get("reason") or "").startswith(FAILED_PLAN)
 
 
 def _unread(plan: dict) -> bool:
-    """The reader failed (or Opus was asked and did not answer in time or could not be paid): not worth keeping."""
+    """The reader failed (or the second reader was asked and did not answer in time or could not be paid): not worth keeping."""
     h, v5 = plan.get("haiku"), plan.get("v5")
     chat = str(v5.get("reason") or "") if isinstance(v5, dict) else ""      # a Code follow-up's own readers (followup.py)
     if chat.startswith("second answer") or READER_FAILED.fullmatch(chat):
@@ -500,7 +536,7 @@ class RelayHandler(BaseHTTPRequestHandler):
     def _v3_origin(self) -> str | None:
         """The accepted Origin for a v3 request ('' when it has none), or None when it must be refused:
         the peer must be 127.0.0.1, the Host a loopback name, and the Origin absent or exactly the extension's.
-        /api/update and /tour also take the Relay page: exactly this server's own address, never another loopback port."""
+        /api/update, /api/plan, /api/signin, /api/startup and /tour also take the Relay page: exactly this server's own address, never another loopback port."""
         peer = (self.client_address or ("",))[0]
         if peer not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
             return None
@@ -514,7 +550,7 @@ class RelayHandler(BaseHTTPRequestHandler):
             return origin
         port = self.server.server_address[1]
         path = urlsplit(self.path).path
-        if (path in ("/api/update", "/tour")
+        if (path in ("/api/update", "/api/plan", "/api/signin", "/api/startup", "/tour")
                 and origin in (f"http://127.0.0.1:{port}", f"http://localhost:{port}")):
             return origin
         return None
@@ -594,23 +630,18 @@ class RelayHandler(BaseHTTPRequestHandler):
                "surface": surface,
                # v6: the effort he has set (the usage index baseline) and "fast" (rules and v5 offline only, no API call)
                "effort": body.get("effort") if body.get("effort") in usage_index.EFFORTS else None,
-               "fast": body.get("fast") is True}
+               "fast": body.get("fast") is True, "history": _history(body.get("history"))}
         # Join 5.2: the extension names the chat (a 64-character hash of its id, the same one /chat_turn carries), so
         # fable_pick can find this chat's own last reply. Anything else is dropped; the desk helper sends none.
         if isinstance(body.get("chat"), str) and re.fullmatch(r"[0-9a-f]{64}", body["chat"]):
             req["chat"] = body["chat"]
         sent_before = self.server.sent_seq
-        kind = picker.current(self.server.data_dir)      # read once: the cache key, the pick and the note all use this one
         # a pasted block whose whole text is here is read, so it is no file the readers cannot see
         readable = 1 if pasted.strip() and len(pasted) >= req["pasted_chars"] and req["attachments"] else 0
-        with picker.pinned(kind, req["attachments"] - readable):
+        with picker.unseen(req["attachments"] - readable):
             plan = self.server.route_plan(req)
         if not plan.get("paused"):
             self.server.last_route = self.server.clock()
-        if picker.fixed():
-            plan.pop("picker", None)     # one picker (rule 236): without the field neither chip shows the picker buttons
-        else:
-            plan["picker"] = kind
         try:
             import judge          # the pick he was shown (a hash of the typed text), so the judge can check it later
             import chat_capture
@@ -627,7 +658,7 @@ class RelayHandler(BaseHTTPRequestHandler):
                 fable_effort = top_effort or fb.get("effort")
                 top = "opus"                     # fable_pick.apply only ever moves the pick from an Opus cell
                 top_effort = fb.get("opus_effort") or ((plan.get("options") or {}).get("opus") or {}).get("effort")
-            # the note names the picker only when it answered: the 10p or 17p reader, or Haiku for 7p
+            # the note names the picker only when it answered; "7p" is Haiku on the long prompt (smart_route.classify_ex)
             h = plan.get("haiku")
             label = (h.get("picker") if h.get("picker") in picker.KINDS else "7p") if isinstance(h, dict) else None
             # the whole text, as the hooks and the judge hash it; not when he sent it while this was worked out
@@ -700,7 +731,7 @@ class RelayHandler(BaseHTTPRequestHandler):
         self._send_json(200, {"ok": True})
 
     def _chat_turn(self):
-        """A finished claude.ai or desktop Chat tab turn, kept on this PC for the judge (chat_capture.py).
+        """A finished claude.ai or desktop Chat tab turn, logged on this PC with no text (chat_capture.py).
         Nothing from the body is ever printed or logged here."""
         body = self._read_json_body(CHAT_TURN_MAX_BODY)
         try:
@@ -738,26 +769,39 @@ class RelayHandler(BaseHTTPRequestHandler):
     # ---- Relay v4: pause, resume and the draft the chips send to Second Brain
 
     def _pause_get(self):
-        self._send_json(200, pause_mod.state(self.server.clock(), self.server.data_dir))
-
-    def _picker_state(self) -> dict:
-        kind = picker.current(self.server.data_dir)
-        if picker.fixed():
-            return {"picker": kind, "choices": [kind], "fixed": True}
-        return {"picker": kind, "choices": list(picker.KINDS)}
+        self._send_json(200, {**pause_mod.state(self.server.clock(), self.server.data_dir), "install": INSTALL_ID})
 
     def _picker_get(self):
-        self._send_json(200, self._picker_state())
+        self._send_json(200, {"picker": picker.KIND, "choices": [picker.KIND], "fixed": True})
 
-    def _picker_post(self):
+    def _plan_switch(self):
         body = self._read_json_body()
+        if not isinstance(body, dict) or not isinstance(body.get("on"), bool):
+            raise BadRequest("send {on: true or false}")
+        if not body["on"] and not _has_key():
+            raise BadRequest("No API key is saved on this PC, so Relay stays on your plan.", 409)
+        try:        # a file that cannot be read is left as it is, never written over
+            local = json.loads(LOCAL_CONFIG.read_text(encoding="utf-8-sig")) if LOCAL_CONFIG.exists() else {}
+            local.setdefault("smart_router", {})["plan"] = body["on"]
+            tmp = LOCAL_CONFIG.with_name(f"{LOCAL_CONFIG.name}.{threading.get_ident()}.tmp")
+            tmp.write_text(json.dumps(local, indent=2), encoding="utf-8")
+            os.replace(tmp, LOCAL_CONFIG)
+        except (OSError, ValueError, TypeError, AttributeError):
+            raise BadRequest("could not save the switch", 500)
+        self._send_json(200, {"on": body["on"]})
+
+    def _plan_sign_in(self):
+        self._read_json_body()
+        hidden = self.server.plan_hidden
+        if not hidden:
+            raise BadRequest("not available here", 404)
         try:
-            picker.choose(body.get("picker") if isinstance(body, dict) else None, self.server.data_dir, self.server.clock())
-        except ValueError as e:
-            raise BadRequest(str(e))
+            opened = hidden.open_sign_in()
         except OSError:
-            raise BadRequest("could not save the picker", 500)
-        self._send_json(200, self._picker_state())
+            raise BadRequest("could not open the sign-in window", 500)
+        if not opened:
+            raise BadRequest(plan_calls.WORDS["not_found"], 409)
+        self._send_json(200, {"ok": True})
 
     # ---- is Relay's text in his Claude profile? (profile_check.py, 2 Dec 2026)
 
@@ -827,7 +871,7 @@ class RelayHandler(BaseHTTPRequestHandler):
     def _draft_get(self):
         self._send_json(200, self.server.get_draft())
 
-    # ---- Relay v4 phase 2: the Code tab rating, shown in the desk helper's chip
+    # ---- Relay v4 phase 2: a Code tab reply finished
 
     def _turn_done(self):
         body = self._read_json_body()
@@ -837,19 +881,14 @@ class RelayHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"due": False, "paused": True})
             return
         cfg = self.server._v3_config()
-        due = self.server.code_rating().turn_done(body.get("session"), body.get("model"), body.get("effort"),
-                                                  cfg, task=body.get("task"))
         if (cfg.get("router_v5") or {}).get("fable_pick") is True and isinstance(body.get("session"), str):
             import fable_pick      # the chat's last reply, for the stuck-on-Opus check (rule 221)
             fable_pick.note_turn(self.server.data_dir, "code:" + body["session"][:80], body.get("model"),
                                  body.get("effort"), body.get("task"), surface="code", now=self.server.clock())
-        self._send_json(200, {"due": due})
+        self._send_json(200, {"due": False})
 
-    def _rating_due(self):
-        if pause_mod.is_paused(self.server.clock(), self.server.data_dir):
-            self._send_json(200, {"due": False})
-            return
-        self._send_json(200, self.server.code_rating().due())
+    def _rating_due(self):       # nothing is ever due; older extensions may still ask
+        self._send_json(200, {"due": False})
 
     # ---- Relay Memory (Chat Search) from the chip, J22. Read-only, so it also answers while Relay is paused (rule 202
     # stops Relay's own work, not his own search). The words and the results are never logged, stored or kept.
@@ -954,6 +993,10 @@ class RelayHandler(BaseHTTPRequestHandler):
             raise BadRequest(f"state must be one of: {', '.join(humanize.STATES)}")
         self._humanize_done(self.server.humanize_jobs().set_state(body.get("id"), body["state"]))
 
+    def _humanize_close(self):
+        if self._caller_ok("deskhelper"):
+            self._humanize_done(self.server.humanize_jobs().close(self._humanize_body().get("id")))
+
     def _humanize_result_post(self):
         if not self._caller_ok("extension"):
             return
@@ -992,10 +1035,17 @@ class RelayHandler(BaseHTTPRequestHandler):
     # ---- the start gate (pc_load.py, rule 269): Claude Code's http hooks ask before and after a shell command. Every
     # answer is 200 with {} or a note, never a decision, so a command is never blocked and his permission rules stand.
 
-    def _load_call(self, what: str):
+    def _only(self, name: str, who: str) -> bool:
+        """For local code alone: it names itself in X-Relay-Client and sends no Origin. Otherwise 403."""
         client = (self.headers.get(MEMORY_CLIENT_HEADER) or "").strip().lower()
-        if client != "claude-code" or self.headers.get("Origin") is not None:
-            self._error(403, "this request is not allowed (only Claude Code's own hooks)")
+        if (client == name and self.headers.get("Origin") is None
+                and not (self.path.startswith("/plan/") and self.headers.get("Sec-Fetch-Site") is not None)):
+            return True
+        self._error(403, f"this request is not allowed (only {who})")
+        return False
+
+    def _load_call(self, what: str):
+        if not self._only("claude-code", "Claude Code's own hooks"):
             return
         body = self._read_json_body(DRAIN_LIMIT)     # the "after" call carries the command's whole output
         answer = {}
@@ -1017,6 +1067,64 @@ class RelayHandler(BaseHTTPRequestHandler):
             self._send_json(200, self.server.load_gate().status())
         except ImportError:             # a copy without pc_load.py (a friend pack)
             self._send_json(200, {"settings": {"mode": "off"}, "why": "not_installed"})
+
+    # ---- smart_router.plan (plan_calls.py): Relay queues a question, its hidden Claude Code takes it and sends the reply
+
+    def _plan_call(self):
+        if not self._only("relay-plan", "Relay's own code"):
+            return
+        body = self._read_json_body(plan_calls.MAX_CALL_BODY)
+        ask, wait = (body.get("body"), body.get("timeout")) if isinstance(body, dict) else (None, None)
+        why = plan_calls.problem(ask)
+        if why or type(wait) not in (int, float) or not wait > 0:
+            raise BadRequest(why or "timeout must be a number of seconds")
+        status, got = self.server.plan_queue.call(ask, max(0.05, min(wait, plan_calls.MAX_WAIT_S) - plan_calls.ANSWER_S),
+                                                  lambda: plan_calls.alive(self.connection))
+        if status == "none":
+            self._error(503, "plan_not_ready")
+        elif status == "timeout":
+            self._error(504, "timeout")
+        elif "reason" in got:
+            self._error(502, got["reason"])
+        else:     # as the Messages API answers, so smart_route reads both the same way
+            self._send_json(200, {"content": [{"type": "text", "text": got["text"]}], "model": got["model"],
+                                  "usage": got["usage"], "stop_reason": "end_turn"})
+
+    def _plan_plugin(self) -> bool:
+        """The hidden Claude Code this server started, and no other program: it sends its start's secret."""
+        if not self._only("claude-code", "Relay's Claude Code plugin"):
+            return False
+        key = getattr(self.server.plan_hidden, "key", "")
+        if key and hmac.compare_digest((self.headers.get("X-Relay-Key") or "").encode("utf-8"), key.encode("utf-8")):
+            return True
+        self._error(403, "this request is not allowed (only Relay's Claude Code plugin)")
+        return False
+
+    def _plan_next(self):
+        if not self._plan_plugin():
+            return
+        self._read_json_body()      # unread, it would hide a closed connection from plan_calls.alive
+        job = self.server.plan_queue.next(plan_calls.POLL_S, lambda: plan_calls.alive(self.connection))
+        self._send_json(200, job or {})
+
+    def _plan_done(self):
+        if not self._plan_plugin():
+            return
+        body = self._read_json_body(plan_calls.MAX_BODY)
+        if not isinstance(body, dict):
+            raise BadRequest("the body must be a JSON object")
+        if isinstance(body.get("text"), str):
+            result = {"text": body["text"], "usage": body.get("usage"), "model": body.get("model")}
+        else:      # a short code, never a message
+            result = {"reason": "plan_" + (re.sub(r"[^a-z_-]", "", str(body.get("reason") or ""))[:40] or "failed")}
+        if type(body.get("until")) in (int, float):      # milliseconds: the plan is full until then
+            self.server.plan_queue.hold(body["until"] / 1000, body.get("free") is True)
+        if body.get("noPlan") is True:
+            self.server.plan_queue.no_plan = True
+        if self.server.plan_queue.done(body.get("id"), result):
+            self._send_json(200, {"ok": True})
+        else:
+            self._error(404, "this request has expired")
 
     # ---- routes
 
@@ -1106,10 +1214,30 @@ class RelayHandler(BaseHTTPRequestHandler):
         except Exception as e:  # report, do not crash the server
             self._error(500, f"status failed: {type(e).__name__}: {e}")
             return
-        if isinstance(data, dict):   # v4: the chips read the testing period from here (rating question)
-            lc = self.server._v3_config().get("learning") or {}
-            data["learning"] = {"shadow_until": lc.get("shadow_until"), "shadow": lc.get("shadow", True) is not False}
+        if isinstance(data, dict):
+            has_key = _has_key()
+            data["plan"] = _plan_status(self.server, self.server.data_dir, _stopped(self.server.data_dir), has_key)
+            data["plan"]["has_key"] = has_key        # yes or no only: the API key button shows only where one is saved
+            # the e-mail: asked for by the page and the window of this PC (the switch's guard), never by the extension
+            if (data["plan"]["on"] and self.server.plan_hidden and "account" in parse_qs(urlsplit(self.path).query)
+                    and self._v3_origin() == ""
+                    and (self.headers.get("Sec-Fetch-Site") or "").strip().lower() not in CROSS_SITE):
+                data["plan"]["email"] = self.server.plan_hidden.email()
+            data["plan_use"] = plan_meter.summary(self.server._v3_config())
+            if self.server.startup:
+                data["startup"] = self.server.startup.get()      # None until the first read is in
         self._send_json(200, data)
+
+    def _startup_post(self):
+        body = self._read_json_body()
+        if not isinstance(body, dict) or body.get("on") is not True:
+            raise BadRequest("send {on: true}")
+        watch = self.server.startup
+        if not watch:
+            raise BadRequest("not available here", 404)
+        got = startup_app.turn_on(asked=True, data=Path(self.server.data_dir))
+        watch.refresh()
+        self._send_json(200, got)
 
     # ---- OpenAI-compatible API (Open WebUI talks to this; any Authorization header is ignored)
 
@@ -1331,6 +1459,7 @@ class RelayHandler(BaseHTTPRequestHandler):
 
 class RelayHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
+    request_queue_size = 128      # 40 chats ask at the same moment; the default 5 turns some away
     # On Windows SO_REUSEADDR lets two programs share a port, so use exclusive binding there.
     allow_reuse_address = os.name != "nt"
 
@@ -1361,8 +1490,6 @@ class RelayHTTPServer(ThreadingHTTPServer):
         # Relay v4: the latest draft from a chip, in memory only (never logged, saved or cached on disk).
         self._draft = None
         self._draft_lock = threading.Lock()
-        self.effort_ratings = None       # v4.1: None = read data/effort_ratings.json; tests inject a dict
-        self._code_rating = None
         self.update_folder = None        # None = the folder Relay runs from; tests point it at a made-up copy
         self.update_popen = None         # None = subprocess.Popen
         self._update_run = None          # the updater started from the page
@@ -1370,6 +1497,10 @@ class RelayHTTPServer(ThreadingHTTPServer):
         self._free_lock = threading.Lock()
         self._gate = None                # rule 269: a pc_load.Gate, made on first use (tests inject)
         self._gate_lock = threading.Lock()
+        self.plan_queue = plan_calls.Queue()
+        self.plan_hidden = None          # start_plan
+        self.port_taken = False          # start_plan: this server is not on Relay's port
+        self.startup = None              # main: startup_app.Watch (never in tests: it reads the real computer)
         super().__init__(address, RelayHandler)
 
     def load_gate(self):
@@ -1456,17 +1587,6 @@ class RelayHTTPServer(ThreadingHTTPServer):
                               source="route", cfg=cfg, now=self.clock(), data_dir_=self.data_dir)
         except Exception:
             pass
-
-    def _ratings_path(self) -> Path:
-        """His own effort ratings, or the blend with the shared table when shared learning is on (rule 78)."""
-        own = Path(self.data_dir) / "effort_ratings.json"
-        blended = Path(self.data_dir) / "effort_ratings_blended.json"
-        try:
-            if (self._v3_config().get("shared") or {}).get("enabled") is True and blended.exists():
-                return blended
-        except Exception:
-            pass
-        return own
 
     # ---- learning hooks (all optional: a missing or broken piece never breaks a chat)
 
@@ -1607,13 +1727,12 @@ class RelayHTTPServer(ThreadingHTTPServer):
             # (tests/test_final52.py). Keep it out of the cache.
             if (cfg.get("router_v5") or {}).get("fable_pick") is True:   # off: not even imported (rule 221)
                 import fable_pick
-                fable_pick.apply(plan, req, cfg, self.data_dir, now=self.clock())
-            plan["choices"] = choices.pick_main(grid)
+                if fable_pick.apply(plan, req, cfg, self.data_dir, now=self.clock()):
+                    choices.cap_weaker(grid)      # the pick moved up: Opus is now a weaker model
             plan["extra_tokens"] = choices.extra_tokens(req)
             plan["switch"] = choices.switch_advice(grid, req, self._v3_config(), self._inr_rate())
         except Exception:
             plan["grid"] = []
-            plan["choices"] = []
             plan["switch"] = None
         self._add_usage(plan, req)
         try:
@@ -1651,32 +1770,13 @@ class RelayHTTPServer(ThreadingHTTPServer):
                     # raise it is the second answer, in router_v5_wire.
                     or (plan.get("router") == "haiku" and plan.get("rec") == "sonnet"))
         return choices.build_grid(plan["options"], plan.get("rec"), plan.get("category") or "",
-                                  req, self._v3_config(), self._inr_rate(), keep_rec=keep,
-                                  ratings=self.effort_ratings if self.effort_ratings is not None
-                                  else choices.load_ratings(self._ratings_path()))
-
-    def shadow_plan(self, req: dict) -> tuple:
-        """For picker_shadow.py: (plan, the model that would be shown, its effort). Nothing is cached or noted."""
-        hooks = str(ROOT / "hooks")
-        if hooks not in sys.path:
-            sys.path.insert(0, hooks)
-        import route_hook
-        plan = dict(route_hook.surface_plan(req, self._v3_config()))
-        model = plan.get("rec")
-        if req.get("surface") != "code":       # as route_plan; the Code tab's pick comes straight from the hook
-            req = {**req, "chat_tokens": 1}
-            plan["options"] = self._with_costs(plan.get("options"), req)
-            cell = next((c for c in self._grid(plan, req) if c.get("rec")), None)
-            if cell:
-                return plan, cell["model"], cell.get("effort")
-        return plan, model, ((plan.get("options") or {}).get(model) or {}).get("effort")
+                                  req, self._v3_config(), self._inr_rate(), keep_rec=keep)
 
     def _add_usage(self, plan: dict, req: dict) -> None:
         """v6: the usage index on every option, the running score, and what the router itself cost. New fields
         only; never raises."""
         try:
             plan["grid"] = [dict(c) for c in plan.get("grid") or []]
-            plan["choices"] = [dict(c) for c in plan.get("choices") or []]
             plan["options"] = {m: dict(o) for m, o in (plan.get("options") or {}).items() if isinstance(o, dict)}
             base = usage_index.annotate(plan, req)
             plan["base"] = base
@@ -1708,9 +1808,23 @@ class RelayHTTPServer(ThreadingHTTPServer):
                 sys_chars = 0
             in_chars = min(len(req.get("text") or ""), 6000) + sys_chars
             out_chars = len(json.dumps(h)) if isinstance(h, dict) else 0
-            plan["router_cost"] = usage_index.router_cost(plan, usd, month, cached, self._inr_rate(), in_chars, out_chars)
+            on_plan = (self._v3_config().get("smart_router") or {}).get("plan") is True    # then no call used the key
+            plan["router_cost"] = usage_index.router_cost(plan, usd, month, cached, self._inr_rate(), in_chars,
+                                                          out_chars, on_plan)
+            if why := self._plan_trouble(plan):
+                plan["router_cost"]["short"] = why      # the line both chips show under the pick
         except Exception:
             plan["router_cost"] = None
+
+    def _plan_trouble(self, plan: dict) -> str:
+        """Why the person's plan is not picking, in words for the chip; '' while it is, or nothing has failed."""
+        got = _plan_status(self, self.data_dir, _stopped(self.data_dir), False)
+        if not got["on"]:
+            return ""
+        if got["state"] in ("full", "signed_out", "not_found", "failed"):
+            return got["text"]
+        asked = plan.get("router") != "haiku" and READER_FAILED.fullmatch(str(plan.get("reason") or ""))
+        return "Relay is choosing in a simpler way. Open Relay to see why." if asked else ""
 
     def _inr_rate(self) -> float:
         try:
@@ -1756,8 +1870,7 @@ class RelayHTTPServer(ThreadingHTTPServer):
         fast = bool(req.get("fast"))
         key = hashlib.sha1(json.dumps([req["text"], req["first"], req["current"], req["chat_tokens"] // 5000,
                                        req["attachments"], fast, req.get("surface"), req.get("files"),
-                                       picker.current(self.data_dir),
-                                       req.get("effort"), req.get("chat")]).encode("utf-8")).hexdigest()
+                                       req.get("effort"), req.get("chat"), req.get("history")]).encode("utf-8")).hexdigest()
         now = self.clock()
         with self._route_lock:
             hit = self.route_cache.get(key)
@@ -1789,7 +1902,7 @@ class RelayHTTPServer(ThreadingHTTPServer):
                     "reason": f"error: {type(e).__name__}"}
         if plan.get("reason") == "budget":
             plan["note"] = BUDGET_NOTE
-        elif plan.get("router") == "rules" and not plan.get("note") and plan.get("reason"):
+        elif plan.get("router") == "rules" and not plan.get("note") and " " in str(plan.get("reason") or ""):   # never a code
             plan["note"] = str(plan["reason"])[:80]
         if not _failed(plan) and not _unread(plan):            # a failure is tried again next time
             with self._route_lock:
@@ -1839,12 +1952,6 @@ class RelayHTTPServer(ThreadingHTTPServer):
             return {"text": d["text"], "surface": d["surface"], "model": d["model"], "effort": d["effort"],
                     "sensitive": d["sensitive"], "age_s": round(max(0.0, age), 1)}
 
-    def code_rating(self):
-        if self._code_rating is None:
-            import code_rating
-            self._code_rating = code_rating.CodeRating(self.data_dir, clock=lambda: self.clock())
-        return self._code_rating
-
     def save_event(self, body: dict) -> None:
         """Keep what he chose in the extension as a small file the hook imports into learning
         (route_hook.import_mod_events): only a few short fields, never message text."""
@@ -1857,24 +1964,6 @@ class RelayHTTPServer(ThreadingHTTPServer):
                 ev[k] = v[:40]
         if not ev:
             return
-        if (str(ev.get("value") or ev.get("event") or "").lower() in ("bad", "worst", "dislike")
-                and ev.get("surface") == "code"):
-            try:          # rule 221: a bad mark on a Code reply, for the stuck-on-Opus check (off: nothing)
-                cfg = self._v3_config()
-                if (cfg.get("router_v5") or {}).get("fable_pick") is True:
-                    import fable_pick
-                    due = self.code_rating().due()
-                    task = ev.get("task") if isinstance(ev.get("task"), int) else due.get("task")
-                    chat = ("code:" + str(due["session"])[:80]) if due.get("due") and due.get("session") else None
-                    fable_pick.note_bad(self.data_dir, task=task, chat=chat, model=ev.get("model"),
-                                        effort=ev.get("effort"), now=self.clock())
-            except Exception:
-                pass
-        if ev.get("surface") == "code" and ev.get("event") in ("rating", "rating_dismissed", "dislike"):
-            try:
-                self.code_rating().answered()
-            except Exception:
-                pass
         ev["ts"] = self.clock()
         if ev.get("event") == "dislike" and not ev.get("task") and ev.get("surface") in CHAT_EVENT_SURFACES:
             try:                          # the page has no task id: chat_capture records it on that turn's task
@@ -2016,7 +2105,7 @@ SHARED_EVERY_S = 30 * 60       # how often the shared-learning loop wakes and sy
 
 def start_shared_learning(data_dir, every_s: float = SHARED_EVERY_S, load_config=None, sleep=None):
     """Background loop for shared learning (rule 78). Reads config.json each round, so turning shared.enabled on
-    or off needs no restart. Off: tick() sends nothing and only rewrites the blended file from his own ratings.
+    or off needs no restart. Off: tick() sends nothing.
     Any error is swallowed: this must never stop the server. Test runs (RELAY_NO_SMART or RELAY_NO_SHARED set)
     never start it, so no test data can reach the live service."""
     if os.environ.get("RELAY_NO_SHARED") or os.environ.get("RELAY_NO_SMART"):
@@ -2044,15 +2133,15 @@ def start_shared_learning(data_dir, every_s: float = SHARED_EVERY_S, load_config
 
 
 def start_judge(data_dir):
-    """Relay's own judge (rule 109): drains data/judge_queue.jsonl every few minutes. It reads config.json each round
-    (judge.enabled false stops it). Test runs (RELAY_NO_SMART or RELAY_NO_SHARED set) never start it."""
+    """judge.Worker: deletes old Chat tab texts, reads the owner's switch and rewrites the message stats.
+    Test runs (RELAY_NO_SMART or RELAY_NO_SHARED set) never start it."""
     if os.environ.get("RELAY_NO_SHARED") or os.environ.get("RELAY_NO_SMART"):
         return None
     try:
         import judge
         import learning
         w = judge.Worker(data_dir, lambda: learning.Learning(Path(data_dir) / "learning.db"),
-                         relay_core.load_config, gate=lambda: _stopped(data_dir))   # cancelled or paused: no more checks
+                         relay_core.load_config, gate=lambda: _stopped(data_dir))   # cancelled or paused: no rounds
         w.start()
         return w
     except Exception:
@@ -2142,24 +2231,135 @@ def start_chatsearch(data_dir):
         return None
 
 
-def start_picker_shadow(httpd, data_dir):
-    """What the other two pickers would have picked (picker_shadow.py). Test runs never start it."""
+def purge_later_turns(data_dir) -> None:
+    """Delete data/later_turns.jsonl (message texts of the picker comparison, closed 5 Dec 2026) once its newest row is 21 days
+    old; until then look again every day. A file with no readable time goes at once."""
+    f, now = Path(data_dir) / "later_turns.jsonl", time.time()
+    try:
+        (Path(data_dir) / "later_part.tmp").unlink(missing_ok=True)      # a transcript piece a stopped pass left behind
+        if not f.exists():
+            return
+        newest = max((float(x) for x in re.findall(rb'"ts": ?([0-9.]+)', f.read_bytes())), default=0.0)
+        if now >= newest + 21 * 86400:
+            return f.unlink()
+    except (OSError, ValueError):
+        pass                            # in use just now: tomorrow again
+    t = threading.Timer(86400, purge_later_turns, (data_dir,))
+    t.daemon = True
+    t.start()
+
+
+PLAN_CHECK_S = 5.0
+
+
+def _plan_status(httpd, data_dir, paused: bool, has_key: bool) -> dict:
+    """plan_calls.status from the settings as they are now."""
+    try:
+        on, trouble = (relay_core.load_config().get("smart_router") or {}).get("plan") is True, None
+    except (OSError, ValueError):
+        on, trouble = True, "settings"      # as config_file.load says it to the hooks: the plan, so no key is used
+    return plan_calls.status(on, paused, httpd.plan_hidden, httpd.plan_queue, has_key,
+                             trouble or ("port" if httpd.port_taken else None))
+
+
+def _main_copy(httpd) -> bool:
+    """True for the one real server of this PC: not a test run, and on the port the settings name."""
+    return _main_port(httpd.server_address[1])
+
+
+def _main_port(asked: int) -> bool:
     if os.environ.get("RELAY_NO_SHARED") or os.environ.get("RELAY_NO_SMART"):
+        return False
+    try:
+        port = int((relay_core.load_config().get("server") or {}).get("port") or 8765)
+    except (OSError, ValueError):
+        port = 8765
+    return asked == port
+
+
+def start_tray(httpd, data_dir):
+    """Relay's icon beside the clock (tray.py): its state, Pause, and Close Relay, which ends this server."""
+    if not _main_copy(httpd):
         return None
+
+    def plan():
+        if activation.block_message():
+            return {}
+        return _plan_status(httpd, data_dir, pause_mod.is_paused(data_dir=data_dir), False)      # no key look-up every 5 s: the icon shows no key
+
+    def tip():
+        if activation.block_message():
+            return "Relay: switched off"
+        return tray.tip_text(pause_mod.is_paused(data_dir=data_dir), plan())
+
+    return tray.start(data_dir, tip, httpd.shutdown, httpd.server_address[1],
+                      plan=plan, sign_in=lambda: httpd.plan_hidden and httpd.plan_hidden.open_sign_in())
+
+
+def start_plan(httpd, data_dir):
+    """smart_router.plan: keeps Relay's one hidden Claude Code running while the switch is on and Relay is not paused
+    (plan_calls.Hidden). Its stdin is a pipe from this process, so it ends with the server. Test runs never start it."""
+    if not _main_copy(httpd):     # a test run, or a second server on another port: one hidden Claude Code per PC
+        httpd.port_taken = not (os.environ.get("RELAY_NO_SHARED") or os.environ.get("RELAY_NO_SMART"))
+        return None
+    hidden = plan_calls.Hidden(data_dir, httpd.server_address[1])
+    httpd.plan_hidden = hidden
 
     def loop():
         while True:
             try:
-                import picker_shadow
-                time.sleep(picker_shadow.EVERY_S)
-                if not _stopped(data_dir):
-                    picker_shadow.run_once(data_dir, relay_core.load_config(), httpd.shadow_plan)
+                on = (relay_core.load_config().get("smart_router") or {}).get("plan") is True
+                queue = httpd.plan_queue
+                if not on:
+                    queue.no_plan = queue.signed_out = False     # switching on again starts fresh
+                    queue.failed = 0
+                plan_calls.turn(hidden, queue, on and not _stopped(data_dir))
             except Exception:
-                time.sleep(60)
+                pass
+            time.sleep(PLAN_CHECK_S)
 
-    t = threading.Thread(target=loop, name="relay-picker-shadow", daemon=True)
-    t.start()
-    return t
+    threading.Thread(target=loop, name="relay-plan", daemon=True).start()
+    return hidden
+
+
+PORT_TAKEN_TEXT = ("Relay could not start: another program, or another person on this PC, is using its port. "
+                   "Close it or sign them out, then open Relay again.")
+_RUNNING_LOCK = []      # the open, locked data/server.lock of this process
+
+
+def _already_running(data_dir) -> bool:
+    """True while another server of this folder holds data/server.lock. Held until the process ends."""
+    try:
+        Path(data_dir).mkdir(parents=True, exist_ok=True)
+        lock = open(Path(data_dir) / "server.lock", "a+b")
+    except OSError:
+        return False
+    try:
+        if os.name == "nt":
+            import msvcrt
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        lock.close()
+        return True
+    _RUNNING_LOCK.append(lock)
+    return False
+
+
+def _not_started(shown: bool, why: str) -> int:
+    """The exit code when the server cannot start. shown (the one real server): said in a box, because at sign-in its
+    error text goes nowhere. It then ends with 0, or --keep (Mac: launchd) would start it and show the box again."""
+    while _RUNNING_LOCK:      # the box may stay open for hours: a second start must not be blocked by it
+        _RUNNING_LOCK.pop().close()
+    if shown:
+        try:
+            tray.say(why)
+        except OSError:
+            shown = False
+    return 0 if shown else 1
 
 
 def _port_in_use(err: OSError) -> bool:
@@ -2176,6 +2376,22 @@ def _load_hooks(port) -> None:
             print(f"Start gate: hooks left as they are ({type(e).__name__}).", file=sys.stderr)
 
 
+def keep_running(argv, run=None, sleep=time.sleep, clock=time.monotonic) -> int:
+    """--keep, how Windows starts Relay: the server runs as a child and is started again when it ends with an error.
+    "Close Relay" ends it with 0, which ends this too. Gives up after 3 quick deaths in a row (and 3 more)."""
+    if run is None:
+        import subprocess
+        run = subprocess.call
+    deaths = 0
+    while True:
+        began = clock()
+        code = run([sys.executable, os.path.abspath(__file__), *argv])
+        deaths = 1 if clock() - began > 600 else deaths + 1
+        if code == 0 or deaths > 3:
+            return code
+        sleep(10)
+
+
 def main(argv=None, relay_factory=None) -> int:
     for stream in (sys.stdout, sys.stderr):
         try:
@@ -2186,13 +2402,17 @@ def main(argv=None, relay_factory=None) -> int:
     ap.add_argument("--port", type=int, default=None, help="port to listen on (default from config.json)")
     ap.add_argument("--no-browser", action="store_true", help="do not open the browser")
     ap.add_argument("--verbose", action="store_true", help="log every request")
+    ap.add_argument("--keep", action="store_true", help="start the server again if it stops with an error")
     args = ap.parse_args(argv)
+    if args.keep:
+        return keep_running([a for a in (sys.argv[1:] if argv is None else argv) if a != "--keep"])
 
+    other = "Relay could not start. Open Relay and press Check again."
     try:
         cfg = relay_core.load_config().get("server", {})
     except (OSError, ValueError) as e:
         print(f"Cannot read the settings ({e}); using 127.0.0.1:8765.", file=sys.stderr)
-        cfg = {}
+        cfg, other = {}, "Relay could not start. " + plan_calls.WHY["settings"]
     host = str(cfg.get("host") or "127.0.0.1")
     if host not in LOOPBACK_NAMES:
         print(f"config.json asks for host {host}; Relay only listens on 127.0.0.1.", file=sys.stderr)
@@ -2202,6 +2422,9 @@ def main(argv=None, relay_factory=None) -> int:
         print(f"Port {port} is not valid (use 1 to 65535).", file=sys.stderr)
         return 2
 
+    mine = _main_port(port)
+    running = mine and _already_running(DATA_DIR)       # Relay opened twice: nothing to say
+
     # Bind first, so a busy port is reported before anything else starts.
     try:
         httpd = make_server(None, host, port, verbose=args.verbose)
@@ -2209,16 +2432,18 @@ def main(argv=None, relay_factory=None) -> int:
         if _port_in_use(e):
             print(f"Port {port} is already in use. Relay may already be running: open "
                   f"http://127.0.0.1:{port} in your browser, or start with --port {port + 1}.", file=sys.stderr)
+            if running:     # opened twice: 0, or --keep tries again and reopens Relay after "Close Relay"
+                return 0
         else:
             print(f"Cannot listen on {host}:{port}: {e}", file=sys.stderr)
-        return 1
+        return _not_started(mine and not running, PORT_TAKEN_TEXT if _port_in_use(e) else other)
 
     try:
         httpd.relay = (relay_factory or relay_core.Relay)()
     except Exception as e:
         httpd.server_close()
         print(f"Relay could not start: {type(e).__name__}: {e}", file=sys.stderr)
-        return 1
+        return _not_started(mine, other)
 
     locked = activation.block_message()
     if locked:
@@ -2229,7 +2454,14 @@ def main(argv=None, relay_factory=None) -> int:
     start_keep_settings(DATA_DIR)
     start_chatsearch(DATA_DIR)
     start_update_notices(DATA_DIR)
-    start_picker_shadow(httpd, DATA_DIR)
+    purge_later_turns(DATA_DIR)
+    if _main_copy(httpd):
+        pause_mod.reopen(DATA_DIR)      # "Close Relay" lasts until Relay is opened or the PC starts again: this start
+    hidden = start_plan(httpd, DATA_DIR)
+    icon = start_tray(httpd, DATA_DIR)
+    if _main_copy(httpd):
+        httpd.startup = startup_app.Watch()
+        httpd.startup.get()               # the first read starts now, so the first page has it
     try:
         import free_model_update
         free_model_update.start()         # monthly: is there a better free model? Its own thread
@@ -2252,6 +2484,10 @@ def main(argv=None, relay_factory=None) -> int:
     except KeyboardInterrupt:
         print("Relay stopped.")
     finally:
+        if hidden:
+            hidden.close()
+        if icon:
+            icon.remove()
         _load_hooks(None)
         httpd.server_close()
     return 0

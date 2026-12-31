@@ -502,7 +502,7 @@ def tool_set_mode(args: dict, relay_factory) -> dict:
                 category = row.get("category") or category
         sensitive = rh._sensitive(prompt) if prompt else []
         rec = learn.recommend(category, mode, sensitive=bool(sensitive))
-        lines.append(rh.instructions(mode, task, category, rec, sensitive, learn.shadow_active(), session))
+        lines.append(rh.instructions(mode, task, category, rec, sensitive, session))
     except Exception as e:
         log.warning("set_mode: no learning instructions: %s", e)
     return _text_result("\n".join(lines))

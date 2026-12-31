@@ -5,7 +5,8 @@ loading relay.py (about 70 ms). The merge is the same as relay.load_config: a se
 is updated key by key, anything else in config.local.json replaces the value. Errors in config.json are the caller's
 to handle (OSError for a missing file, ValueError for bad JSON or a file that is not one object). A config.local.json
 that cannot be read is an error only with strict=True (the server's way); the hooks and budget.py pass strict=False
-and then use config.json alone, as they did before they read config.local.json (2 Dec 2026), never an empty config;
+and then use config.json alone, as they did before they read config.local.json (2 Dec 2026), never an empty config,
+with smart_router.plan on so that no API key is spent;
 with strict=False a local value that would replace one of config.json's sections with something that is not an
 object (null, a list, a number) is skipped, so a hook never meets a section of the wrong type.
 """
@@ -36,7 +37,9 @@ def load(folder, strict: bool = True) -> dict:
         except (OSError, ValueError):
             if strict:
                 raise
-            return cfg                           # a broken local file: config.json alone, never {}
+            # a broken local file: config.json alone, never {}. It may have said "my plan, not my key": so it is the plan,
+            cfg.setdefault("smart_router", {})["plan"] = True      # and nothing is spent until the file is fixed
+            return cfg
         for k, v in over.items():
             if isinstance(v, dict) and isinstance(cfg.get(k), dict):
                 cfg[k].update(v)

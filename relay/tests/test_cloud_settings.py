@@ -105,13 +105,20 @@ class T(unittest.TestCase):
         route.write_text("KIT_VERSION = 0\n# old", encoding="utf-8")
         self.assertEqual(self.run_cs(check=True), 1)
         self.run_cs()
-        self.assertIn("KIT_VERSION = 2", route.read_text(encoding="utf-8"))
+        self.assertIn("KIT_VERSION = 3", route.read_text(encoding="utf-8"))
         route.write_text("KIT_VERSION = 9\n# newer", encoding="utf-8")
         self.assertEqual(self.run_cs(check=True), 0)
 
+    def test_the_projects_own_kit_is_the_current_one(self):
+        own = ROOT.parent / ".claude" / "relay-cloud"
+        if not own.is_dir():
+            self.skipTest("a public copy has no .claude folder")
+        for n in cs.KIT_FILES:
+            self.assertEqual(cs._kit_version(own / n), cs._kit_version(cs.KIT_SRC / n), n)
+
     def test_setup_script_clean(self):
         s = cs.setup_script()
-        self.assertIn("RELAY_ANTHROPIC_API_KEY=<your key>", s)
+        self.assertNotIn("API_KEY", s)
         for bad in ("sk-ant", "C:" + chr(92), "E:" + chr(92), "USERNAME", "@", "Ravi"):
             self.assertNotIn(bad, s)
 

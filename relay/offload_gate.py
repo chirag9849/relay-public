@@ -352,7 +352,6 @@ _ADDRESS = [
                r"(?:ship|deliver|send|courier)\s+(?:it\s+)?to\s*:|(?:home|ghar|address|pata)\s*:"),
     re.compile(r"(?:मकान|फ्लैट|गली|मोहल्ला|सेक्टर|रोड|मार्ग|नगर|पता|एमजी)"),
 ]
-_CITY_PIN = re.compile(r"(?<![\w])(?:[a-z]+)\s*[,\-]?\s*[1-9]\d{2}\s?\d{3}(?![\d])")
 _PIN_AFTER_PLACE = re.compile(r"(?:delhi|mumbai|bangalore|bengaluru|chennai|kolkata|hyderabad|pune|ahmedabad|jaipur|"
                               r"lucknow|noida|gurgaon|gurugram|thane|nagpur|indore|bhopal|patna|chandigarh|kochi|"
                               r"coimbatore|surat|vadodara|road|nagar|park|colony|sector|street|west|east|north|south|"
@@ -1001,7 +1000,6 @@ _INTERNAL_HOST = re.compile(r"(?<![\w])(?:[\w\-]+\.){1,8}(?:internal|local|corp|
                             r"localdomain|svc|cluster\.local)(?![\w.])|localhost|intranet|(?<![\d.])(?:10|127)\.\d+\.\d+"
                             r"\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+|"
                             r"(?<![\w])[\w\-]*(?:-prod|-staging|-stg|-dev|-uat|-qa)(?:\.[\w\-]+)+")
-_GENERIC_CODE_WORDS = _COMMON | {"self", "cls", "args", "kwargs", "none", "true", "false"}
 
 
 def public_problem(text: str) -> str | None:

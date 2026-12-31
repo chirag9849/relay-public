@@ -242,7 +242,7 @@ class WorkerAndStaticTest(unittest.TestCase):
 
     def test_nothing_presses_enter_or_sends(self):
         content = (EXT / "content.js").read_text(encoding="utf-8")
-        part = content[content.index("function openFree("):content.index("function freeAnchor(")]
+        part = content[content.index("function openFree("):content.index("- Humanize (rule 247)")]   # Humanize presses Send itself, on his click (rule 297)
         for bad in ("innerHTML", "keydown", "dispatchEvent", ".submit(", "click()", "requestSubmit"):
             self.assertNotIn(bad, part)
         page = (EXT / "freechat.js").read_text(encoding="utf-8")

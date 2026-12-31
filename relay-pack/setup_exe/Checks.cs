@@ -27,7 +27,7 @@ static class Checks
 
     const string Folder = @"%LOCALAPPDATA%\Relay\ext";
     static string Ask(string id, string data = "{}", string kind = "text") { return "{\"t\":\"ask\",\"id\":\"" + id + "\",\"kind\":\"" + kind + "\",\"prompt\":\"\",\"data\":" + data + "}"; }
-    static string Plan(string edition) { return Plan(edition, "python activate key freemodels parts copy shortcuts settings agents claudemd skills tools start extension profile"); }
+    static string Plan(string edition) { return Plan(edition, "python activate plan freemodels parts copy shortcuts settings agents claudemd skills tools start extension profile"); }
     static string Plan(string edition, string ids)
     {
         return "{\"t\":\"plan\",\"edition\":\"" + edition + "\",\"update\":false,\"steps\":[" + string.Join(",", ids.Split(' ').Select(i => "{\"id\":\"" + i + "\",\"title\":\"" + i + "\"}")) + "]}";
@@ -59,17 +59,7 @@ static class Checks
         add("03_pin_offline").Then = w => { w.Feed(Msg.Parse(Ask("pin", "{\"error\":\"\",\"tries_left\":3}"))); w.Type("ABCD-2345"); w.Press("primary"); w.Feed(Msg.Parse(Ask("pin", "{\"error\":\"Could not reach the activation service.\",\"tries_left\":2}"))); };
         ask("03_pin_hour", Ask("pin", "{\"error\":\"Too many tries from this network. Wait an hour and try again.\",\"tries_left\":1}"));
         ask("03_pin_paused", Ask("pin", "{\"error\":\"Too many wrong PINs from this network today. Try again tomorrow (after 00:00 UTC).\",\"tries_left\":1}"));
-        ask("04_key_step1", Ask("key"));
-        add("04_key_step2").Then = w => { w.Feed(Msg.Parse(Ask("key"))); w.Press("primary"); };
-        add("04_key_step3").Then = w => { w.Feed(Msg.Parse(Ask("key"))); w.Press("primary"); w.Press("primary"); };
-        add("04_key_paste").Then = w => { w.Feed(Msg.Parse(Ask("key"))); w.Press("have"); };
-        add("04_key_not_a_key").Then = w => { w.Feed(Msg.Parse(Ask("key"))); w.Press("have"); w.Type("hello"); w.Press("show"); w.Press("primary"); };
-        add("04_key_testing").Then = w => { w.Feed(Msg.Parse(Ask("key"))); w.Press("have"); w.Type(string.Join("-", "sk-ant", "made-up-for-the-picture")); w.Press("primary"); };
-        ask("05_key_refused", Ask("key_refused"));
-        ask("05_key_nocredit", Ask("key_nocredit"));
-        ask("05_key_saved_nocredit", Ask("key_saved_nocredit"));
-        add("05_key_other").Then = w => { w.Feed(Msg.Parse(Ask("key_nocredit"))); w.Press("other"); };
-        foreach (string r in new[] { "busy", "offline", "unknown" }) ask("05_key_" + r, Ask("key_unreachable", "{\"reason\":\"" + r + "\"}"));
+        foreach (string st in new[] { "signed_out", "not_found", "not_plan" }) ask("04_plan_" + st, Ask("plan", "{\"state\":\"" + st + "\"}"));
         ask("06_choices", Ask("free"));
         add("06_choices_own").Then = w => { w.Feed(Msg.Parse(Ask("free"))); w.Press("custom"); };
         foreach (var t in new[] { new { Gb = 6, Best = "off" }, new { Gb = 8, Best = "light" }, new { Gb = 32, Best = "full" } })
@@ -88,7 +78,7 @@ static class Checks
         ask("08_tools", Ask("tools", "{\"missing\":[\"Git (keeps versions of your files)\",\"Node.js\",\"Plugin claude-mem (memory for Claude)\"]}"));
         var go = add("09_installing");
         foreach (string s in new[] { "copy", "shortcuts", "settings", "agents", "claudemd", "skills" }) { go.Feed.Add(Step(s)); go.Feed.Add(Result(s)); }
-        go.Feed.Insert(1, Step("key")); go.Feed.Insert(2, Now("Set the environment variable RELAY_ANTHROPIC_API_KEY (only for your Windows user)")); go.Feed.Insert(3, Result("key"));
+        go.Feed.Insert(1, Step("plan")); go.Feed.Insert(2, Result("plan"));
         go.Feed.Add(Step("tools"));
         foreach (string s in new[] { "Installing Git (downloads the plugins)", @"Added to your PATH (environment variable): C:\Program Files\Git\cmd", "Installing Node.js 20.12 or newer (runs plugin code)" }) go.Feed.Add(Now(s));
         var more = add("09_installing_details");
@@ -111,18 +101,18 @@ static class Checks
         ask("13_profile_not_copied", Ask("profile_saved", "{\"copied\":false,\"opened\":false,\"old\":true,\"text\":\"x\"}"));
         add("13_last_check").Then = w => w.ForPicture("check");
         add("14_unknown_question").Feed.Add("{\"t\":\"ask\",\"id\":\"new_one\",\"kind\":\"text\",\"prompt\":\"A question from a newer version:\",\"data\":{}}");
-        ask("20_done", Final(true, "", false, Check("key", "Your Anthropic key", "OK") + "," + Check("extension", "Browser extension", "OK")));
-        ask("20_done_no_browser", Final(true, "", false, Check("key", "Your Anthropic key", "OK")));
+        ask("20_done", Final(true, "", false, Check("plan", "Your Claude plan", "OK") + "," + Check("extension", "Browser extension", "OK")));
+        ask("20_done_no_browser", Final(true, "", false, Check("plan", "Your Claude plan", "OK")));
         ask("20_done_left_over", Final(true, "", true, Check("extension", "Browser extension", "NOT YET") + "," + Check("profile", "Profile text", "NOT YET") + "," + Check("tools", "Tools", "NOT YET") + "," + Check("plugins", "Plugins", "NOT YET")));
-        ask("20_done_key_not_tested", Final(true, "", true, Check("key", "Your Anthropic key", "NOT TESTED")));
+        ask("20_done_plan_left", Final(true, "", true, Check("plan", "Your Claude plan", "NOT YET")));
         var f = add("21_not_finished"); f.Feed.Add(Step("copy")); f.Feed.Add(Final(false, "The setup hit an error: made up for the picture.", false, ""));
         f = add("21_not_finished_python"); f.Feed.Add(Step("python")); f.Feed.Add(Final(false, "Python 3.11 or newer is missing.", false, ""));
         f = add("21_not_finished_pin"); f.Feed.Add(Step("activate")); f.Then = w => { w.ForPicture("pinlog"); w.Feed(Msg.Parse(Final(false, "x", false, ""))); };
         f = add("21_not_finished_hour"); f.Feed.Add(Step("activate")); f.Then = w => { w.ForPicture("hourlog"); w.Feed(Msg.Parse(Final(false, "x", false, ""))); };
         l.Add(new Shot { Name = "22_file_damaged", Problem = "damaged" });
         l.Add(new Shot { Name = "22_file_alone", Problem = "alone" });
-        add("23_close_at_key").Then = w => { w.Feed(Msg.Parse(Ask("key"))); w.ForPicture("question"); };
-        f = add("23_close_installing"); foreach (string s in new[] { "activate", "key", "copy" }) f.Feed.Add(Result(s)); f.Feed.Add(Step("tools")); f.Then = w => w.ForPicture("question");
+        add("23_close_at_plan").Then = w => { w.Feed(Msg.Parse(Ask("plan", "{\"state\":\"signed_out\"}"))); w.ForPicture("question"); };
+        f = add("23_close_installing"); foreach (string s in new[] { "activate", "plan", "copy" }) f.Feed.Add(Result(s)); f.Feed.Add(Step("tools")); f.Then = w => w.ForPicture("question");
         f = add("23_close_update"); f.Feed.Add("{\"t\":\"plan\",\"edition\":\"friend\",\"update\":true,\"steps\":[]}"); f.Feed.Add(Result("copy")); f.Feed.Add(Step("tools")); f.Then = w => w.ForPicture("question");
         f = add("23_close_at_browser"); f.Feed.Add(Step("start")); f.Feed.Add(Result("start")); f.Feed.Add(Ask("ext_intro")); f.Then = w => w.ForPicture("question");
         return l;

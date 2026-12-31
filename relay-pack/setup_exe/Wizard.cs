@@ -41,9 +41,9 @@ partial class Wizard
 {
     public const string WindowTitle = "Relay Setup";
     // steps that have their own page or none; every other step is a row on the Installing page
-    static readonly string[] OwnPage = { "python", "activate", "key", "freemodels", "parts", "extension", "profile" };
-    static readonly string[] RailIds = { "welcome", "pin", "key", "choices", "install", "browser", "done" };
-    static readonly string[] RailNames = { "Welcome", "PIN", "Key", "Choices", "Installing", "Browser", "Done" };
+    static readonly string[] OwnPage = { "python", "activate", "plan", "freemodels", "parts", "extension", "profile" };
+    static readonly string[] RailIds = { "welcome", "pin", "plan", "choices", "install", "browser", "done" };
+    static readonly string[] RailNames = { "Welcome", "PIN", "Claude plan", "Choices", "Installing", "Browser", "Done" };
 
     public readonly Grid Root;
     public event Action<int> Closed;
@@ -71,7 +71,7 @@ partial class Wizard
     string step = "", railNow = "welcome", pageName = "";
     bool running, asking, stopping, ended, update;
     Msg ask;                                          // the question that waits for an answer
-    string newKey, newFreeKey;                        // typed on an error page: given when the installer asks again
+    string newFreeKey;                                // typed on an error page: given when the installer asks again
     bool skipBrowser, skipProfile;
 
     // the Choices page
@@ -219,15 +219,16 @@ partial class Wizard
         EndInstaller();
         running = asking = false;
         exitCode = 1;
-        ShowFailed(new Msg(null), "The setup window hit an error.");
+        ShowFailed(new Msg(null), "Something went wrong in the setup window.");
     }
 
     // ---------------------------------------------------------------- the installer
 
     void StartSetup()
     {
-        plan = null; pc = null; ask = null; step = lastPin = lastWord = ""; newKey = newFreeKey = pendingKey = null; sentKey = ""; done.Clear(); now.Clear();
+        plan = null; pc = null; ask = null; step = lastPin = lastWord = ""; newFreeKey = pendingKey = null; sentKey = ""; done.Clear(); now.Clear();
         asking = stopping = skipBrowser = skipProfile = update = activationOver = triedTools = false;
+        inst = null; polling = false; held = null; planSeen = "";      // nothing of a run that died may reach this one
         exitCode = 2;
         running = true;
         ShowPrepare();
@@ -262,7 +263,8 @@ partial class Wizard
         running = asking = false;
         exitCode = 1;
         Log("The installer ended early (code " + code + ").");
-        ShowFailed(new Msg(null), "The setup stopped before it was finished.");
+        ShowFailed(new Msg(null), plan == null ? "This PC did not let the setup run. A company rule can do that. Use your own PC or ask your IT team."
+            : "The setup stopped before it was finished.");
     }
 
     static readonly Regex KeyLike = new Regex(@"(sk-ant|sk-or|sk-proj|csk-|nvapi-|ghp_|gsk_|AIza)[A-Za-z0-9_\-]{6,}");
@@ -282,6 +284,7 @@ partial class Wizard
     /// Gives the waiting question its answer. `busy` is what the button says until the next page.
     void Answer(string text, string busy)
     {
+        if (polling) { held = text; Busy(busy); return; }      // goes out with the question that is coming
         asking = false; ask = null;
         Busy(busy);
         inst.Send(text);
@@ -312,6 +315,7 @@ partial class Wizard
                 break;
             case "result":
                 done.Add(m.S("id"));
+                if (m.S("id") == "plan") { polling = false; held = null; }
                 if (m.S("id") == "activate") lastPin = "";
                 if (m.S("id") == "freemodels" && pendingKey != null) { ClearCopied(pendingKey); pendingKey = null; }   // the key worked and is saved
                 if (stopping) break;
@@ -347,13 +351,11 @@ partial class Wizard
         switch (id)
         {
             case "pin": ShowPin(d.S("error"), d.Has("tries_left") ? d.N("tries_left") : -1); break;
-            case "key":
-                if (newKey != null) { string k = newKey; newKey = null; AnswerSecret(k, "Testing your key..."); }
-                else if (seenKeySteps) ShowKey("key"); else ShowKeyStep(1);
+            case "plan":
+                bool again = polling; polling = false;
+                if (again && held != null) { string h = held; held = null; Answer(h, "One moment..."); }
+                else if (!again || planSeen != d.S("state") + d.S("error") + d.S("email")) ShowPlan(d);
                 break;
-            case "key_empty": Answer("", "One moment..."); break;
-            case "key_refused": case "key_nocredit": case "key_unreachable": case "key_saved_nocredit":
-                ShowKeyProblem(id, d.S("reason")); break;
             case "free":
                 if (!chosen) ShowChoices(); else Answer(wantFree ? "y" : "n", "One moment...");
                 break;

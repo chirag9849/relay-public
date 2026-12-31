@@ -2,16 +2,14 @@
 
 Runs only in Claude Code cloud chats (CLAUDE_CODE_REMOTE=true); local chats already have the full Relay.
 Standard library only. Fails open: any problem prints nothing. It cannot switch models (that needs the desktop mod).
-Optional Haiku check for unclear messages, only if RELAY_ANTHROPIC_API_KEY is set (ANTHROPIC_API_KEY is never read),
-with a small spend cap kept in a temp file.
+No key and no network. The Haiku rating of an unclear long message is in the relay-cloud mod, which also uses
+rules() here to tell which messages are unclear.
 """
-KIT_VERSION = 2
+KIT_VERSION = 3
 import json
 import os
 import re
 import sys
-import tempfile
-import urllib.request
 
 APP_NOTES = re.compile(r"\A(?:\s*<system-reminder>.*?</system-reminder>)+", re.S)
 CHAT_WORDS = frozenset("hi hello hey thanks thank you ok okay yes no yep sure cool great nice done continue go ahead "
@@ -28,8 +26,6 @@ MEDICAL = re.compile(r"\b(chest pain|can'?t breathe|cannot breathe|overdose|suic
                      r"poison\w*|stroke symptoms|allergic reaction)\b", re.I)
 LIGHT = re.compile(r"^\W*(translate|rewrite|reword|proofread|summari[sz]e|what is|what's|who is|define|spell)\b", re.I)
 NAMES = {"haiku": "Haiku", "sonnet": "Sonnet", "opus": "Opus"}
-CAP_USD = 0.25          # per container
-CALL_USD = 0.003        # worst case per Haiku call
 
 
 def typed(prompt):
@@ -58,46 +54,8 @@ def rules(text):
     return "other", "sonnet", "medium", "general request"
 
 
-def _spent_path():
-    return os.path.join(tempfile.gettempdir(), "relay_cloud_spend.json")
-
-
-def haiku_pick(text):
-    """Ask Haiku about an unclear message. Only with RELAY_ANTHROPIC_API_KEY and under the container cap."""
-    key = os.environ.get("RELAY_ANTHROPIC_API_KEY", "").strip()
-    if not key:
-        return None
-    try:
-        spent = float(json.load(open(_spent_path())).get("usd", 0))
-    except Exception:
-        spent = 0.0
-    if spent + CALL_USD > CAP_USD:
-        return None
-    # Haiku 5.5 thinks unless told not to, and 30 tokens leave no room for it
-    body = {"model": "claude-haiku-5-5", "max_tokens": 30, "thinking": {"type": "disabled"},
-            "system": "Pick the cheapest Claude model that can do the user's request well. Answer only: "
-                      "<haiku|sonnet|opus> <low|medium|high>",
-            "messages": [{"role": "user", "content": "<request>\n" + text[:2000] + "\n</request>"}]}
-    req = urllib.request.Request("https://api.anthropic.com/v1/messages", json.dumps(body).encode(),
-                                 {"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"})
-    try:
-        with open(_spent_path(), "w") as f:
-            json.dump({"usd": spent + CALL_USD}, f)
-        with urllib.request.urlopen(req, timeout=2.5) as r:
-            blocks = json.load(r)["content"]
-        out = "".join(b.get("text", "") for b in blocks if b.get("type") == "text").lower()
-    except Exception:
-        return None
-    m = re.search(r"\b(haiku|sonnet|opus)\b\W+(low|medium|high)", out)
-    return (m.group(1), m.group(2)) if m else None
-
-
 def note(text):
     cat, model, effort, why = rules(text)
-    if cat == "other" and len(text) >= 200:
-        got = haiku_pick(text)
-        if got:
-            model, effort, why = got[0], got[1], "Haiku check"
     extra = ""
     if model in ("haiku", "sonnet"):
         extra = (f" If part of the work is heavy and self-contained, run that part with a subagent on {NAMES[model]} "

@@ -9,14 +9,13 @@ saving), the rate is config `api_budget` (default 300 rupees a month, 88 rupees 
   record(usd, kind, now=None)    add what a call really cost
   month_spend_inr(now=None)      this month's spend in rupees
   day_spend_inr(now=None)        today's spend in rupees (Indian time)
-A cfg with "daily_inr" makes can_spend check today against it instead of the month: the judge's first 7 days
-(judge.py), when the monthly cap must not stop learning.
+A cfg with "daily_inr" makes can_spend check today against it instead of the month.
 
 Two pools, each with its own cap (owner, 28 Nov 2026): "router" (config api_budget, Rs 300) and "judge" (config
-judge.monthly_inr, Rs 500: the automatic answer judge, judge.py). A spend row belongs to the judge pool when its kind
+judge.monthly_inr, Rs 500). A spend row belongs to the judge pool when its kind
 starts with "judge"; every function takes pool="router" by default, so the router's checks are unchanged.
-A third pool "text" (kinds starting "text-learning", 5 Dec 2026): the one-time eval/text_learning.py run, capped by its
-own --max-usd; it is not in the Rs 300 router sum, but total_spend_inr() (all spend) counts it.
+Pools "text" (kinds starting "text-learning") and "final" ("picker-final") hold past one-time runs: not in the router
+sum, but total_spend_inr() (all spend) counts them.
 
 `reserve(usd)` / `release(usd)` hold the worst case of a call that is in flight inside one process, so two
 threads cannot both pass the check on the last rupee. `now` is epoch seconds or a datetime.
@@ -43,8 +42,8 @@ _reserved_judge_usd = 0.0
 JUDGE_DEFAULTS = {"monthly_inr": 500.0, "inr_per_usd": 88.0}
 
 
-TEXT_KIND = "text-learning"      # eval/text_learning.py, the one-time last learning round: its own pool (5 Dec 2026)
-FINAL_KIND = "picker-final"      # eval/picker_final.py, the one-time picker test (13 Dec 2026, rule 236): its own pool
+TEXT_KIND = "text-learning"      # a past one-time run's own pool (5 Dec 2026)
+FINAL_KIND = "picker-final"      # a past one-time run's own pool (13 Dec 2026, rule 236)
 
 
 def pool_of(kind) -> str:
@@ -153,7 +152,7 @@ def total_spend_inr() -> float:
 
 
 def pool_total_inr(pool: str) -> float:
-    """One pool's spend over all months (eval/picker_final.py counts its Rs 400 ceiling with pool "final")."""
+    """One pool's spend over all months."""
     with _lock:
         con = _connect()
         try:

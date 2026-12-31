@@ -86,12 +86,11 @@ def annotate(plan: dict, req: dict | None = None) -> dict | None:
     base = baseline(plan, base_effort(req or {}))
     if not base:
         return None
-    for key in ("grid", "choices"):
-        for c in plan.get(key) or []:
-            idx = index_of(c.get("cost_inr"), base["inr"])
-            if idx is not None:
-                c["idx"] = idx
-                c["idx_text"] = label(idx)
+    for c in plan.get("grid") or []:
+        idx = index_of(c.get("cost_inr"), base["inr"])
+        if idx is not None:
+            c["idx"] = idx
+            c["idx_text"] = label(idx)
     opts = plan.get("options") or {}
     for m, o in opts.items():
         if not isinstance(o, dict):
@@ -162,7 +161,7 @@ def score_text(n: int, avg: float) -> str:
 
 # ---- the router's own cost (the only rupees left)
 
-ROUTER_NAMES = {"rules": "rules", "v5_rag": "v5 offline", "v5_lr": "v5 offline", "haiku": "Haiku 5.5", "chat": "Haiku 5.5", "paused": "paused"}
+ROUTER_NAMES = {"rules": "simple rules", "v5_rag": "Relay offline", "v5_lr": "Relay offline", "haiku": "Haiku 5.5", "chat": "Haiku 5.5", "paused": "paused"}
 
 
 def est_tokens(chars: int) -> int:
@@ -170,33 +169,39 @@ def est_tokens(chars: int) -> int:
 
 
 def router_cost(plan: dict, usd, month: dict | None, cached: bool = False, rate: float = 88.0,
-                in_chars: int = 0, out_chars: int = 0) -> dict:
+                in_chars: int = 0, out_chars: int = 0, on_plan: bool = False) -> dict:
     """What deciding the pick cost. `usd` is what the Haiku call(s) really cost (None when none was made),
-    `month` is budget.status(). Rupees here are real money from his monthly router cap."""
+    `month` is budget.status(). Rupees here are real money from his monthly router cap. on_plan: the call ran on the
+    person's Claude plan, so it has no amount."""
     router = plan.get("router") if isinstance(plan.get("router"), str) else "rules"
     called = isinstance(usd, (int, float)) and not isinstance(usd, bool) and usd >= 0
     out = {"router": router, "name": ROUTER_NAMES.get(router, router), "called_api": bool(called),
            "cached": bool(cached and called)}
     if called:
-        out["usd"] = round(float(usd), 6)
-        out["inr"] = round(float(usd) * float(rate), 4)
         out["tokens_in_est"] = est_tokens(in_chars)
         out["tokens_out_est"] = est_tokens(out_chars)
-        if cached:
-            out["inr_this_time"] = 0.0
+        if on_plan:
+            out["plan"] = True
+        else:
+            out["usd"] = round(float(usd), 6)
+            out["inr"] = round(float(usd) * float(rate), 4)
+            if cached:
+                out["inr_this_time"] = 0.0
     if isinstance(month, dict):
         out["month_inr"] = month.get("spent_inr")
         out["cap_inr"] = month.get("cap_inr")
         out["total_inr"] = month.get("total_inr")
     out["text"] = router_text(out)
-    out["short"] = cost_short(out)
+    out["short"] = cost_short(out, on_plan)
     return out
 
 
-def cost_short(rc: dict) -> str:
-    """The one cost line the chips always show: 'Relay cost: Rs 0.015 this message (Rs 61.4 total)'."""
-    now = _rs(rc["inr"]) if rc.get("called_api") and not rc.get("cached") else "Rs 0"
-    s = f"Relay cost: {now} this message"
+def cost_short(rc: dict, on_plan: bool = False) -> str:
+    """The one cost line the chips and the terminal show; it says whether the pick ran on local Claude or the API."""
+    if on_plan:
+        return "Relay cost: Rs 0, " + ("runs on local Claude" if rc.get("called_api") else "picked without Claude")
+    paid = rc.get("called_api") and not rc.get("cached")
+    s = f"Relay cost: {_rs(rc['inr'])} on the API" if paid else "Relay cost: Rs 0 this message"
     if isinstance(rc.get("total_inr"), (int, float)):
         s += f" ({_rs(float(rc['total_inr']))} total)"
     return s
@@ -207,16 +212,16 @@ def _rs(v: float) -> str:
 
 
 def router_text(rc: dict) -> str:
-    """The detail for the chips' Info part: 'Router: Haiku 5.5, about 6400 tokens in (mostly cached) and 45 out, Rs 0.014 for this call'."""
-    parts = [f"Router: {rc.get('name') or rc.get('router')}"]
+    """The detail for the chips' Info part, worded like the extension's routerLine: 'Chosen by: Haiku 5.5, ...'."""
+    parts = [f"Chosen by: {rc.get('name') or rc.get('router')}"]
     if rc.get("called_api"):
-        parts.append(f"about {rc.get('tokens_in_est')} tokens in (mostly cached) and {rc.get('tokens_out_est')} out")
-        if rc.get("cached"):
+        parts.append(f"about {rc.get('tokens_in_est')} tokens read (mostly stored already) and {rc.get('tokens_out_est')} written")
+        if rc.get("plan"):
+            parts.append("counts toward your Claude plan")
+        elif rc.get("cached"):
             parts.append(f"answer kept from a minute ago, Rs 0 this time (it cost {_rs(rc['inr'])})")
         else:
             parts.append(f"{_rs(rc['inr'])} for this call")
-    elif rc.get("router") == "rules":
-        parts.append("no API call, no cost")
-    elif rc.get("router") in ("v5_rag", "v5_lr", "chat"):
-        parts.append("no API call, no cost")
+    elif rc.get("router") in ("rules", "v5_rag", "v5_lr", "chat"):
+        parts.append("no cost")
     return ", ".join(parts)

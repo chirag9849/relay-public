@@ -366,12 +366,12 @@ class Scripts(unittest.TestCase):
     """The shell and AppleScript are checked by reading them (Linux has no Mac); a real Mac run is not done."""
     MAC = ROOT.parent / "relay-pack" / "mac"
 
-    def test_install_sh_parses_and_has_the_step_after_the_key(self):
+    def test_install_sh_parses_and_has_the_step_after_the_plan(self):
         text = (self.MAC / "install.sh").read_text(encoding="utf-8")
         if os.name != "nt":   # Windows runs the WSL bash from System32 here, not Git's; the Linux and Mac runs check the scripts
             self.assertEqual(subprocess.run(["bash", "-n", str(self.MAC / "install.sh")]).returncode, 0)
         self.assertIn("--free", text)
-        self.assertLess(text.index("# ---- 5. Key"), text.index("# ---- 5b. Free AI models"))
+        self.assertLess(text.index("# ---- 5. The plan switch"), text.index("# ---- 5b. Free AI models"))
         self.assertLess(text.index("# ---- 5b. Free AI models"), text.index("# ---- 6. Claude Code settings"))
         self.assertIn('if [ "$FRESH" = 1 ] || [ -n "$FREE" ]', text)         # a first install, or --free on an update
         self.assertNotIn("-w \"$KEY\" |", text)

@@ -1,15 +1,12 @@
-"""Tests for chat_capture.py: finished claude.ai and desktop Chat tab turns kept on this PC for the judge.
+"""Tests for chat_capture.py: finished claude.ai and desktop Chat tab turns logged on this PC with no text.
 
-No network and no API call: the pick function and the judge's `post` are fakes. Each test has its own data folder.
+No network and no API call: the pick function is a fake. Each test has its own data folder.
 Run from relay/: python -m unittest tests.test_chat_capture -v
 """
 from __future__ import annotations
 
-import contextlib
-import io
 import json
 import os
-import random
 import sys
 import tempfile
 import unittest
@@ -26,8 +23,7 @@ import learning  # noqa: E402
 import pause  # noqa: E402
 
 NOW = 1_795_800_000.0
-# the judge buys checks only inside its two weeks; the start is long enough before NOW to be inside them
-CFG = {"judge": {"enabled": True, "inr_per_usd": 88, "window_days": 14, "week_total_inr": [500, 250]}}
+CFG = {"judge": {"enabled": True}}
 PROMPT = "Explain how a bubble sort works, step by step, for a beginner. ZEBRAPROMPT"
 REPLY = "It compares neighbours and swaps them until nothing moves. ZEBRAREPLY"
 CONTEXT = "User: We are studying sorting. ZEBRACONTEXT\n\nClaude: Understood."
@@ -38,11 +34,6 @@ def body(**kw):
          "context": CONTEXT, "model": "opus", "effort": "high", "attachments": [], "unread_attachments": False}
     b.update(kw)
     return b
-
-
-def api_reply(text):
-    return "ok", {"content": [{"type": "text", "text": text}],
-                  "usage": {"input_tokens": 1000, "output_tokens": 500}}
 
 
 class Case(unittest.TestCase):
@@ -70,10 +61,17 @@ class Case(unittest.TestCase):
     def outcomes(self):
         return self.learn._exec("SELECT judge, verdict, candidate, note FROM outcomes", fetch=True)
 
-    def assert_no_text_outside_the_waiting_file(self):
+    def assert_no_text_kept(self):
+        self.assertEqual(self.texts(), [])
         for p in self.dir.rglob("*"):
-            if p.is_file() and p.parent.name != "chat_turns":
+            if p.is_file():
                 self.assertNotIn(b"ZEBRA", p.read_bytes(), p.name)
+
+    def left_over(self, chat="c" * 64, turn="t" * 64, ts=NOW):
+        """A text file an older version left waiting."""
+        p = chat_capture._file(self.dir, chat_capture._hash("web", chat, turn))
+        chat_capture._write_json(p, {"chat": chat_capture._hash("web", chat), "ts": ts, "prompt": "ZEBRA"})
+        return p
 
 
 class Validation(Case):
@@ -91,26 +89,16 @@ class Validation(Case):
         self.assertEqual(self.tasks(), [])
 
     def test_limits_at_the_edge_are_accepted(self):
-        self.assertTrue(self.send(chat="x" * 128, turn="y" * 128, attachments=["a.txt"] * 50)["stored"])
-
-    def test_long_text_is_clipped_before_it_is_stored(self):
-        self.send(prompt="word " * 20000, reply="more " * 40000, context="old " * 5000)
-        row = json.loads(self.texts()[0].read_text(encoding="utf-8"))
-        o = judge.opts(CFG)
-        self.assertLessEqual(len(row["prompt"]), o["prompt_chars"] + 30)
-        self.assertLessEqual(len(row["answer"]), o["answer_chars"] + 30)
-        self.assertLessEqual(len(row["context"]), o["context_chars"])
+        self.send(chat="x" * 128, turn="y" * 128, attachments=["a.txt"] * 50)
+        self.assertEqual(len(self.tasks()), 1)
 
 
-class Stored(Case):
-    def test_a_turn_is_stored_and_queued_with_no_text_elsewhere(self):
+class Logged(Case):
+    def test_a_turn_is_logged_with_no_text(self):
         out = self.send()
-        self.assertEqual((out["ok"], out["stored"]), (True, True))
-        self.assertEqual(len(self.texts()), 1)
-        q = judge.load_queue(self.dir)
-        self.assertEqual((len(q), q[0]["model"], q[0]["pick"]), (1, "opus", None))
+        self.assertEqual((out["ok"], out["stored"], out["why"]), (True, False, "counted only"))
         self.assertEqual(self.tasks(), [("chat-web", "sonnet", None, "opus", "", 0)])
-        self.assert_no_text_outside_the_waiting_file()
+        self.assert_no_text_kept()
 
     def test_the_task_keeps_the_size_effort_and_file_flag_but_no_text(self):
         # no prompt text is stored for a chat turn, so the pool takes its size from these (rule 126)
@@ -121,55 +109,25 @@ class Stored(Case):
         row = self.learn._exec("SELECT words, effort, has_attachment FROM tasks ORDER BY id DESC LIMIT 1", fetch=True)
         self.assertEqual(row, [(len(PROMPT.split()), None, 0)])
 
-    def test_the_longer_reply_replaces_the_shorter_one(self):
+    def test_a_longer_copy_is_no_second_turn(self):
         self.send()
-        self.assertFalse(self.send()["stored"])
-        self.assertFalse(self.send(reply="short")["stored"])
-        self.assertTrue(self.send(reply=REPLY + " And then it stops.")["stored"])
-        self.assertIn("then it stops", self.texts()[0].read_text(encoding="utf-8"))
-        self.assertEqual((len(self.texts()), len(judge.load_queue(self.dir)), len(self.tasks())), (1, 1, 1))
-
-    def test_a_longer_copy_under_a_new_turn_id_is_judged_once(self):
-        self.send()
-        self.assertTrue(self.send(turn="u", reply=REPLY + "\n\nAnd then it stops.")["stored"])
-        self.assertEqual((len(self.texts()), len(judge.load_queue(self.dir)), len(self.tasks())), (1, 1, 1))
-        chat_capture.done(self.dir, judge.load_queue(self.dir)[0]["capture"])
-        self.assertEqual(self.send(turn="v", reply=REPLY + " And then it stops. Done.")["why"], "already judged")
-        self.assertEqual((self.texts(), len(self.tasks())), ([], 1))
+        for kw in ({}, {"reply": REPLY + " And then it stops."}, {"turn": "u", "reply": REPLY + "\n\nAnd then it stops."}):
+            self.assertEqual(self.send(**kw)["why"], "already recorded", kw)
+        self.assertEqual(len(self.tasks()), 1)
 
     def test_a_longer_copy_with_a_shortened_middle_is_the_same_turn(self):
         start = "step " * 6000
         self.send(reply=start + "end one")
         self.send(turn="u", reply=start + "[middle shortened] the real, later end")
-        self.assertEqual((len(self.texts()), len(self.tasks())), (1, 1))
-
-    def shadow_send(self, row, **kw):
-        import picker_shadow
-        self.addCleanup(picker_shadow._chats.clear)
-        with mock.patch.object(judge, "shown_row", return_value=row):
-            return self.send(shown=None, **kw)
-
-    def test_a_shorter_earlier_copy_arriving_late_is_the_same_turn(self):
-        self.send(reply=REPLY + " and a good deal more words after it")
-        self.assertEqual(self.send(turn="u", reply=REPLY + " and a good")["why"], "already stored")
-        self.assertEqual((len(self.texts()), len(self.tasks())), (1, 1))
+        self.assertEqual(len(self.tasks()), 1)
 
     def test_a_retry_of_a_first_message_is_not_a_second_first_message(self):
-        import picker_shadow
-        row = {"pick": "sonnet", "picker": "17p", "first": True}
-        picker_shadow._chats.clear()
-        self.shadow_send(row, context="")
-        self.shadow_send(row, context="", turn="u", reply="A different answer, written again from the start.")
+        with mock.patch.object(judge, "shown_row", return_value={"pick": "sonnet", "picker": "10p", "first": True}):
+            self.send(context="")
+            self.send(context="", turn="u", reply="A different answer, written again from the start.")
         self.assertEqual(len(self.tasks()), 2)
-        self.assertEqual(len(picker_shadow._chats), 1)
         routes = (self.dir / "v5_routes.jsonl").read_text(encoding="utf-8").splitlines()
         self.assertEqual(len(routes), 1)
-
-    def test_a_first_message_with_pasted_text_is_not_shadowed(self):
-        import picker_shadow
-        picker_shadow._chats.clear()
-        self.shadow_send({"pick": "sonnet", "picker": "17p", "first": True, "pasted_chars": 900}, context="")
-        self.assertEqual(picker_shadow._chats, [])
 
     def test_a_read_that_is_not_a_dict_clears_the_old_one(self):
         chat_capture.note_read("k", {"picker": "17p"})
@@ -187,92 +145,89 @@ class Stored(Case):
         judge.note_shown(self.dir, PROMPT, "haiku", "extension", NOW - 20)
         self.send()
         self.assertEqual(self.tasks()[0][2], "haiku")
-        self.assertEqual(judge.load_queue(self.dir)[0]["pick"], "haiku")
 
     def test_sensitive_text_is_not_kept_wherever_it_is(self):
         secret = "my email is someone@example.com"
         for key in ("prompt", "reply", "context"):
             with self.subTest(key=key):
-                self.assertFalse(self.send(**{key: secret}, turn=key)["stored"])
-        self.assertFalse(self.send(attachments=["someone@example.com.txt"])["stored"])
-        self.assertEqual((self.texts(), self.tasks(), judge.load_queue(self.dir)), ([], [], []))
+                self.assertEqual(self.send(**{key: secret}, turn=key)["why"], "sensitive: nothing kept")
+        self.assertEqual(self.send(attachments=["someone@example.com.txt"])["why"], "sensitive: nothing kept")
+        self.assertEqual(self.tasks(), [])
 
     def test_a_private_term_from_his_list_is_not_kept(self):
         with mock.patch("privacy.load_terms", return_value=["Zorbulon"]):
             for key in ("prompt", "reply", "context"):
                 with self.subTest(key=key):
-                    self.assertFalse(self.send(**{key: "ask Zorbulon about it"}, turn=key)["stored"])
-        self.assertEqual((self.texts(), self.tasks(), judge.load_queue(self.dir)), ([], [], []))
+                    self.assertEqual(self.send(**{key: "ask Zorbulon about it"}, turn=key)["why"], "sensitive: nothing kept")
+        self.assertEqual(self.tasks(), [])
         with mock.patch("privacy.load_terms", return_value=[]):
-            self.assertTrue(self.send(prompt=PROMPT + " ask Zorbulon", turn="free")["stored"])
+            self.send(prompt=PROMPT + " ask Zorbulon", turn="free")
+        self.assertEqual(len(self.tasks()), 1)
 
     def test_a_sensitive_longer_reply_deletes_the_shorter_copy(self):
         self.send()
+        self.left_over()
         self.send(reply=REPLY + " Write to someone@example.com")
         self.assertEqual(self.texts(), [])
 
     def test_someone_elses_chat_keeps_nothing_from_then_on(self):
-        self.send()
-        self.assertFalse(self.send(prompt="/asha-mode", turn="2")["stored"])
+        self.left_over()
+        self.assertEqual(self.send(prompt="/asha-mode", turn="2")["why"], "someone else's chat: nothing kept")
         self.assertEqual(self.texts(), [])
-        self.assertFalse(self.send(turn="3", context="")["stored"])
-        self.assertTrue(self.send(chat="other", turn="4")["stored"])
+        self.send(turn="3", context="")
+        self.assertEqual(self.tasks(), [])
+        self.send(chat="other", turn="4")
+        self.assertEqual(len(self.tasks()), 1)
 
     def test_the_command_in_the_context_excludes_the_chat(self):
-        self.assertFalse(self.send(context="User: /meera-mode\n\nClaude: Hello")["stored"])
-        self.assertFalse(self.send(turn="2", context="")["stored"])
+        self.send(context="User: /meera-mode\n\nClaude: Hello")
+        self.send(turn="2", context="")
         self.assertEqual(self.tasks(), [])
 
     def test_the_command_is_remembered_while_judging_is_off_or_paused(self):
         self.send(prompt="/asha-mode", cfg={})
-        self.assertFalse(self.send(turn="2", context="")["stored"])
+        self.send(turn="2", context="")
         pause.set_paused(None, NOW, self.dir)
         self.send(chat="p", prompt="/asha-mode")
         pause.resume(self.dir)
-        self.assertFalse(self.send(chat="p", turn="2", context="")["stored"])
+        self.send(chat="p", turn="2", context="")
         self.assertEqual((self.texts(), self.tasks()), ([], []))
 
-    def test_counted_only(self):
-        for i, kw in enumerate(({"model": None}, {"model": "fable"}, {"unread_attachments": True},
-                                {"prompt": "ok thanks"})):
+    def test_every_kind_of_turn_is_counted_and_keeps_no_text(self):
+        for i, kw in enumerate(({"model": None}, {"model": "fable"}, {"unread_attachments": True}, {"prompt": "ok thanks"},
+                                {"unfinished": True}, {"reply": "Half an answer ZEBRA. API Error: overloaded"})):
             with self.subTest(kw=kw):
-                self.assertFalse(self.send(chat=str(i), turn=str(i), **kw)["stored"])
-        self.assertEqual(len(self.tasks()), 4)
-        self.assertEqual((self.texts(), judge.load_queue(self.dir)), ([], []))
-        self.assert_no_text_outside_the_waiting_file()
+                self.assertEqual(self.send(chat=str(i), turn=str(i), **kw)["why"], "counted only")
+        self.assertEqual(len(self.tasks()), 6)
+        self.assert_no_text_kept()
 
-    def test_off_paused_or_empty_keeps_nothing(self):
-        self.assertFalse(self.send(cfg={})["stored"])
-        self.assertFalse(self.send(reply="  ")["stored"])
-        pause.set_paused(None, NOW, self.dir)
-        self.assertFalse(self.send()["stored"])
-        self.assertEqual((self.texts(), self.tasks()), ([], []))
-
-
-    def test_a_broken_off_or_stopped_reply_is_counted_but_never_judged(self):
-        for i, kw in enumerate(({"reply": "Half an answer ZEBRA. API Error: overloaded"},
-                                {"reply": "The log line you asked about reads API Error 529 ZEBRA."},
-                                {"unfinished": True})):
-            with self.subTest(kw=kw):
-                self.assertFalse(self.send(chat=str(i), turn=str(i), **kw)["stored"])
+    def test_closed_learning_still_counts_the_turn_but_keeps_no_text(self):
+        """Fault of 4 to 31 Dec 2026: with learning closed no Chat tab turn was logged at all, so the free use counts and
+        "Fable after a bad Opus reply" saw none."""
+        closed = {**CFG, "learning": {"closed": True}}
+        friend = {"judge": {"enabled": False}, "learning": {"closed": True}}        # what every pack ships
+        for i, cfg in enumerate((closed, friend, {})):
+            with self.subTest(cfg=cfg):
+                judge.note_shown(self.dir, PROMPT, "sonnet", "extension", NOW - 20, picker="10p", first=True)
+                self.send(cfg=cfg, chat=str(i), context="")
+                self.send(cfg=cfg, chat=str(i), context="", turn="u", reply=REPLY + " More.")
+        self.assertEqual(self.tasks(), [("chat-web", "sonnet", "sonnet", "opus", "", 0)] * 3)     # the longer copy is no second turn
+        self.assertEqual(len((self.dir / "v5_routes.jsonl").read_text(encoding="utf-8").splitlines()), 3)
+        self.assert_no_text_kept()
+        for kw in ({"prompt": "my email is someone@example.com"}, {"prompt": "/asha-mode"}):
+            self.send(cfg=closed, chat="p", turn=str(kw), **kw)
         self.assertEqual(len(self.tasks()), 3)
-        self.assertEqual((self.texts(), judge.load_queue(self.dir)), ([], []))
-        self.assert_no_text_outside_the_waiting_file()
 
-    def test_a_longer_copy_that_broke_off_drops_the_waiting_text(self):
-        self.send()
-        self.assertFalse(self.send(reply=REPLY + " More. API Error: overloaded")["stored"])
-        self.assertEqual((self.texts(), len(self.tasks())), ([], 1))
-        self.assertEqual(self.send(reply=REPLY + " More. API Error: overloaded, and again")["why"], "already recorded")
-        self.assertEqual(self.texts(), [])
-
-    def test_only_true_means_unfinished(self):
-        self.assertTrue(self.send(unfinished="yes")["stored"])
+    def test_paused_or_empty_keeps_nothing(self):
+        self.assertEqual(self.send(reply="  ")["why"], "no message or no reply")
+        pause.set_paused(None, NOW, self.dir)
+        self.assertEqual(self.send()["why"], "Relay is paused")
+        self.assertEqual((self.texts(), self.tasks()), ([], []))
 
     def test_the_sender_says_which_pick_was_on_screen(self):
         judge.note_shown(self.dir, PROMPT, "haiku", "extension", NOW - 20)
         self.send(shown="opus")
-        self.assertEqual((self.tasks()[0][2], judge.load_queue(self.dir)[0]["pick"]), ("opus", "opus"))
+        self.assertEqual(self.tasks()[0][2], "opus")
         self.send(chat="d", turn="2", shown="none")             # no pick had appeared when he sent it
         self.assertIsNone(self.tasks()[1][2])
         self.send(chat="e", turn="3", shown="gpt")              # not an answer: the old way
@@ -291,51 +246,8 @@ class Stored(Case):
 
 
 class Deleted(Case):
-    def judge(self, post, now=NOW + 120):
-        # the judge spends nothing until the owner's switch has answered once (learning_switch.py)
-        (self.dir / "learning_switch.json").write_text(json.dumps({"state": "on"}), encoding="utf-8")
-        return judge.run_once(self.dir, self.learn, CFG, post=post, now=now, rng=random.Random(1))
-
-    def good_post(self, req):
-        if "output_config" in req and "format" in req["output_config"]:
-            return api_reply(json.dumps({"better": "same", "reason": "ZEBRAREASON"}))
-        return api_reply("Another answer.")
-
-    def test_the_text_is_deleted_after_judging_and_not_copied_anywhere(self):
-        self.send()
-        said = io.StringIO()
-        with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
-            res = self.judge(self.good_post)
-        self.assertEqual(len(res), 1)
-        self.assertTrue(res[0]["verdict"], res)
-        self.assertEqual(self.texts(), [])
-        self.assertEqual(len(self.outcomes()), 1)
-        self.assertNotIn("ZEBRA", said.getvalue())
-        self.assert_no_text_outside_the_waiting_file()
-        self.assertEqual(self.send()["why"], "already judged")
-        self.assertEqual(self.texts(), [])
-
-    def test_the_wait_counts_from_the_latest_longer_copy(self):
-        # C1: a partial reply replaced by a longer one must not be judged before min_age_s after the replacement
-        self.send()
-        self.assertTrue(self.send(reply=REPLY + " And then it stops.", now=NOW + 100)["stored"])
-        calls = []
-
-        def post(req):
-            calls.append(req)
-            return self.good_post(req)
-        self.assertEqual(self.judge(post, now=NOW + 120), [])              # 20 s after the longer copy
-        self.assertEqual((calls, len(judge.load_queue(self.dir)), len(self.texts())), ([], 1, 1))
-        self.assertEqual(len(self.judge(post, now=NOW + 161)), 1)          # 61 s after it
-        self.assertIn("then it stops", calls[-1]["messages"][0]["content"])
-
-    def test_too_old_to_judge_deletes_the_text(self):
-        self.send()
-        self.assertEqual(self.judge(self.good_post, now=NOW + 4 * 86400), [])      # a message waits 3 days
-        self.assertEqual(self.texts(), [])
-
-    def test_nothing_stays_longer_than_three_days(self):
-        self.send()
+    def test_nothing_an_older_version_left_stays_longer_than_three_days(self):
+        self.left_over()
         (self.dir / "chat_turns" / "leftover.tmp").write_text("not json ZEBRA", encoding="utf-8")
         chat_capture.purge(self.dir, NOW + chat_capture.MAX_AGE_S - 1)
         self.assertEqual(len(self.texts()), 1)
@@ -343,7 +255,7 @@ class Deleted(Case):
         self.assertEqual(self.texts(), [])
 
     def test_the_worker_purges_even_with_judging_off(self):
-        self.send()
+        self.left_over()
         w = judge.Worker(self.dir, lambda: self.learn, lambda: {})
         w.last_stats = NOW + chat_capture.MAX_AGE_S
         w.tick({}, now=NOW + chat_capture.MAX_AGE_S)

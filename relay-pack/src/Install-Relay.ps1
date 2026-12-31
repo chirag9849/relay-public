@@ -9,8 +9,8 @@
   one result line after it, and at the end a list of what works and what does not (OK, NOT YET, NOT TESTED).
   If Python 3.11 or newer is missing, it installs it with winget.
   It first activates Relay on this PC with your PIN (not asked again on an update).
-  It then asks for your own Anthropic API key, which is required (kept only as the Windows user environment variable
-  RELAY_ANTHROPIC_API_KEY) and tests it with one tiny call. It then sets up the Relay server, the hooks, the desk
+  Relay picks models on your own Claude plan: it checks that Claude Code is there and signed in (and helps with both),
+  and no key is needed. It then sets up the Relay server, the hooks, the desk
   helper, the Startup shortcuts and the Claude Code settings. On a first install it asks which parts you want
   (Claude Code, the helpers, the desktop app chip, the browser chip; all are ticked), and the Relay window adds or
   removes them later. It lists the extra tools and plugins that are missing and
@@ -31,7 +31,7 @@ param(
     [string]$DesktopDir = '',      # where the "Relay" shortcut goes (default: your Desktop)
     [string]$StartMenuDir = '',    # where the "Relay" and "Check Relay" shortcuts go (default: your Start menu programs)
     [string]$PythonExe = '',       # use this Python instead of looking for one
-    [switch]$SkipKey,              # for updates and tests: do not ask for the API key (a person installing must give one)
+    [switch]$SkipKey,              # for updates (updater.py) and tests: ask nothing about the Claude plan
     [switch]$NoStart,              # do not start the server and desk helper
     [switch]$NoPlugins,            # do not install the plugins (an update run by updater.py still does)
     [ValidateSet('', 'Full', 'Light', 'Off')][string]$ClaudeMem = '',   # claude-mem's tier (default: the saved choice, else what fits this PC)
@@ -81,26 +81,28 @@ function Send-Final([int]$Code, [string]$Line, [string]$Why, $Checks = @()) {
         note = [string]$_.Note; fix = [string]$_.Fix; blocking = [bool](Test-CheckBlocks $_) } })
     $open = [bool]($script:FilesCopied -and (Test-ClaudeAppRunning))
     Send-Relay ([ordered]@{ t = 'final'; code = $Code; installed = ($Code -eq 0); line = $Line; why = $Why
-        claude_open = $open; target = $Target; checks = $rows })
+        claude_open = $open; target = $Target; port = (Get-ServerPort); checks = $rows })
 }
 
 # ---- the numbered steps: the total is counted from this list
-$StepIds = @('python', 'activate', 'key', 'copy', 'shortcuts', 'settings', 'agents', 'claudemd', 'skills', 'tools', 'start')
+$StepIds = @('python', 'activate', 'plan', 'copy', 'shortcuts', 'settings', 'agents', 'claudemd', 'skills', 'tools', 'start')
 if (-not $NoExtension) { $StepIds += @('extension', 'profile') }
 $StepTotal = $StepIds.Count
 $script:FilesCopied = $false
 $script:StoppedProcs = $false   # Stop-RelayProcesses stopped the server or desk helper: start them again if the setup stops
 $script:InstalledTools = $false
 $script:ActivationOk = $false
-$script:KeyResult = $(if (Get-SavedVar 'RELAY_ANTHROPIC_API_KEY') { 'saved' } else { 'missing' })
 $script:ServerUp = $false
+$script:PlanState = 'untested'                   # what the plan step found; the switch is written after the copy
 $State = Read-State
 $memPicked = $ClaudeMem.ToLowerInvariant()      # '' = the person has not picked a tier in this run
 if ($memPicked) { $State.claudemem = $memPicked }
 $script:MemHere = $null                          # is claude-mem on this PC already (asked once, for the setup window)
 $script:Failed = @()                             # a step that did not work and has no check of its own
 function Add-Failed([string]$Id, [string]$Label, [string]$Note) { $script:Failed += New-Check $Id $Label 'NOT YET' $Note 'Run the setup again.' }
-$isUpdate = Test-Path -LiteralPath (Join-Path $Target 'config.json')
+# The version stamp is copied last. A first install that was cut half way has its chosen parts but no stamp: it is done again.
+$isUpdate = (Test-Path -LiteralPath (Join-Path $Target 'config.json')) -and ((Test-Path -LiteralPath (Join-Path $Target 'pack_version.json')) -or
+    -not (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'Relay\pack_version.json')) -or -not (Test-Path -LiteralPath (Join-Path $Target 'data\parts.json')))
 # The free-models step is on a first install only: an update has no such step, never asks again and never changes the choice.
 # -SkipKey means a run that is not a person's first install (updater.py, tests): it has the step only when -FreeModels is given.
 $askFree = (-not $isUpdate) -and ((-not $SkipKey) -or [bool]$FreeModels)
@@ -126,7 +128,7 @@ $askParts = (-not $isUpdate) -and (-not $SkipKey) -and (-not $partsGiven)
 $RelayPartsNow = $(if ($partsGiven) { $partsGiven } elseif ($isUpdate) { $partsBefore } else { New-RelayPartSet $true })
 function Set-PartSteps {
     # The step list follows the chosen parts, so "Step N of M" stays true after the parts step.
-    $ids = @('python', 'activate', 'key')
+    $ids = @('python', 'activate', 'plan')
     if ($askFree) { $ids += 'freemodels' }
     if ($askParts) { $ids += 'parts' }
     $ids += @('copy', 'shortcuts')
@@ -145,7 +147,7 @@ Set-PartSteps
 $StepTitles = @{
     python = 'Looking for Python 3.11 or newer'
     activate = $(if (Test-PublicEdition (Join-Path $Here 'Relay')) { 'Activation' } else { 'Activating Relay on this PC (your PIN)' })
-    key = 'Your Anthropic API key'
+    plan = 'How Relay chooses models'
     freemodels = $FreeTitle
     parts = 'Which parts of Relay you want'
     copy = ('Copying Relay to ' + $Target)
@@ -191,7 +193,7 @@ function Show-EndBlock([int]$Code, [string]$Why, [string]$Fix, $Checks) {
     $rule = '=' * 60
     if ($Code -eq 0) {
         $color = 'Green'
-        $words = @('DONE. RELAY IS INSTALLED.', 'You are finished. You can close this window.')
+        $words = @('DONE. RELAY IS INSTALLED.', $(if ($script:PlanState -in 'ok', 'untested', $null) { 'You are finished. You can close this window.' } else { 'One thing is left: your Claude plan. See the last line.' }))
     } else {
         $color = 'Red'
         $words = @($(if ($isUpdate -and -not $script:FilesCopied) { 'NOT FINISHED. RELAY WAS NOT UPDATED.' } else { 'NOT FINISHED. RELAY IS NOT INSTALLED YET.' }))
@@ -210,7 +212,7 @@ function Show-EndBlock([int]$Code, [string]$Why, [string]$Fix, $Checks) {
 function Show-Final([bool]$Early, [string]$Why, [string]$Fix = '') {
     # The list, the notes, the end block and the one last line. Returns the exit code.
     Write-State $State
-    $checks = Get-RelayChecks $State $script:KeyResult (-not $SkipKey) (-not $NoStart) (-not $NoTools) $script:ActivationOk $script:Py $offerPlugins
+    $checks = Get-RelayChecks $State (-not $NoStart) (-not $NoTools) $script:ActivationOk $script:Py $offerPlugins
     $failedIds = @($script:Failed | ForEach-Object { $_.Id })
     $checks = @($checks | Where-Object { $failedIds -notcontains $_.Id }) + $script:Failed
     # an update: the two by-hand steps were done (or left) on the first install, before this list existed
@@ -249,6 +251,11 @@ function Show-Final([bool]$Early, [string]$Why, [string]$Fix = '') {
     if (-not ($SetupUi -or $fromUpdater)) { Show-EndBlock $verdict.Code $reason $Fix $checks }
     if ($fromUpdater -and $verdict.Code -eq 0) { Write-Host 'The new Relay files are in place. The updater finishes the update next.' -ForegroundColor $color }
     else { Write-Host $verdict.Line -ForegroundColor $color }
+    # the last thing said: what is left when the plan has not answered
+    if ($verdict.Code -eq 0 -and $script:PlanState -and $script:PlanState -notin 'ok', 'untested') {
+        Write-Host $(if (-not (Test-PlanOn $py)) { 'Relay cannot use your Claude plan yet, so it goes on as before. Open "Check Relay" in the Start menu to finish.' }
+            elseif ($fromUpdater) { $PlanNotYet } elseif ($script:PlanState -in 'signed_out', 'not_found') { $PlanLater } else { $PlanNotYet }) -ForegroundColor Yellow
+    }
     if ($script:ErrorWords) { $reason = $script:ErrorWords }
     Send-Final $verdict.Code $verdict.Line $reason $checks
     return $verdict.Code
@@ -278,8 +285,6 @@ function Read-InstallAnswer([string[]]$Missing = @(), [bool]$Memory = $false) {
     return (Read-Answer '  Install these so Relay works the same as on the sender''s PC? (Y/n) ' 'tools' @{ missing = $Missing; memory = $Memory })
 }
 
-function Get-WingetArgs([string]$Id) { return @('install', '-e', '--id', $Id, '--accept-package-agreements', '--accept-source-agreements') }
-function Get-WingetCommand([string]$Id) { return 'winget ' + ((Get-WingetArgs $Id) -join ' ') }
 $MarkItDownCommand = 'uv tool install "markitdown[all]"'
 
 function Show-PluginCommands($List) {
@@ -294,19 +299,6 @@ function Show-LaterCommands($Tools, [bool]$MarkItDown, $PluginList) {
     foreach ($t in $Tools) { Say ('  ' + (Get-WingetCommand $t.Id)) }
     if ($MarkItDown) { Say ('  ' + $MarkItDownCommand) }
     Show-PluginCommands $PluginList
-}
-
-function Install-Tool($Tool) {
-    Now ('Installing ' + $Tool.About)
-    $worked = $false
-    $winget = Find-Tool 'winget'
-    if ($winget) {
-        $worked = Invoke-Tool $winget (Get-WingetArgs $Tool.Id)
-        Update-ToolPath
-    }
-    if (Test-ToolReady $Tool) { $script:InstalledTools = $true; return }
-    if ($worked) { Warn ($Tool.About + ': installed, but not found yet. Sign out of Windows and in again. If it is still missing, run: ' + (Get-WingetCommand $Tool.Id)) }
-    else { Warn ($Tool.About + ': not installed. Run this later in a new PowerShell window: ' + (Get-WingetCommand $Tool.Id)) }
 }
 
 function Install-MarkItDown {
@@ -378,13 +370,18 @@ function Stop-RelayProcesses([string]$Folder) {
     $serverNeedle = (Join-Path $Folder 'server.py')
     $helperNeedle = (Join-Path $Folder 'deskhelper\DeskHelper.ps1')
     $found = 0
-    foreach ($p in @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)) {
+    $all = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
+    foreach ($p in $all) {
         if (-not $p.CommandLine -or $p.ProcessId -eq $PID) { continue }
         $hit = $false
         if ($p.Name -match '^pythonw?\.exe$' -and $p.CommandLine.IndexOf($serverNeedle, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $hit = $true }
         if ($p.Name -match '^powershell\.exe$' -and $p.CommandLine.IndexOf($helperNeedle, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $hit = $true }
         if ($hit) {
-            try { Stop-Process -Id $p.ProcessId -Force -ErrorAction Stop; $found++ } catch { }
+            # Its Python children too: one started by old code through a folder link names the real path and keeps the port.
+            $kids = @($all | Where-Object { $_.ParentProcessId -eq $p.ProcessId -and $_.Name -match '^pythonw?\.exe$' -and $_.CreationDate -ge $p.CreationDate })
+            foreach ($q in @($p) + $kids) {
+                try { Stop-Process -Id $q.ProcessId -Force -ErrorAction Stop; $found++ } catch { }
+            }
         }
     }
     return $found
@@ -440,9 +437,7 @@ if ($fromUpdater) {
         Say 'Before each step I say what it does, and after it I say what happened.'
         Say 'Have ready:'
         if (-not (Test-PublicEdition (Join-Path $Here 'Relay'))) { Say '  - Your PIN (the one you used for the download, like ABCD-2345; an older one has 6 digits). You type it once more here.' }
-        Say '  - Your own Anthropic API key. It is required. The key step says what it is and how to get one:'
-        Say '    https://platform.claude.com/keys/api-keys, and credit on the account (at least 5 US dollars) at'
-        Say '    https://platform.claude.com/spending/billing. I test the key with one tiny call.'
+        Say '  - A paid Claude plan (Pro, Max, Team or Enterprise). Relay runs on it and uses almost nothing.'
         if (-not $NoExtension) { Say '  - Brave or Chrome, and a Claude account signed in on claude.ai, for the two steps you do by hand near the end.' }
         Say 'KEEP THIS WINDOW OPEN until it says "Relay is installed."'
         Say 'Windows or a tool may print a line like "restart your shell". Ignore it: it is not needed during this setup.'
@@ -510,18 +505,19 @@ try {
         Result 'This PC is activated.'
     }
 
-    # ------------------------------------------------------------ 3. API key
-    Step 'key' 'Relay needs your own key to pick models. I test it with one tiny call so you know it works.'
-    $keyResult = Invoke-KeyStep ([bool]$SkipKey)
-    if ($keyResult -eq 'stop') {
-        $script:KeyResult = 'missing'
-        Stop-Install 'The setup was stopped at the key. The key is required.' 'Get a key at https://platform.claude.com/keys/api-keys, buy credits at https://platform.claude.com/spending/billing, then run the setup again.'
+    # ------------------------------------------------------------ 3. The person's own Claude plan
+    Step 'plan' 'Relay chooses a model for each message using your own Claude plan. On Claude Pro, 15,000 messages use about 1% of your week. You will run out of things to say first.'
+    if (Test-KeyChosen $py) {
+        $script:PlanState = $null
+        Result 'Relay uses your API key. This setup leaves that as it is.'
+    } else {
+        $script:PlanState = Invoke-PlanStep $py (-not $SkipKey)
+        if (Get-SavedVar 'RELAY_ANTHROPIC_API_KEY') {
+            Say 'Relay no longer needs or uses your saved Anthropic key. It stays on this PC.'
+        }
+        Result $(if ($script:PlanState -eq 'ok') { 'Relay uses your own Claude plan.' } else { $PlanWords[$script:PlanState] })
     }
-    $script:KeyResult = $keyResult
-    if ($keyResult -in 'ok', 'untested') { $State.key = $keyResult }
-    Result $(switch ($keyResult) { 'ok' { 'the key works.' } 'untested' { 'the key is saved but NOT TESTED.' } 'saved' { 'a key is saved.' } default { 'no key yet (see the list at the end).' } })
 
-    # ------------------------------------------------------------ 3b. Free models (optional; a first install only, rule 177: an update never asks)
     $fm = @{ Choice = 'skip'; Keys = 0 }
     $isOwnerCopy = ((Get-CopyKind $source) -eq 'owner')   # no activation_policy.json: default yes; a friend copy: default no
     if ($askFree) {
@@ -538,7 +534,7 @@ try {
 
     # ------------------------------------------------------------ 3c. Which parts (a first install only)
     if ($askParts) {
-        Step 'parts' 'Relay itself (the server, the Relay window and your key) is always installed. You choose the rest. All are ticked; you can add or remove any of them later in the Relay window.'
+        Step 'parts' 'Relay itself (with its window and its model advice) is always installed. You choose the rest. All are ticked; you can add or remove any of them later in the Relay window.'
         $picked = Read-RelayPartsChoice $RelayPartsNow
         if ($null -eq $picked) {
             # A window that can ask got no answer: its input was closed. Nothing is installed that nobody chose.
@@ -554,11 +550,25 @@ try {
 
     # ------------------------------------------------------------ 4. Copy files
     Step 'copy' 'Puts Relay''s program files in its own folder. Your own settings and your data are never overwritten.'
+    New-Item -ItemType Directory -Force -Path $Target | Out-Null
+    if (-not $fromUpdater) {      # the updater holds this lock itself while it runs this script
+        # Held open until this process ends, so it is gone even when the setup is stopped half way.
+        try {
+            $lockFile = Join-Path $Target 'data\update.lock'
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $lockFile) | Out-Null
+            if ((Test-Path -LiteralPath $lockFile) -and ((Get-Date) - (Get-Item -LiteralPath $lockFile).LastWriteTime).TotalMinutes -ge 30) { Remove-Item -LiteralPath $lockFile -Force }
+            $script:UpdateLock = New-Object IO.FileStream($lockFile, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None, 1, [IO.FileOptions]::DeleteOnClose)
+        } catch {
+            if (Test-Path -LiteralPath $lockFile) { Stop-Install 'Relay is already updating. Wait for it to finish, then press Try again.' }
+            throw      # no lock there: the folder itself cannot be written to
+        }
+    }
+    $tray = Join-Path $Target 'tray.py'     # the server is ended below: its icon goes first, so no dead one stays
+    if ($script:Py -and (Test-Path -LiteralPath $tray)) { try { & $script:Py.Exe $tray --close | Out-Null } catch { } }
     $stopped = Stop-RelayProcesses $Target
-    if ($stopped -gt 0) { $script:StoppedProcs = $true; Say ("Stopped $stopped running Relay process(es) from this folder so the files can be updated.") }
+    if ($stopped -gt 0) { $script:StoppedProcs = $true; Say 'Closed Relay first, so its files can be updated.' }
     $keepIfPresent = @('config.json', 'deskhelper\config.json')
     $freshConfig = -not (Test-Path -LiteralPath (Join-Path $Target 'config.json'))
-    New-Item -ItemType Directory -Force -Path $Target | Out-Null
     if ($isUpdate) { Write-UpdateSeen $Target }      # before the new files go in: pack_version.json still names the old build
     if (-not $isUpdate) {
         # Saved before the first file is copied: once config.json is there, a setup run again is an "update", which asks
@@ -606,9 +616,13 @@ try {
         foreach ($l in @($out)) { Say $l }
         if ($upgradeRc -ne 0) { Stop-Install 'Your config.json could not be updated, so I stopped before marking this update as done.' 'Fix or remove the problem named above, then run the update again.' }
     }
+    if (-not (Set-PlanSwitch $py $script:PlanState)) {
+        Warn 'Relay could not save that it should use your Claude plan. Open Check Relay to try again.'
+        Add-Failed 'planswitch' 'Your Claude plan' 'the setting could not be saved.'
+    }
     $share = $(if ($NoShare) { 'off' } else { 'keep' })
-    if ($freshConfig -or $share -ne 'keep') {
-        $out = & $py.Exe -I $helper config-init --config (Join-Path $Target 'config.json') --days 7 --shared $share
+    if ($share -ne 'keep') {
+        $out = & $py.Exe -I $helper config-init --config (Join-Path $Target 'config.json') --shared $share
         foreach ($l in @($out)) { Say $l }
     }
     # Free models, only when the person said yes and gave a working key: offload.reach "wide" in this copy's config.json (and
@@ -652,7 +666,7 @@ try {
     if ($RelayPartsNow['desk']) {
         New-StartupShortcut (Join-Path $StartupDir 'Relay Desk Helper.lnk') 'desk' 'Relay desk helper (click only, hidden)'
         Now 'Created "Relay Server" and "Relay Desk Helper" in your Startup folder.'
-        Say 'The desk helper only suggests; it never switches a model without your click.'
+        Say 'The Relay button in the Claude app only suggests. It never changes the model unless you click it.'
     } else { Now 'Created "Relay Server" in your Startup folder.' }
     if (Get-RelayLaunch 'watch') { New-StartupShortcut (Join-Path $StartupDir 'Relay Game Watch.lnk') 'watch' 'Relay game watcher (hidden)' }      # not in the pack: only where gamewatch.py is installed
     # the Startup shortcuts stay as the backup: a second copy stops at once (the server's port, the desk helper's and the
@@ -660,6 +674,12 @@ try {
     foreach ($spec in @(Get-RelayTaskSpecs)) {
         try { Register-RelayStartTask $spec.Name $spec.Role $spec.Description; Now ($spec.Label.Replace(' starts at sign-in', '') + ' now starts as soon as you sign in to Windows.') }
         catch { Warn ('Could not add the sign-in task "' + $spec.Name + '" (' + $_.Exception.Message + '). ' + $spec.Label.Replace(' starts at sign-in', '') + ' still starts from the Startup folder, a minute or two later.') }
+    }
+    # The Claude app and Relay start with Windows (startup_app.py, one script for both installers).
+    # First install only, as on the Mac: an update never switches it back on for someone who switched it off.
+    if (-not $isUpdate -and (Test-Path -LiteralPath (Join-Path $Target 'startup_app.py'))) {
+        try { foreach ($l in @(& $py.Exe (Join-Path $Target 'relay.py') startup on)) { Say $l } }
+        catch { Warn 'Could not set the Claude app to start with Windows. You can switch it on in the Claude app''s settings.' }
     }
     # One icon, "Relay", opens the window: status, Pause or Start, Update (no new PIN) and the setup checks.
     $desktopLinkMade = $false
@@ -669,12 +689,12 @@ try {
         $desktopLinkMade = $true
         Now 'Created "Relay" on your Desktop.'
         Say 'Open it to see how Relay is doing, to pause or start it, and to update it when an update is available.'
-    } catch { Warn ('Could not make the "Relay" shortcut on your Desktop. Double-click Update-Relay.cmd in ' + $Target + ' to update instead.') }
+    } catch { Warn ('Could not make the "Relay" shortcut on your Desktop. Double-click ' + (Get-Inviter 'Update-Relay.cmd' 'Check-Relay.cmd') + ' in ' + $Target + ' instead.') }
     try {
         New-Item -ItemType Directory -Force -Path $StartMenuDir | Out-Null
         New-RelayShortcut (Join-Path $StartMenuDir 'Relay.lnk')
         Now 'Created "Relay" in your Start menu.'
-    } catch { Warn ('Could not make the "Relay" shortcut in your Start menu. Double-click Update-Relay.cmd in ' + $Target + ' to update instead.') }
+    } catch { Warn ('Could not make the "Relay" shortcut in your Start menu. Double-click ' + (Get-Inviter 'Update-Relay.cmd' 'Check-Relay.cmd') + ' in ' + $Target + ' instead.') }
     # 13 Dec 2026: Windows keeps the old picture of a shortcut whose icon file keeps its name (an update replaced relay.ico and
     # the Desktop kept the old logo). app\Refresh-Icons.ps1 points the "Relay" shortcuts at a copy named by the icon's content
     # and tells Explorer. In a throwaway test run (a folder given for the shortcuts) it makes no call to Explorer. Never stops the install.
@@ -714,8 +734,8 @@ try {
 
     # ------------------------------------------------------------ 6. Claude Code settings (the Claude Code part)
     if ($RelayPartsNow['code']) {
-    Step 'settings' 'Tells Claude Code to run Relay''s hooks (small helpers that add a one-line note to each message). A backup of your settings is kept.'
-    if (Add-RelayCode $py) { Result 'Relay is in your Claude Code settings.' } else { Result 'not everything was added. See the lines above.' -Warn }
+    Step 'settings' 'Connects Relay to Claude Code, so Relay can add a one-line note to each message. A copy of your old settings is kept.'
+    if (Add-RelayCode $py) { Result 'Relay is in your Claude Code settings.' } else { Result 'not everything was added. See the lines above.' -Warn; Add-Failed 'mcp' 'Relay in Claude Code' 'not all of it was added. Close Claude completely, then open this setup file again.' }
     # Claude Code kept new enough for autoCompactWindow (2.1.288): `claude update` once per setup or Update Relay. It never stops the install.
     if ($MayInstall -and -not $FakeBin) {
         $ccUpdate = Join-Path $Target 'claude_code_update.py'
@@ -730,7 +750,7 @@ try {
         Step 'agents' 'Four small helpers Claude can hand work to: two on Haiku, one on Sonnet, one on Opus.'
         if (Add-RelayAgents) { Result 'helper agents are in place.' } else { Result 'no helper agent was added.' -Warn; Add-Failed 'agents' 'Helper agents' 'not added.' }
 
-        Step 'claudemd' 'Adds one marked block of rules to your CLAUDE.md. Your own text there is not touched.'
+        Step 'claudemd' 'Adds a short, clearly marked note to your CLAUDE.md file (Claude reads it in every chat). Your own text there is not touched.'
         if (Add-RelayClaudeMd $py) { Result 'CLAUDE.md is up to date.' } else { Result 'CLAUDE.md was not changed. See the lines above.' -Warn; Add-Failed 'claudemd' 'Relay''s rules in CLAUDE.md' 'not added.' }
 
         Step 'skills' 'Two small skills for Claude: one keeps project notes up to date, one tidies your pinned chats.'
@@ -818,8 +838,16 @@ try {
     }
     Result $toolsResult
 
+    # Admin mode (rule 288): the copy above wrote over some of the owner's extras, so they are put back. It says and does
+    # nothing on anyone else's PC. updater.py does the same itself once this script is done (it holds the lock until then).
+    if ((-not $fromUpdater) -and (Test-Path -LiteralPath (Join-Path $Target 'admin.py'))) {
+        if ($script:UpdateLock) { $script:UpdateLock.Dispose() }      # every file is in place, and the refresh takes this lock itself
+        try { foreach ($l in @(& $py.Exe -I (Join-Path $Target 'admin.py') refresh --data (Join-Path $Target 'data'))) { Say $l } }
+        catch { Warn 'Could not refresh the admin files.' }
+    }
+
     # ------------------------------------------------------------ 11. Start
-    Step 'start' ('Starts the Relay server' + $(if ($RelayPartsNow['desk']) { ' and the desk helper' }) + ' in the background (no window) and checks that the server answers.')
+    Step 'start' ('Starts Relay' + $(if ($RelayPartsNow['desk']) { ' and its button for the Claude app' }) + ' in the background (no window) and checks that it works.')
     if ($NoStart) {
         Say 'Skipped (-NoStart). It starts by itself the next time you sign in to Windows.'
         Result 'not started now.'
@@ -832,6 +860,7 @@ try {
         if ($script:ServerUp) { Result "The Relay server answers on port $port." }
         else {
             $late = "The server did not answer on port $port within $wait seconds. Sign out and in again, or open Check Relay from the Start menu and say Y."
+            if ($script:PortNote) { $late = $script:PortNote }
             Warn $late
             Send-Result $late
         }

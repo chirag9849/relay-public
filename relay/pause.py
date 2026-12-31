@@ -71,13 +71,49 @@ def set_paused(minutes=None, now: float | None = None, data_dir=None) -> dict:
                 or minutes != minutes or minutes > 60 * 24 * 365:
             raise ValueError("minutes must be a positive number or null")
         until = now + float(minutes) * 60
+    _write({"paused": True, "until": until}, data_dir)
+    return {"paused": True, "until": until}
+
+
+def closed(data_dir=None) -> bool:
+    """True after "Close Relay" on the icon, until Relay is started again."""
+    try:
+        return json.loads(_path(data_dir).read_text(encoding="utf-8")).get("closed") is True
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def _write(body: dict, data_dir=None) -> None:
     d = _dir(data_dir)
     d.mkdir(parents=True, exist_ok=True)
     p = _path(data_dir)
     tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps({"paused": True, "until": until}), encoding="utf-8")
+    tmp.write_text(json.dumps(body), encoding="utf-8")
     os.replace(tmp, p)
-    return {"paused": True, "until": until}
+
+
+def close(data_dir=None) -> None:
+    """"Close Relay": every hook reads this as paused, so nothing picks while the server is gone. The person's own
+    pause is kept beside it, for reopen()."""
+    if closed(data_dir):
+        return
+    flag, until = _read(data_dir)
+    _write({"paused": True, "until": None, "closed": True, "was": {"paused": flag, "until": until}}, data_dir)
+
+
+def reopen(data_dir=None, now: float | None = None) -> None:
+    """The server's start: Relay was opened again, or the PC started again. Puts the person's own pause back."""
+    if not closed(data_dir):
+        return
+    try:
+        was = json.loads(_path(data_dir).read_text(encoding="utf-8")).get("was") or {}
+        until = was.get("until")
+        if was.get("paused") is True and (until is None or until > (time.time() if now is None else now)):
+            _write({"paused": True, "until": until}, data_dir)
+            return
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+    resume(data_dir)
 
 
 def resume(data_dir=None) -> dict:

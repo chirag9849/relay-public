@@ -43,19 +43,15 @@ class Same(V3Case):
     def _plan(self, req):
         self.plans.append(req)
         with mock.patch.object(sr, "classify", lambda *a, **k: self.classified(a[0])), \
-                mock.patch.object(sr, "first_answer", lambda text, wait: self.second(wait)):
+                mock.patch.object(sr, "first_answer", self.classified):
             return route_hook.surface_plan(req, CFG)
 
     def classified(self, text):
         return dict(self.said) if self.said else None
 
-    def second(self, wait):
-        return (dict(self.said), self.think if wait(self.said) else None) if self.said else None
-
-    def ask(self, text=GOA, said=None, think=None, **kw):
+    def ask(self, text=GOA, said=None, **kw):
         self.said = said and {"model": said[0], "effort": said[1], "confidence": said[2], "category": "planning_personal",
                               "why": "x", "usd": 0.0}
-        self.think = think
         self.httpd.route_cache.clear()
         body = {"text": text, "first": True, "current": "sonnet", "effort": "medium", "chat_tokens": 0, "surface": "extension"}
         body.update(kw)
@@ -70,12 +66,11 @@ class Same(V3Case):
     def test_a_simple_opener_is_never_opus_whatever_haiku_says(self):
         for said in (None, ("sonnet", "medium", 0.6), ("sonnet", "medium", 0.75), ("sonnet", "high", 0.9),
                      ("opus", "high", 0.7), ("opus", "high", 0.95)):
-            for think in (None, "sonnet", "opus"):
-                for text in (GOA, GOA + ". "):
-                    for kw in ({}, {"surface": "desktop", "chat_tokens": 40}, {"current": "opus", "effort": "high"}):
-                        c = self.top(text, said, think, **kw)
-                        self.assertEqual((c["model"], c["effort"]), ("sonnet", "medium"), (said, think, text, kw))
-                        self.assertEqual(c["conf"], 0.9)
+            for text in (GOA, GOA + ". "):
+                for kw in ({}, {"surface": "desktop", "chat_tokens": 40}, {"current": "opus", "effort": "high"}):
+                    c = self.top(text, said, **kw)
+                    self.assertEqual((c["model"], c["effort"]), ("sonnet", "medium"), (said, text, kw))
+                    self.assertEqual(c["conf"], 0.9)
 
     @needs_eval
     def test_the_table_never_turns_haikus_sonnet_into_opus(self):
@@ -83,7 +78,6 @@ class Same(V3Case):
         for conf in (0.6, 0.75, 0.84):
             self.assertEqual(self.top(LONG, ("sonnet", "medium", conf))["model"], "sonnet")
         self.assertEqual(self.top(LONG, ("opus", "high", 0.7))["model"], "opus")        # a real Opus answer stands
-        self.assertEqual(self.top(LONG, ("sonnet", "medium", 0.7), "opus")["model"], "opus")
 
     def test_hard_or_risky_short_openers_can_still_be_opus(self):
         for text, kw in (("Should I sign this rental contract with a non refundable deposit?", {}),
