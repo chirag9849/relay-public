@@ -6,6 +6,13 @@ run without a PIN.
 
 ## Unreleased
 
+## v0.4.22 - 2026-12-31 (Relay 7.4)
+- The box is easier to read. The first number is how sure Relay is of a good answer ("90% sure"), and the price is now a
+  multiple: Opus is 1x, so 0.5x costs half.
+- The prices of the higher effort levels come from measured use, so they are more accurate.
+- A short request for something big, such as "build me a game", can now get Opus. Small talk still never does.
+- With only a file or a picture in the box, Relay says that it cannot read it and asks for a few words, instead of guessing a model.
+
 ## v0.4.21 - 2026-12-31 (Relay 7.3)
 - The Relay window keeps every card up to date by itself, also when something was changed outside it.
 - Humanize, only a part: a short example with a highlight shows how to mark it, and your own marked words appear the same way.

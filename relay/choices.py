@@ -15,7 +15,8 @@ How a confidence is found:
   at its own effort or below. A Fable estimate or extra effort alone never counts (28 Nov: both offered Fable max), so
   only fable_pick.py moves a pick to Fable. When no cell qualifies, the router's own pick stands (with no router pick:
   the surest cell with real evidence).
-- No cell of a model weaker than the pick shows more than the pick (cap_weaker).
+- No cell of a model weaker than the pick shows more than the pick, and at the same effort no model shows less than a
+  weaker one (cap_weaker).
 Pure standard library; build_grid never raises.
 """
 from __future__ import annotations
@@ -23,7 +24,9 @@ from __future__ import annotations
 MODELS = ("haiku", "sonnet", "opus", "fable")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 LABEL = {"low": "low", "medium": "medium", "high": "high", "xhigh": "extra", "max": "max"}
-OUT_MULT = {"low": 0.5, "medium": 1.0, "high": 2.0, "xhigh": 3.0, "max": 4.0}   # thinking grows with effort
+# Output grows with effort. High against medium measured 31 Dec 2026: 1.26 (Opus) and 1.46 (Sonnet) in coding jobs, 1.05
+# and 1.6 in single answers. The other steps are not measured and take the same factor.
+OUT_MULT = {"low": 0.7, "medium": 1.0, "high": 1.4, "xhigh": 2.0, "max": 2.8}
 HARD = {"coding_agentic", "debugging", "deliverable", "analysis_reasoning", "finance_valuation",
         "legal_medical", "research_current", "planning_personal"}   # the same sets as learning.py
 LIGHT = {"chat", "translate", "rewrite_edit", "factual_qa"}
@@ -168,11 +171,15 @@ def build_grid(options: dict, rec, category: str, req: dict, cfg: dict, rate: fl
 
 
 def cap_weaker(grid: list) -> None:
-    """No cell of a model weaker than the picked one shows more than the pick, at any effort."""
+    """No cell of a model weaker than the picked one shows more than the pick, at any effort; and at the same effort a
+    stronger model is never shown as less sure than a weaker one."""
     pick = next((c for c in grid if c.get("rec")), None)
     for c in grid if pick else ():
         if MODELS.index(c["model"]) < MODELS.index(pick["model"]):
             c["conf"] = min(c["conf"], pick["conf"])
+    best = {}
+    for c in sorted(grid, key=lambda c: MODELS.index(c["model"])):
+        c["conf"] = best[c["effort"]] = max(c["conf"], best.get(c["effort"], 0))
 
 
 # A chat this long (the chips' own count of its tokens) gets "should you switch?" when the pick is another model.

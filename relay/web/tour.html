@@ -79,7 +79,7 @@ footer { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content:
     <ol id="fix" hidden></ol>
   </section>
 
-  <svg class="pic" viewBox="-4 -2 728 660" role="img" aria-label="Relay's box above Claude's message box. In its gold cell, 93% is Relay's estimate of a good answer and 25 is the Claude usage, where Opus High is 100.">
+  <svg class="pic" viewBox="-4 -2 728 660" role="img" aria-label="Relay's box above Claude's message box. In its gold cell, 93% is how confident Relay is of a good answer and 0.36x is the price, where Opus High is 1x.">
     <defs><pattern id="dots" width="10" height="10" patternUnits="userSpaceOnUse"><circle cx="5" cy="5" r="1.3" fill="#eef2fa" opacity="0.13"/></pattern></defs>
 
     <g class="shade">
@@ -96,25 +96,24 @@ footer { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content:
       <text x="66" y="305">MED</text><text x="66" y="381">HIGH</text><text x="66" y="457">EXTRA</text>
     </g>
     <g fill="#081646"><rect x="128" y="264" width="186" height="68" rx="7"/><rect x="128" y="340" width="186" height="68" rx="7"/><rect x="128" y="416" width="186" height="68" rx="7"/></g>
-    <g fill="#133e9c"><rect x="516" y="264" width="186" height="68" rx="7"/></g>
-    <g fill="#1e6cff"><rect x="322" y="340" width="186" height="68" rx="7"/><rect x="322" y="416" width="186" height="68" rx="7"/><rect x="516" y="340" width="186" height="68" rx="7"/><rect x="516" y="416" width="186" height="68" rx="7"/></g>
+    <g fill="#1e6cff"><rect x="322" y="340" width="186" height="68" rx="7"/><rect x="322" y="416" width="186" height="68" rx="7"/><rect x="516" y="264" width="186" height="68" rx="7"/><rect x="516" y="340" width="186" height="68" rx="7"/><rect x="516" y="416" width="186" height="68" rx="7"/></g>
     <g font-size="27" fill="#f4f6fc" text-anchor="middle">
-      <text x="221" y="308">69% &#183; 1</text><text x="609" y="308">85% &#183; 50</text>
-      <text x="221" y="384">73% &#183; 2</text><text x="415" y="384">97% &#183; 50</text><text x="609" y="384">97% &#183; 100</text>
-      <text x="221" y="460">77% &#183; 4</text><text x="415" y="460">98% &#183; 75</text><text x="609" y="460">98% &#183; 150</text>
+      <text x="221" y="308">69% &#183; 0.01x</text><text x="609" y="308">95% &#183; 0.71x</text>
+      <text x="221" y="384">73% &#183; 0.02x</text><text x="415" y="384">97% &#183; 0.5x</text><text x="609" y="384">97% &#183; 1x</text>
+      <text x="221" y="460">77% &#183; 0.03x</text><text x="415" y="460">98% &#183; 0.71x</text><text x="609" y="460">98% &#183; 1.4x</text>
     </g>
 
     <rect x="322" y="264" width="186" height="68" rx="7" fill="#1e6cff" stroke="#ffd23f" stroke-width="6"/>
-    <g font-size="35" font-weight="700" fill="#ffffff">
-      <text x="416" y="311" text-anchor="end">93%</text><text x="431" y="311" text-anchor="middle">&#183;</text><text x="446" y="311">25</text>
+    <g font-size="29" font-weight="700" fill="#ffffff">
+      <text x="394" y="309" text-anchor="end">93%</text><text x="406" y="309" text-anchor="middle">&#183;</text><text x="418" y="309">0.36x</text>
     </g>
 
-    <g stroke="#ffd23f" stroke-width="4" fill="none"><path d="M190 104C190 190 362 180 362 275"/><path d="M540 104C540 190 480 180 480 275"/></g>
-    <g fill="#ffd23f"><circle cx="362" cy="277" r="6"/><circle cx="480" cy="277" r="6"/></g>
+    <g stroke="#ffd23f" stroke-width="4" fill="none"><path d="M190 104C190 190 366 180 366 275"/><path d="M540 104C540 190 456 180 456 275"/></g>
+    <g fill="#ffd23f"><circle cx="366" cy="277" r="6"/><circle cx="456" cy="277" r="6"/></g>
     <g class="shade" fill="#ffd23f"><rect x="2" y="4" width="312" height="102" rx="14"/><rect x="406" y="4" width="312" height="102" rx="14"/></g>
     <g font-size="31" font-weight="700" fill="#06080e" text-anchor="middle">
-      <text><tspan x="158" y="48">Estimate of </tspan><tspan x="158" y="86">a good answer</tspan></text>
-      <text><tspan x="562" y="48">Claude usage, </tspan><tspan x="562" y="86">Opus High is 100</tspan></text>
+      <text><tspan x="158" y="48">Confidence in </tspan><tspan x="158" y="86">a good answer</tspan></text>
+      <text><tspan x="562" y="48">Price: 0.5x is </tspan><tspan x="562" y="86">half of Opus High</tspan></text>
     </g>
 
     <rect class="shade" y="524" width="720" height="128" rx="24" fill="var(--surface)" stroke="var(--border)" stroke-width="2"/>

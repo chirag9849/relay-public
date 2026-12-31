@@ -298,11 +298,11 @@ def tour_cards(cell: dict, effort: str) -> list:
     pct = int(cell["conf"] * 100 + 0.5)     # rounds as the box's Math.round does
     return [
         {"head": "What the two numbers mean",
-         "rows": [[f"{pct}%", "Relay's estimate of a good answer."],
-                  [str(cell["idx"]), f"Claude usage it takes. Opus {LABEL[effort].capitalize()} is 100."]]},
+         "rows": [[f"{pct}%", f"Relay is {pct}% sure this gives a good answer."],
+                  [usage_index.times(cell["idx"]), f"The price. Opus {LABEL[effort].capitalize()} is 1x, so 0.5x costs half."]]},
         {"head": "Choose a box",
          "rows": [["Gold", "Relay's pick for this message."], ["Higher %", "Safer, for work that matters."],
-                  ["Lower number", "Your usage lasts longer."]]},
+                  ["Lower x", "Cheaper: your usage lasts longer."]]},
         {"head": "Stop has a cover",
          "rows": [["\u2191", "It is there while Claude answers. Slide it up, then press Stop."]]},
         {"head": "Two more buttons",

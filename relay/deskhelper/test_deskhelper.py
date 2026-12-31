@@ -211,13 +211,18 @@ COSTS = {"haiku": "about Rs 0.05", "sonnet": "about Rs 0.40", "opus": "about Rs 
 IDX = {"haiku": 2, "sonnet": 19, "opus": 100}      # v6: the chip shows the usage index, not rupees per model
 
 
+def times(i):
+    """The index as the chip shows it: 25 -> 0.25x, 100 -> 1x, 191 -> 1.9x."""
+    return "%gx" % (i / 100 if i < 100 else (i + 5) // 10 / 10)
+
+
 def costed(p):
     """The same plan with the server's cost fields on every option."""
     for m, o in p["options"].items():
         o["cost_text"] = COSTS[m]
         o["cost_inr"] = float(COSTS[m].split()[-1])
         o["idx"] = IDX[m]
-        o["idx_text"] = "uses about %d%% of an Opus reply" % IDX[m]
+        o["idx_text"] = "costs %s an Opus reply" % times(IDX[m])
     return p
 
 
@@ -229,7 +234,7 @@ INFO_CLOSED = "Info ▾"
 INFO_OPEN = "Info ▴"
 ROUTER_TEXT = "Router: Haiku 5.5, about 6400 tokens in (mostly cached) and 45 out, Rs 0.015 for this call"
 COST_SHORT = "Relay cost: Rs 0.015 this message (Rs 61.4 total)"
-EACH_BOX = "Each box: how sure Relay is · cost. 100 = Opus at high effort, your usual. Lower costs less."
+EACH_BOX = "Each box: how sure Relay is · price. 1x = Opus at high effort, your usual. 0.5x costs half."
 BORDER_LINE = "Gold box: Relay's pick. now: what you have selected."
 CACHE_LINE = "The costs assume your current model still has this chat stored."
 CHAT_ONLY = "Helpers run only in the Code tab."
@@ -765,32 +770,32 @@ class V4Tests(Base):
         self.start_helper()
         self.set_draft(LONG_DRAFT)
         self.wait(lambda: self.chip_visible(), 20, "chip never appeared")
-        self.assertIn("Relay: Sonnet, medium effort, 91% sure, uses about 19% of an Opus reply", self.chip_text())
+        self.assertIn("Relay: Sonnet, medium effort, 91% sure, costs 0.19x an Opus reply", self.chip_text())
         self.assertNotIn("Rs ", self.chip_text(), "no rupee price per model")
         texts = self.driver("texts")
-        for label in ("Haiku low · 2", "Sonnet medium · 19", "Opus high · 100"):
+        for label in ("Haiku low · 0.02x", "Sonnet medium · 0.19x", "Opus high · 1x"):
             self.assertIn(label, texts)
         chip = self.helper_state()["chip_rect"]
         self.assertLessEqual(chip[2], 640, "the chip stays compact")
         # a click on the priced button still switches (and sets the effort)
-        self.press("Haiku low · 2")
+        self.press("Haiku low · 0.02x")
         self.wait(lambda: self.model_button() == "Model: Haiku 5.5 Low", SWITCH_WAIT, "priced button did not switch")
         self.assertNoKeys()
 
     def test_cost_missing_and_cost_only_options(self):
         # the server may send only index fields on an option: plain button with the index, no effort word, no crash
         self.server.reply = {"rec": "sonnet", "router": "rules", "options": {
-            "haiku": {"idx": IDX["haiku"], "idx_text": "uses about 2% of an Opus reply", "cost_text": COSTS["haiku"]},
-            "sonnet": {"idx": IDX["sonnet"], "idx_text": "uses about 19% of an Opus reply", "cost_text": COSTS["sonnet"]},
-            "opus": {"idx": IDX["opus"], "idx_text": "about the same as an Opus reply", "cost_text": COSTS["opus"]}}}
+            "haiku": {"idx": IDX["haiku"], "idx_text": "costs 0.02x an Opus reply", "cost_text": COSTS["haiku"]},
+            "sonnet": {"idx": IDX["sonnet"], "idx_text": "costs 0.19x an Opus reply", "cost_text": COSTS["sonnet"]},
+            "opus": {"idx": IDX["opus"], "idx_text": "costs the same as an Opus reply", "cost_text": COSTS["opus"]}}}
         self.start_standin("-Messages", "2")
         self.start_helper()
         self.set_draft(LONG_DRAFT)
         self.wait(lambda: self.chip_visible(), 20, "chip never appeared")
-        self.assertIn("Relay: Sonnet, uses about 19% of an Opus reply", self.chip_text())
+        self.assertIn("Relay: Sonnet, costs 0.19x an Opus reply", self.chip_text())
         texts = self.driver("texts")
-        self.assertIn("Haiku · 2", texts)
-        self.assertIn("Opus · 100", texts)
+        self.assertIn("Haiku · 0.02x", texts)
+        self.assertIn("Opus · 1x", texts)
         self.assertIsNone(self.helper.poll())
         # no cost at all: effort only, no cost words
         self.set_draft(LONG_DRAFT + " again")
@@ -883,7 +888,7 @@ def grid_reply(rec=("sonnet", "medium"), split=None, quick=None):
     base_cost = by[("opus", "high")]["cost_inr"]
     for c in cells:
         c["idx"] = max(1, int(round(100.0 * c["cost_inr"] / base_cost)))
-        c["idx_text"] = "uses about %d%% of an Opus reply" % c["idx"]
+        c["idx_text"] = "costs %s an Opus reply" % times(c["idx"])
     pick = quick or [("haiku", "low"), ("sonnet", "medium"), ("opus", "high"), ("sonnet", "high"), ("opus", "medium")]
     if rec not in pick:
         pick = pick + [rec]
@@ -903,9 +908,9 @@ def cell(reply, model, effort):
 
 
 def label(c, current=False, offered=True):
-    """A table cell's accessible name, as the helper builds it: "Haiku low: 93% (dot) 13"."""
+    """A table cell's accessible name, as the helper builds it: "Haiku low: 93% (dot) 0.13x"."""
     s = c["model"].capitalize() + " " + WORD[c["effort"]] + ":"
-    s += " %d%%" % round(100 * c["conf"]) + " \u00b7 %d" % c["idx"]
+    s += " %d%%" % round(100 * c["conf"]) + " \u00b7 " + times(c["idx"])
     if current:
         s += " (now)"
     if not offered:
@@ -2097,9 +2102,9 @@ class V41Tests(Base):
         self.assertNotIn("Copy", self.texts())
 
 
-TOUR = [{"head": "What the two numbers mean", "rows": [["91%", "Relay's estimate of a good answer."], ["47", "Claude usage it takes. Opus High is 100."]]},
+TOUR = [{"head": "What the two numbers mean", "rows": [["91%", "Relay is 91% sure this gives a good answer."], ["0.47x", "The price. Opus High is 1x, so 0.5x costs half."]]},
         {"head": "Choose a box", "rows": [["Gold", "Relay's pick for this message."], ["Higher %", "Safer, for work that matters."],
-                                          ["Lower number", "Your usage lasts longer."]]},
+                                          ["Lower x", "Cheaper: your usage lasts longer."]]},
         {"head": "Stop has a cover", "rows": [["\u2191", "It is there while Claude answers. Slide it up, then press Stop."]]},
         {"head": "Two more buttons", "rows": [["Humanize", "Under an answer: rewrites it in your ChatGPT to sound human."], ["Info", "Cost, pause and settings."]]}]
 
@@ -2236,7 +2241,7 @@ class CleanChipTests(Base):
         self.assertEqual(self.chip_text(), "Relay | Best pick: Sonnet, medium", "no short from the server: the footer is only the Info button")
         self.assertEqual(self.layout(), ["header", "best", "table", "credit", "footer"])
         self.open_info()
-        self.assertIn("Each box: how sure Relay is · cost. 100 = Opus at your usual effort. Lower costs less.", self.chip_text())
+        self.assertIn("Each box: how sure Relay is · price. 1x = Opus at your usual effort. 0.5x costs half.", self.chip_text())
         self.assertIn(ROUTER_TEXT, self.chip_text())
 
     def styles(self):
@@ -2290,7 +2295,7 @@ class CleanChipTests(Base):
         inside the gold border on all four sides and is as tall as in any other cell (nothing cut off)."""
         r = grid_reply(rec=rec)
         for c in r["grid"]:
-            c["conf"], c["idx"] = 1.0, 1000
+            c["conf"], c["idx"] = 1.0, 88
         self.show(r)
         self.assertEqual(self.helper_state()["clipped"], [], "measured text against each cell's inner area")
         name = label(cell(r, *rec), current=current)
@@ -2405,7 +2410,7 @@ def longest_reply():
     r = grid_reply(rec=("sonnet", "medium"), split=LONG_SPLIT)
     r["rec"] = "haiku"          # the pick is not the router's own box, so the words say the switch was counted
     for c in r["grid"]:
-        c["conf"], c["idx"] = 1.0, 8888
+        c["conf"], c["idx"] = 1.0, 88
     r["router_cost"] = {"router": "v5_rag", "text": LONG_ROUTER, "short": LONG_COST}
     return r
 
@@ -2414,7 +2419,7 @@ def longest_old_reply():
     """An older server: no grid (one pick sentence and three buttons), and a split with only text and how."""
     p = plan("sonnet", 0.91, "xhigh", ask=True)
     for o in p["options"].values():
-        o["idx"], o["idx_text"] = 8888, "uses about 8888% of an Opus reply at your usual effort"
+        o["idx"], o["idx_text"] = 88, "costs 0.88x an Opus reply at your usual effort"
     p["split"] = {k: LONG_SPLIT[k] for k in ("text", "how")}
     p["router_cost"] = {"router": "v5_rag", "text": LONG_ROUTER, "short": LONG_COST}
     return p
@@ -2782,19 +2787,20 @@ class SlowOrFileTests(Base):
         self.server.release.set()
         self.wait(lambda: self.table_up(), 15)
 
-    def test_a_file_without_words_gets_the_box(self):
+    def test_a_file_without_words_gets_a_line_and_no_pick(self):
         self.server.reply = grid_reply()
         self.start_standin("-Messages", "2", "-Attach", "Voice note 12.m4a|3.1 MB")
         self.start_helper()
-        self.wait(lambda: self.table_up(), 25, "no box for a file alone")
-        req = self.server.requests[-1]
-        self.assertEqual((req["text"], req["attachments"]), ("", 1))
-        self.assertEqual(req["files"], [{"name": "Voice note 12.m4a", "kind": "", "bytes": int(3.1 * 1048576 + 0.5)}])
+        self.wait(lambda: "Type what you want" in self.chip_text(), 25, "no line for a file alone")
         time.sleep(3)
-        self.assertEqual(len(self.server.requests), 1, "one file, one question")
+        self.assertEqual(self.server.requests, [], "asked for a pick with nothing to read")
+        self.assertEqual(self.helper_state()["clipped"], [])
         self.set_draft(LONG_DRAFT)
-        self.wait(lambda: len(self.server.requests) == 2 and self.table_up(), 20)
-        self.assertEqual(self.server.requests[-1]["text"], LONG_DRAFT)
+        self.wait(lambda: len(self.server.requests) == 1 and self.table_up(), 20)
+        self.assertNotIn("Type what you want", self.chip_text())
+        req = self.server.requests[-1]
+        self.assertEqual((req["text"], req["attachments"]), (LONG_DRAFT, 1))
+        self.assertEqual(req["files"], [{"name": "Voice note 12.m4a", "kind": "", "bytes": int(3.1 * 1048576 + 0.5)}])
         self.assertEqual([d["text"] for d in self.server.drafts], [LONG_DRAFT], "only his words are the draft")
         self.assertNoKeys()
 

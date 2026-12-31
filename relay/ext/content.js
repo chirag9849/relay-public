@@ -179,6 +179,7 @@
     dockPos: null,       // { left, top } where he dragged the search dock, or null for its place in the top bar
     offer: null,         // what the page's picker offers: { models, efforts, forModel }, read after a failed switch
     unknown: false,      // the model that is set has a name Relay does not know
+    needWords: false,    // only a file or a picture in the box: Relay cannot read it, so a line stands in for the pick
     split: null,         // { text, how } from the last settled answer
     copied: false,
     infoOpen: false,     // the Info part: closed for every new draft and after the chip was closed
@@ -409,6 +410,11 @@
   // thumbnails of sent messages or of a project's files do not count).
   function hasDraft(text, thumbs) {
     return text.length >= 3 || (thumbs || safeQsa(SEL.thumb)).some(function (e) { return !!removeLabel(e); });
+  }
+
+  // Only files or pictures, no words. A pasted block is words.
+  function needsWords() {
+    return readDraft().length < 3 && hasDraft('') && !readAttachments().blocks;
   }
 
   // Changes when a thumbnail is added or removed, so a paste or an attach (which may not fire an input event in
@@ -881,7 +887,8 @@
     if (!fixed && (!composerEl() || !pickerEl() || !(qs(SEL.send) || qs(SEL.stop)))) { pause(); return; }   // Stop can stand in for Send while a reply streams
     var cur = currentPick();
     state.unknown = !fixed && !cur.model && !!cur.name;
-    if (!cur.model && !fixed) { state.pick = null; state.split = null; render(); return; }
+    state.needWords = needsWords();
+    if (state.needWords || (!cur.model && !fixed)) { state.pick = null; state.split = null; render(); return; }
     var first = isFirst();
     if (!first && !state.long) await withTimeout(refreshLong(), CONVO_WAIT);   // v6: never hold the pick back for a slow page read
     if (mySeq !== state.seq) return;
@@ -1182,7 +1189,7 @@
     doSwitch(c.model, c.effort, currentPick(), false, plan);
   }
 
-  // A button for one table cell: "93% · 13" (the colour carries the rest); the full sentence is the tooltip.
+  // A button for one table cell: "93% · 0.13x" (the colour carries the rest); the full sentence is the tooltip.
   // A cell the page's picker does not offer stays visible, greyed, saying "not in this app".
   function cellButton(c, plan) {
     var full = L.cellLabel(c);
@@ -1192,7 +1199,7 @@
     var b = btn(null, function () { chooseCell(c, plan); }, same);
     var pct = Math.round((c.conf || 0) * 100);
     var sub = el('span', null, 'relay-bs');
-    sub.appendChild(el('span', (pct ? pct + '%' : '') + (pct && c.idx != null ? ' · ' : '') + (c.idx != null ? c.idx : ''), 'relay-idx'));
+    sub.appendChild(el('span', (pct ? pct + '%' : '') + (pct && c.idx != null ? ' · ' : '') + (c.idx != null ? L.timesText(c.idx) : ''), 'relay-idx'));
     b.appendChild(sub);
     b.className = 'relay-cell' + (c.rec && offered ? ' relay-rec' : '') + (offered ? '' : ' relay-na');
     b.title = full + (c.rec && offered ? ' (recommended)' : '') + (offered ? '' : ' (not in this app)');
@@ -1243,7 +1250,7 @@
   function infoLines(plan) {
     var lines = [], table = plan.grid.length > 0;
     var indexed = table || L.MODELS.some(function (m) { return !!plan.options[m] && plan.options[m].idx != null; });
-    if (indexed) lines.push((table ? 'Each box: how sure Relay is · cost. ' : '') + L.indexLine(plan.base));
+    if (indexed) lines.push((table ? 'Each box: how sure Relay is · price. ' : '') + L.indexLine(plan.base));
     if (table) lines.push('Gold box: Relay\'s pick. now: what you have selected.');
     if (L.countedNote(plan)) lines.push('The costs assume your current model still has this chat stored.');
     if (plan.routerCost) lines.push(L.routerLine(plan.routerCost));
@@ -1662,6 +1669,11 @@
     if (!quiet && state.unknown) {
       var ru = el('div', null, 'relay-row'); ru.appendChild(el('span', 'Relay does not know this model yet. Update Relay.', 'relay-note'));
       root.appendChild(ru); any = true;
+    }
+
+    if (!quiet && state.needWords && !state.unknown) {
+      var rw = el('div', null, 'relay-row'); rw.appendChild(el('span', "Relay can't read files or pictures. Type what you want, and it picks a model.", 'relay-note'));
+      root.appendChild(rw); any = true;
     }
 
     // Rule 70: while the draft is changing no pick is shown, only the loading line in the top bar.
@@ -2946,7 +2958,9 @@
     state.infoOpen = false;            // a new draft: Info starts closed again
     state.seq++;                       // an answer still on its way is out of date now
     clearTimeout(timer); clearTimeout(qtimer); clearTimeout(lateTimer);
-    state.settling = !state.suppressed && !state.serverPaused && hasDraft(readDraft());
+    var bare = needsWords();
+    state.needWords = state.needWords && bare;
+    state.settling = !state.suppressed && !state.serverPaused && !bare && hasDraft(readDraft());
     if (!state.settling) { state.pick = null; state.split = null; }
     if (!(loading && state.settling)) render();      // already loading: another key changes nothing on the chip
     timer = setTimeout(evaluate, settleMs);
@@ -3050,7 +3064,7 @@
     if (ram.relayAwaiting && ram.relayAwaiting.chat !== id) delete ram.relayAwaiting;    // no way back to a temporary chat
     state.pick = null; state.msg = null; state.long = null; state.quiet = false; state.quietKey = null; state.convo = null; state.awaiting = null; state.notice = null;
     state.autoDone = false; state.suppressed = false; state.shownKey = null; state.prev = null; state.paused = false;
-    state.settling = false; state.quick = null; state.split = null; state.copied = false; state.offer = null; state.infoOpen = false; state.unknown = false;
+    state.settling = false; state.quick = null; state.split = null; state.copied = false; state.offer = null; state.infoOpen = false; state.unknown = false; state.needWords = false;
     clearTimeout(timer); clearTimeout(qtimer); clearTimeout(lateTimer); lateText = null; notedText = null;
     if (path() !== lastPath) state.closed = null;      // a new ?query alone keeps a dismissed box closed
     lastPath = path();

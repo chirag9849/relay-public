@@ -461,10 +461,12 @@
   // The usage index (server's usage_index.py): a whole number, 100 = an Opus reply at the effort he has set.
   function idxOf(v) { return typeof v === 'number' && isFinite(v) && v >= 0 ? Math.round(v) : null; }
 
+  // Shown as a price: 25 -> 0.25x, 100 -> 1x, 191 -> 1.9x (usage_index.times).
+  function timesText(idx) { return (idx < 100 ? idx / 100 : Math.floor((idx + 5) / 10) / 10) + 'x'; }
+
   function idxPhrase(idx) {
     if (idx == null) return '';
-    if (idx === 100) return 'about the same as an Opus reply';
-    return 'uses about ' + idx + '% of an Opus reply' + (idx > 100 ? ' (more)' : '');
+    return 'costs ' + (idx === 100 ? 'the same as' : timesText(idx)) + ' an Opus reply';
   }
 
   var ROUTER_NAMES = { rules: 'simple rules', v5: 'Relay offline', haiku: 'Haiku 5.5' };
@@ -495,9 +497,9 @@
     return parts.join(', ');
   }
 
-  // What index 100 means; `base` is the effort the server measured it at, or null.
+  // What 1x means; `base` is the effort the server measured it at, or null.
   function indexLine(base) {
-    return '100 = Opus at ' + (base ? LEVEL_WORDS[base] + ' effort, your usual' : 'your usual effort') + '. Lower costs less.';
+    return '1x = Opus at ' + (base ? LEVEL_WORDS[base] + ' effort, your usual' : 'your usual effort') + '. 0.5x costs half.';
   }
 
   function normalizeSplit(sp) {
@@ -573,16 +575,16 @@
     return s;
   }
 
-  // Button label: "Sonnet medium 38". Effort and index are left out when the server did not send them.
+  // Button label: "Sonnet medium 0.38x". Effort and index are left out when the server did not send them.
   function optionLabel(plan, model) {
     var o = (plan && plan.options && plan.options[model]) || {};
     var s = NAMES[model];
     if (o.effort) s += ' ' + (LEVEL_WORDS[o.effort] || o.effort);
-    if (o.idx != null) s += ' ' + o.idx;
+    if (o.idx != null) s += ' ' + timesText(o.idx);
     return s;
   }
 
-  // Quick pick sentence: "Sonnet, medium, 90%, uses about 38% of an Opus reply". Parts the server did not send are left out.
+  // Quick pick sentence: "Sonnet, medium, 90%, costs 0.38x an Opus reply". Parts the server did not send are left out.
   function cellLabel(c) {
     var parts = [NAMES[c.model] || c.model, LEVEL_WORDS[c.effort] || c.effort];
     var pct = Math.round((c.conf || 0) * 100);
@@ -966,7 +968,7 @@
     recTarget: recTarget, cellLabel: cellLabel, cellOffered: cellOffered, fileKind: fileKind,
     heatLevels: heatLevels, heatColor: heatColor, countedNote: countedNote, bestLine: bestLine, switchLine: switchLine,
     truncName: truncName, parseSize: parseSize, parseCounts: parseCounts, parseThumb: parseThumb,
-    idxPhrase: idxPhrase, routerLine: routerLine, indexLine: indexLine, optionLabel: optionLabel,
+    idxPhrase: idxPhrase, timesText: timesText, routerLine: routerLine, indexLine: indexLine, optionLabel: optionLabel,
     markedStrings: markedStrings, profileState: profileState,
     memoryRows: memoryRows, markParts: markParts, memoryOpen: memoryOpen, memPageUrl: memPageUrl,
     normalizeFree: normalizeFree, freeLine: freeLine, freeReply: freeReply, FREE_KINDS: FREE_KINDS,

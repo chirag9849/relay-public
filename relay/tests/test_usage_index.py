@@ -48,9 +48,11 @@ class TestIndexMaths(unittest.TestCase):
         self.assertIsNone(ui.index_of(-1, 2.0))
 
     def test_labels(self):
-        self.assertEqual(ui.label(38), "uses about 38% of an Opus reply")
-        self.assertEqual(ui.label(100), "about the same as an Opus reply")
-        self.assertIn("more", ui.label(250))
+        self.assertEqual(ui.label(38), "costs 0.38x an Opus reply")
+        self.assertEqual([ui.times(i) for i in (1, 25, 50, 96, 100, 105, 191, 399, 1200)],
+                         ["0.01x", "0.25x", "0.5x", "0.96x", "1x", "1.1x", "1.9x", "4x", "12x"])
+        self.assertEqual(ui.label(100), "costs the same as an Opus reply")
+        self.assertEqual(ui.label(250), "costs 2.5x an Opus reply")
         self.assertEqual(ui.label(None), "")
 
     def test_baseline_is_opus_at_his_effort(self):
@@ -81,7 +83,7 @@ class TestIndexMaths(unittest.TestCase):
         self.assertEqual(by[("haiku", "low")], 9)
         self.assertEqual(by[("opus", "high")], 100)
         self.assertEqual(next(c for c in plan["grid"] if (c["model"], c["effort"]) == ("sonnet", "medium"))["idx_text"],
-                         "uses about 38% of an Opus reply")
+                         "costs 0.38x an Opus reply")
         self.assertEqual(plan["options"]["sonnet"]["idx"], 38)     # taken from its grid cell, not the 99.0
         self.assertEqual(plan["options"]["haiku"]["idx"], 20)      # no effort: its own cost against the baseline
 
@@ -197,7 +199,7 @@ class TestRouteFields(V3Case):
         self.assertEqual(by[("opus", "high")]["idx"], 100)
         self.assertLess(by[("sonnet", "low")]["idx"], by[("sonnet", "medium")]["idx"])
         self.assertLess(by[("sonnet", "medium")]["idx"], 100)
-        self.assertIn("% of an Opus reply", by[("sonnet", "medium")]["idx_text"])
+        self.assertIn("x an Opus reply", by[("sonnet", "medium")]["idx_text"])
         self.assertEqual(body["options"]["sonnet"]["idx"], by[("sonnet", "medium")]["idx"])
         rc = body["router_cost"]
         self.assertEqual(rc["name"], "Haiku 5.5")

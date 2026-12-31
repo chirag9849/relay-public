@@ -9,6 +9,7 @@ gets an index against a baseline:
 The estimated costs are the ones choices.build_grid already makes from turn_cost.py (cache state, chat size,
 effort thinking multiplier), so the ratios are right and the extension and the desk helper agree: this is the one
 place the maths lives and both only print what the server sends (idx and idx_text on every cell and option).
+People read it as a price (owner, 31 Dec 2026): idx 100 is shown as 1x, 50 as 0.5x.
 
 The running score is the average index of his last 50 switches (data/pick_index.jsonl, one small row each, no
 message text): "saving about N%" is 100 minus that average.
@@ -68,16 +69,20 @@ def index_of(cost, base) -> int | None:
     return max(1, int(round(100.0 * cost / base)))
 
 
+def times(idx: int) -> str:
+    """The index as a price: 25 -> 0.25x, 100 -> 1x, 191 -> 1.9x. The same rule as timesText (ext/logic.js) and
+    Get-Times (DeskHelper.ps1)."""
+    return f"{idx / 100 if idx < 100 else (idx + 5) // 10 / 10:g}x"
+
+
 def label(idx) -> str:
-    """The short sentence under an index: 'uses about 38% of an Opus reply'."""
+    """The short sentence under an index: 'costs 0.38x an Opus reply'."""
     if not isinstance(idx, (int, float)) or isinstance(idx, bool):
         return ""
     i = int(idx)
     if i == 100:
-        return "about the same as an Opus reply"
-    if i > 100:
-        return f"uses about {i}% of an Opus reply (more)"
-    return f"uses about {i}% of an Opus reply"
+        return "costs the same as an Opus reply"
+    return f"costs {times(i)} an Opus reply"
 
 
 def annotate(plan: dict, req: dict | None = None) -> dict | None:

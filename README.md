@@ -15,8 +15,8 @@ bring it back. It uses your own ChatGPT account, free or paid, with nothing to s
 ![The Relay chip: every Claude model at every effort, with Relay's pick outlined in gold](assets/relay-chip.png)
 
 The chip from `relay/ext`, drawn on the repo's own test page (a stand-in for claude.ai, with a made-up message). Each
-cell shows how sure Relay is that the model and effort do the task well, then a relative cost (Opus at high effort is
-100). "now" marks the current setting.
+cell shows how sure Relay is that the model and effort do the task well, then what it costs as a multiple (Opus is
+1x, so 0.5x costs half). "now" marks the current setting.
 
 How well it works, measured by the author: on 85 fresh messages (31 December 2026), Relay picked a model at least as
 strong as needed 97.6% of the time (always choosing Opus would score 100%). Replaying one person's
@@ -27,7 +27,7 @@ numbers will differ.
 > machines; not yet on a person's Mac, so treat it as new. Linux: there is no installer, but the steps under
 > "Run from source" work (checked on Linux); nothing starts at login.
 
-This is Relay 7.3, release v0.4.21. What changed in each release: `CHANGELOG.md`.
+This is Relay 7.4, release v0.4.22. What changed in each release: `CHANGELOG.md`.
 
 ## New here? Two things to know
 

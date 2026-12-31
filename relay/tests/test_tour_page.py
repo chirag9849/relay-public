@@ -133,7 +133,7 @@ class TourPage(unittest.TestCase):
                          ["Open Claude", "https://claude.ai/new", "_blank", "noopener"])
         self.assertEqual(self.js("document.getElementById('close').getAttribute('href')"), "/")
         words = self.js("document.querySelector('.pic').textContent")
-        for part in ("93%", "Estimate of a good answer", "Claude usage, Opus High is 100"):
+        for part in ("93%", "Confidence in a good answer", "Price: 0.5x is half of Opus High"):
             self.assertIn(part, words)
         self.assertEqual(self.js("faults"), [])
 

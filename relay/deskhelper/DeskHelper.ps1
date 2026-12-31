@@ -1559,8 +1559,9 @@ function Reset-Draft {
     $script:held = $null; $script:lateFor = ''; $script:lateAt = [DateTime]::MinValue
     $script:mode = 'pick'; $script:noAuto = $false; $script:prev = $null
     $script:spin = $false; $script:closed = $false; $script:infoOpen = $false
-    $script:seenPick = ''; $script:private = $false
+    $script:seenPick = ''; $script:private = $false; $script:needWords = $false
 }
+$script:needWords = $false      # only files or pictures in the box, no words: a line stands in for the pick
 $script:private = $false
 
 $script:closed = $false   # he closed the picks for this draft ("Close"); a changed draft brings them back
@@ -1703,10 +1704,14 @@ function Get-EffortWord([string]$e) {
 }
 
 # v6: no rupee prices per model. The server sends idx (100 = an Opus reply at the effort he uses) and idx_text.
-# Owner, 28 Nov 2026: no "idx" word; "93% (dot) 13" reads as confidence and index (the base line says what 100 is).
+# Shown as a price: 25 is 0.25x, 100 is 1x, 191 is 1.9x (usage_index.times); the base line says what 1x is.
 $script:dot = [string][char]0x00B7
+function Get-Times([int]$i) {
+    $x = if ($i -lt 100) { $i / 100 } else { [Math]::Floor(($i + 5) / 10) / 10 }
+    return ([double]$x).ToString('0.##', [System.Globalization.CultureInfo]::InvariantCulture) + 'x'
+}
 function Get-IdxText($o) {
-    if ($o -and $null -ne $o.idx -and "$($o.idx)" -ne '') { return ($script:dot + ' ' + [int]$o.idx) }
+    if ($o -and $null -ne $o.idx -and "$($o.idx)" -ne '') { return ($script:dot + ' ' + (Get-Times $o.idx)) }
     return ''
 }
 function Get-IdxPhrase($o) {
@@ -1719,6 +1724,7 @@ function Get-View {
     $rows = @()
     $text = ''; $buttons = @(); $notice = $null
     if ($script:private -and -not $script:paused) { return @{ rows = @(@{ kind = 'note'; text = 'Temporary chat: Relay does not read it.'; buttons = @() }); wide = $false } }
+    if ($script:needWords -and -not $script:paused) { return @{ rows = @(@{ kind = 'note'; text = "Relay can't read files or pictures. Type what you want, and it picks a model."; wrap = $true; buttons = @() }); wide = $false } }
     if ($script:mode -eq 'failed') {
         if ($now -lt $script:failUntil) { $notice = @{ text = 'Could not switch, pick it yourself'; buttons = @() } } else { $script:mode = 'pick' }
     }
@@ -1844,7 +1850,7 @@ function Get-View {
                 if ($table) {
                     $unit = 'Opus at your usual effort.'
                     if ($mp.base -and $mp.base.effort) { $unit = (Title $mp.base.model) + ' at ' + (Get-EffortWord $mp.base.effort) + ' effort, your usual.' }
-                    $lines += 'Each box: how sure Relay is ' + $script:dot + ' cost. 100 = ' + $unit + ' Lower costs less.'
+                    $lines += 'Each box: how sure Relay is ' + $script:dot + ' price. 1x = ' + $unit + ' 0.5x costs half.'
                     $lines += "Gold box: Relay's pick. now: what you have selected."
                     if ($mp.counted) { $lines += 'The costs assume your current model still has this chat stored.' }
                 }
@@ -1873,15 +1879,15 @@ function Test-Offered([string]$model, [string]$effort) {
     return (($script:offModels -contains $model) -and ((-not $effort) -or ($script:offEfforts -contains $effort)))
 }
 
-# A heat-map cell's text: "93% (dot) 13".
+# A heat-map cell's text: "93% (dot) 0.13x".
 function Get-CellShort($c) {
     $s = ''
     if ($null -ne $c.conf) { $s = [string]([int][Math]::Round(100 * [double]$c.conf)) + '%' }
-    if ($null -ne $c.idx) { if ($s) { $s += ' ' + $script:dot + ' ' }; $s += [string][int]$c.idx }
+    if ($null -ne $c.idx) { if ($s) { $s += ' ' + $script:dot + ' ' }; $s += Get-Times $c.idx }
     return $s
 }
 
-# A heat-map cell's accessible name (what screen readers and the tests see): "Opus max: 97% (dot) 111 (now), not in this app".
+# A heat-map cell's accessible name (what screen readers and the tests see): "Opus max: 97% (dot) 1.1x (now), not in this app".
 function Get-GridCellName($c) {
     $n = (Title $c.model) + ' ' + (Get-EffortWord $c.effort) + ': ' + (Get-CellShort $c)
     if ($script:cur -and $script:cur.family -eq $c.model -and $script:cur.effort -eq $c.effort) { $n += ' (now)' }
@@ -2801,6 +2807,8 @@ function Do-Query([string]$draft, $compRect, [bool]$fast = $false, [bool]$quiet 
     if ($null -eq $private) { return }    # the screen cannot be read: nothing is sent, the next tick looks again
     $script:private = $private
     if ($script:private) { $script:queried = $draft; $script:fastFor = $draft; $script:plan = $null; return }    # the draft goes nowhere
+    $script:needWords = ((Get-KeyText $draft).Length -lt 3 -and -not (Get-Attachments $compRect).blocks)     # only files or pictures: a line, no pick
+    if ($script:needWords) { $script:queried = $draft; $script:fastFor = $draft; $script:plan = $null; return }
     $first = ([bool]$scan.first -and $isChat)      # "new chat" is only detected in the Chat tab
     if ($isChat -and $scan.tokens -ge [int]$cfg.warn_tokens -and -not $script:warned.ContainsKey($scan.key)) {
         $script:warned[$scan.key] = $true
@@ -3110,7 +3118,7 @@ function Tick {
         # Rule 70: still changing. Spinner, no call; the clock for settle_ms restarts with every change.
         $script:lastDraft = $k; $script:lastChangeAt = $now; $script:retryAt = [DateTime]::MinValue
         $script:queried = ''; $script:fastFor = ''; $script:plan = $null; $script:closed = $false; $script:infoOpen = $false
-        $script:held = $null; $script:lateFor = ''; $script:lateAt = [DateTime]::MinValue; $script:private = $false
+        $script:held = $null; $script:lateFor = ''; $script:lateAt = [DateTime]::MinValue; $script:private = $false; $script:needWords = $false
         if ($script:mode -ne 'pick') { $script:mode = 'pick'; $script:prev = $null }     # the "Switched" notice ends with the draft (rule 83)
     } elseif (-not $busy -and $QuickMs -gt 0 -and $QuickMs -lt $SettleMs -and $k -ne $script:queried -and $k -ne $script:fastFor -and $script:mode -eq 'pick' -and $now -ge $script:retryAt -and
              ($now - $script:lastChangeAt).TotalMilliseconds -ge $QuickMs -and ($now - $script:lastChangeAt).TotalMilliseconds -lt $SettleMs) {

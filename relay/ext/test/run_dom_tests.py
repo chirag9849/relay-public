@@ -145,6 +145,7 @@ SCENARIOS = {
     "attachments_pasted_and_files": "",
     "attachments_lines_only_and_failsoft": "",
     "attachments_none": "",
+    "attachments_without_words": "",
     "draft_without_input_event": "",
     "stop_hatch": "",
     "stop_hatch_steady": "",

@@ -31,7 +31,7 @@ What it does
   same Edit box "Write your prompt to Claude" and the same "Model: ..." button). Otherwise it looks every 1.4 s, about 2 ms a time.
 - Searches read only the page that holds the message box (`$script:page`), not a page open in the pane beside it (28 Dec 2026: that
   page had 4,145 of the window's 4,207 texts and cost 3.5 s before every `/route`). The app's menus are looked for in the whole window.
-- Reads the draft (Value pattern). A draft is 3 characters or more, or an attached file without any words; adding or removing a
+- Reads the draft (Value pattern). A draft is 3 characters or more, or an attached file without any words (only files or pictures: one line asks for words and no pick is asked for; a pasted block gets a pick); adding or removing a
   file counts as a change (`Get-FileSig`: the "Remove ..." buttons beside the box, looked at every 1.5 s, less often on a slow page).
 
 Waiting for the finished prompt (rule 70)
@@ -173,10 +173,10 @@ Hidden start for daily use: run the `powershell.exe ... -WindowStyle Hidden -Fil
 
 ## v6: usage index, router cost, first paint, SUI look
 
-- No rupee prices per model. Labels show the server's `idx` (100 = an Opus reply at the effort he has set); the no-table
+- No rupee prices per model. Labels show the server's `idx` as a price (100 is 1x, an Opus reply at the effort he has set); the no-table
   fallback also shows `idx_text` in its pick line. The request now carries `effort` (the picker's current effort).
 - The only rupees on the chip are what the router itself costs: `router_cost.short` in the footer and `router_cost.text`
-  under Info. `base` says what 100 means. See "Layout" above.
+  under Info. `base` says what 1x means. See "Layout" above.
 - One answer (rule 244): after `quick_ms` (600) of quiet the helper sends `fast: true` and keeps the free offline pick as a
   stand-in, never shown while the full call (at `settle_ms`) may still answer. `opus: late` keeps the loading words up and asks
   again, twice at most. Only a failed full call shows the stand-in, and then it is final. `-QuickMs 0` turns the stand-in off.

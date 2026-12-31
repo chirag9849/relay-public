@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pause
 import server
+import usage_index
 
 class Base(unittest.TestCase):
     def setUp(self):
@@ -100,12 +101,12 @@ class Switch(Base):
         self.assertEqual(plan["tour"], server.tour_cards(cell, "high"))
         self.assertEqual([c["head"] for c in plan["tour"]],
                          ["What the two numbers mean", "Choose a box", "Stop has a cover", "Two more buttons"])
-        self.assertEqual([row[0] for row in plan["tour"][0]["rows"]], [f"{round(cell['conf'] * 100)}%", str(cell["idx"])])
+        self.assertEqual([row[0] for row in plan["tour"][0]["rows"]], [f"{round(cell['conf'] * 100)}%", usage_index.times(cell["idx"])])
         self.assertEqual(self.switch(False), (200, {"on": False}))
         self.assertNotIn("tour", self.route())
 
     def test_the_effort_has_the_name_the_table_shows(self):
-        self.assertIn("Opus Extra is 100.", server.tour_cards({"conf": 0.9, "idx": 5}, "xhigh")[0]["rows"][1][1])
+        self.assertIn("Opus Extra is 1x", server.tour_cards({"conf": 0.9, "idx": 5}, "xhigh")[0]["rows"][1][1])
 
     def test_no_grid_no_cards(self):
         self.switch(True)

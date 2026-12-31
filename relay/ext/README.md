@@ -63,9 +63,9 @@ in the box, you press send, then click **Use this summary**.
 
 ## Cost, effort and drafts (v4)
 
-- Without a table (older server or built-in rules) the chip line shows effort and the usage index, for example "Relay:
-  Sonnet, medium effort, 91% sure, uses about 19% of an Opus reply", and each button shows its own effort and index
-  ("Haiku low 2"). There are no rupee prices per model (see "Usage index and router cost (v6)" below). The index part
+- Without a table (older server or built-in rules) the chip line shows effort and the price, for example "Relay:
+  Sonnet, medium effort, 91% sure, costs 0.19x an Opus reply", and each button shows its own effort and price
+  ("Haiku low 0.02x"). There are no rupee prices per model (see "Usage index and router cost (v6)" below). The index part
   is left out when the server sends none.
 - When Relay is paused (by voice: "pause Relay"), the chip shows nothing and no draft is sent.
 - Once you stop typing for a moment and the draft is 40 characters or more, the draft goes to the local server
@@ -168,8 +168,9 @@ in the box, you press send, then click **Use this summary**.
   message box.
 - **Checked on the live site (28 Nov 2026):** the message, reply, streaming, action row, incognito and picker marks,
   and how a pasted block looks in the box. Not checked: this build running there, real uploaded files, how a sent
-  message shows its attachments, thinking and tool-use blocks. A pasted block or file alone in the box now shows the
-  chip too (with the server on).
+  message shows its attachments, thinking and tool-use blocks. A pasted block alone in the box shows the
+  chip too (with the server on). A file or picture alone shows one line asking for a few words, and no pick is asked for
+  (31 Dec 2026).
 - **Temporary (incognito) chats (28 Nov 2026).** Nothing typed there goes to the server: no `/route` (which may call
   Haiku), no `/draft`, no handover (the summary is asked for inside the chat). The built-in rules (`engine.js` with
   `policy.json`) pick the model, so the chip shows a pick without the server's table. Turns are not captured either.
@@ -211,7 +212,7 @@ them is stored, logged or treated as a draft, and it works the same in a tempora
 
 ## Usage index and router cost (v6)
 
-- **Index.** Each model and effort shows how much of an Opus reply it uses. The baseline of 100 is Opus at your usual
+- **Price.** Each model and effort shows its price against an Opus reply (0.5x costs half). 1x is Opus at your usual
   effort (Info names it when the server sends it). The server works it out (one shared place), the chip only prints it.
   The server's running score is not shown.
 - **Footer and Info.** The footer is the server's one short cost line ("Relay cost: Rs 0, runs on local Claude",

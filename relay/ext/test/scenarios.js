@@ -530,16 +530,16 @@
   S.cost_and_effort_shown = async function () {
     type('please refactor this module');
     check('chip shown', await until(chipShown));
-    check('recommended line has effort, confidence and the usage index', chipText().indexOf('Relay: Sonnet, medium effort, 95% sure, uses about 19% of an Opus reply') >= 0, chipText());
-    check('Haiku button', !!exactButton('Haiku low 2'), chipText());
-    check('Sonnet button', !!exactButton('Sonnet medium 19'), chipText());
-    check('Opus button', !!exactButton('Opus high 100'), chipText());
+    check('recommended line has effort, confidence and the usage index', chipText().indexOf('Relay: Sonnet, medium effort, 95% sure, costs 0.19x an Opus reply') >= 0, chipText());
+    check('Haiku button', !!exactButton('Haiku low 0.02x'), chipText());
+    check('Sonnet button', !!exactButton('Sonnet medium 0.19x'), chipText());
+    check('Opus button', !!exactButton('Opus high 1x'), chipText());
     check('no rupee price on any model', chipText().indexOf('Rs ') < 0, chipText());
-    check('no table: the Info part is there and closed', !!infoButton() && !infoBox() && chipText().indexOf('Lower costs less') < 0, chipText());
+    check('no table: the Info part is there and closed', !!infoButton() && !infoBox() && chipText().indexOf('0.5x costs half') < 0, chipText());
     openInfo();
-    check('no table: Info explains the index without talking about boxes', infoText() === '100 = Opus at your usual effort. Lower costs less.' + PAUSE_ROW + HUMAN_ROW, infoText());
+    check('no table: Info explains the index without talking about boxes', infoText() === '1x = Opus at your usual effort. 0.5x costs half.' + PAUSE_ROW + HUMAN_ROW, infoText());
     check('the chip stays inside the window', chipEl().getBoundingClientRect().right <= window.innerWidth + 1);
-    exactButton('Haiku low 2').click();
+    exactButton('Haiku low 0.02x').click();
     check('a click still switches with its effort', await until(function () { return label() === 'Model: Haiku 5.5 Low'; }), label());
     check('never sent', stats().sends === 0);
   };
@@ -554,8 +554,8 @@
   S.cost_only_options = async function () {
     type('please refactor this module');
     check('chip shown', await until(chipShown));
-    check('plain buttons with index, no effort word', !!exactButton('Haiku 2') && !!exactButton('Opus 100'), chipText());
-    check('rec line without confidence', chipText().indexOf('Relay: Sonnet, uses about 19% of an Opus reply') >= 0, chipText());
+    check('plain buttons with index, no effort word', !!exactButton('Haiku 0.02x') && !!exactButton('Opus 1x'), chipText());
+    check('rec line without confidence', chipText().indexOf('Relay: Sonnet, costs 0.19x an Opus reply') >= 0, chipText());
     check('no crash', !window.__relayError);
   };
 
@@ -740,8 +740,8 @@
                 adds: 'Adds a request to run the 3 jobs at once with Haiku helpers, then check each one.' };
   // ---- the tour inside the box (rule 274): the cards server.py sends with a pick
   var TOUR = [
-    { head: 'What the two numbers mean', rows: [['93%', 'Relay\'s estimate of a good answer.'], ['25', 'Claude usage it takes. Opus High is 100.']] },
-    { head: 'Choose a box', rows: [['Gold', 'Relay\'s pick for this message.'], ['Higher %', 'Safer, for work that matters.'], ['Lower number', 'Your usage lasts longer.']] },
+    { head: 'What the two numbers mean', rows: [['93%', 'Relay is 93% sure this gives a good answer.'], ['0.25x', 'The price. Opus High is 1x, so 0.5x costs half.']] },
+    { head: 'Choose a box', rows: [['Gold', 'Relay\'s pick for this message.'], ['Higher %', 'Safer, for work that matters.'], ['Lower x', 'Cheaper: your usage lasts longer.']] },
     { head: 'Stop has a cover', rows: [['\u2191', 'It is there while Claude answers. Slide it up, then press Stop.']] },
     { head: 'Two more buttons', rows: [['Humanize', 'Under an answer: rewrites it in your ChatGPT to sound human.'], ['Info', 'Cost, pause and settings.']] }];
   function tourPlan(tour) { return gridPlan('sonnet', 'medium', { tour: tour === undefined ? TOUR : tour }); }
@@ -924,9 +924,9 @@
     var plainRows = gridButtons().filter(function (b) { return !/^\w+, medium,/.test(b.title); }).map(function (b) { return Math.round(b.getBoundingClientRect().height); });
     check('the other rows are the same height, with "now" or without', Math.max.apply(null, plainRows) - Math.min.apply(null, plainRows) <= 1, plainRows.join(','));
     check('no quick picks, More or Other options buttons', !chipButton('More') && !chipButton('Fewer') && !chipButton('Other options') && document.querySelectorAll('#relay-chip .relay-pick button').length === 0, chipText());
-    check('cell sentence', !!cellByTitle('Sonnet, medium, 90%, uses about 10% of an Opus reply') && !!cellByTitle('Opus, high, 97%, about the same as an Opus reply'));
+    check('cell sentence', !!cellByTitle('Sonnet, medium, 90%, costs 0.1x an Opus reply') && !!cellByTitle('Opus, high, 97%, costs the same as an Opus reply'));
     var rec = gridButtons().filter(function (b) { return b.classList.contains('relay-rec'); });
-    check('exactly one highlighted, the recommended one', rec.length === 1 && rec[0].title.indexOf('Sonnet, medium, 90%, uses about 10%') === 0, rec.map(function (b) { return b.title; }).join(','));
+    check('exactly one highlighted, the recommended one', rec.length === 1 && rec[0].title.indexOf('Sonnet, medium, 90%, costs 0.1x') === 0, rec.map(function (b) { return b.title; }).join(','));
     check('no mark or word about ratings (an older server still sends it)', !document.querySelector('#relay-chip .relay-mark') &&
       !gridButtons().some(function (b) { return /ratings/.test(b.title); }));
     check('the cell he is on says now', saysNow(cellByTitle('Opus, high')) && chipText().indexOf('current') < 0 && currentCells().length === 1);
@@ -939,7 +939,7 @@
     await sleep(200);
     check('the picker menu is not opened while he types', !window.__relay.state.offer && !window.pageApi.menuOpen(), JSON.stringify(window.__relay.state.offer));
     var cells = gridButtons();
-    check('every cell reads "93% · 13": confidence and index, no "idx", no rupees', cells.every(function (b) { return /^\d+% · \d+$/.test(b.textContent.replace(/not in this app|now|\*/g, '').trim()) && !/idx/i.test(b.textContent); }) && chipText().indexOf('Rs ') < 0, cells.slice(0, 3).map(function (b) { return b.textContent; }).join('|'));
+    check('every cell reads "93% · 0.13x": confidence and price, no "idx", no rupees', cells.every(function (b) { return /^\d+% · [\d.]+x$/.test(b.textContent.replace(/not in this app|now|\*/g, '').trim()) && !/idx/i.test(b.textContent); }) && chipText().indexOf('Rs ') < 0, cells.slice(0, 3).map(function (b) { return b.textContent; }).join('|'));
     check('nothing greyed before a switch fails', cells.every(function (b) { return !b.disabled; }));
     function picked() { return TEST.events.filter(function (e) { return e.event === 'picked'; }); }
     function pickedAs() { return picked().map(function (e) { return e.model + ' ' + e.effort + ' ' + e.surface; }).join(', '); }
@@ -1517,6 +1517,22 @@
     check('no script error', !window.__relayError);
   };
 
+  S.attachments_without_words = async function () {
+    var LINE = 'Type what you want, and it picks a model';
+    var thumb = addThumb('<button aria-label="Remove photo.png">x</button><img alt="photo.png" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">');
+    check('a picture alone gets the line', await until(function () { return chipText().indexOf(LINE) >= 0; }, 4000), chipText());
+    check('no pick asked for, no loading', TEST.routeCalls.length === 0 && !spinning(), TEST.routeCalls.length);
+    type('what is in this picture');
+    check('words bring the pick, with the file', await until(function () { return TEST.routeCalls.length === 1; }, 4000) && TEST.routeCalls[0].attachments === 1, JSON.stringify(TEST.routeCalls[0]));
+    check('the line is gone', chipText().indexOf(LINE) < 0, chipText());
+    type('');
+    check('back without words', await until(function () { return chipText().indexOf(LINE) >= 0; }, 4000), chipText());
+    thumb.remove();
+    check('no file, no line', await until(function () { return chipText().indexOf(LINE) < 0; }, 4000), chipText());
+    addThumb('<button aria-label="Remove Pasted text, Pasted, 150 lines">x</button><span>Pasted</span><span>150 lines</span>', 'pasted-content');
+    check('a pasted block alone is words: it gets a pick', await until(function () { return TEST.routeCalls.length === 2; }, 4000), TEST.routeCalls.length);
+  };
+
   S.attachments_none = async function () {
     type('please refactor this module');
     check('one call', await until(function () { return TEST.routeCalls.length === 1; }), TEST.routeCalls.length);
@@ -1780,7 +1796,7 @@
     openInfo();
     check('Info holds the long split text', infoText().indexOf(SPLIT.text) >= 0, infoText());
     check('says helpers run only in the Code tab', infoText().indexOf('Helpers run only in the Code tab.') >= 0, infoText());
-    check('no base from the server: the index line says your usual effort', infoText().indexOf('100 = Opus at your usual effort. Lower costs less.') >= 0, infoText());
+    check('no base from the server: the index line says your usual effort', infoText().indexOf('1x = Opus at your usual effort. 0.5x costs half.') >= 0, infoText());
     check('a Copy button inside Info, no "Add to my message" in a chat surface', !!exactButton('Copy') && infoBox().contains(exactButton('Copy')) && !chipButton('Add to my message'));
     var text = composer().textContent;
     exactButton('Copy').click();
@@ -1862,7 +1878,7 @@
     var closedWidth = chipEl().clientWidth;     // without a scrollbar, which a short window adds once Info is open
     check('a click opens Info', openInfo() && infoButton().getAttribute('aria-expanded') === 'true' && infoButton().textContent === 'Info ▴', chipText());
     var lines = Array.prototype.slice.call(infoBox() ? infoBox().children : []).map(function (e) { return e.textContent; });
-    check('its lines, in order', lines.join('\n') === ['Each box: how sure Relay is · cost. 100 = Opus at extra effort, your usual. Lower costs less.',
+    check('its lines, in order', lines.join('\n') === ['Each box: how sure Relay is · price. 1x = Opus at extra effort, your usual. 0.5x costs half.',
           'Gold box: Relay\'s pick. now: what you have selected.', ROUTER_DETAIL, PAUSE_ROW, HUMAN_ROW.replace('Uncover', '\nUncover')].join('\n'), JSON.stringify(lines));
     check('Info sits under the footer', infoBox().previousElementSibling === q1('.relay-foot') && infoBox() === chipEl().lastElementChild);
     check('no score, limit or month figure while open', banned() === '', banned());
@@ -1943,7 +1959,7 @@
     TEST.routePlan = p;
     type('please refactor this module');
     check('chip shown', await until(chipShown));
-    check('over 100 says so', !!exactButton('Opus high 250'), chipText());
+    check('over 100 says so', !!exactButton('Opus high 2.5x'), chipText());
     openInfo();
     check('the score is ignored', banned() === '' && chipText().indexOf('average index') < 0, chipText());
   };
@@ -2303,7 +2319,7 @@
 
   function longPlan(recModel, recEffort) {
     var p = gridPlan(recModel, recEffort, { router: 'haiku', router_cost: LONG_COST, base: { model: 'opus', effort: 'xhigh' } });
-    p.grid.forEach(function (c) { c.conf = 1; c.idx = 9999; });
+    p.grid.forEach(function (c) { c.conf = 1; c.idx = 88; });
     return p;
   }
   function tableState(recModel, recEffort, current, effort) {
@@ -2313,7 +2329,7 @@
   }
   function rulesState(source) {
     var plan = window.RelayLogic.normalizePlan({ rec: 'sonnet', options: {
-      haiku: { conf: 1, effort: 'xhigh', idx: 9999 }, sonnet: { conf: 1, effort: 'xhigh', idx: 9999 }, opus: { conf: 1, effort: 'medium', idx: 9999 } } }, 'opus');
+      haiku: { conf: 1, effort: 'xhigh', idx: 88 }, sonnet: { conf: 1, effort: 'xhigh', idx: 88 }, opus: { conf: 1, effort: 'medium', idx: 88 } } }, 'opus');
     plan.source = source;
     return { plan: plan, current: 'opus', effort: 'high' };
   }
@@ -2399,7 +2415,7 @@
       if (keys[i].indexOf('table') === 0) check(keys[i] + ' shows all 20 cells', tableShown(), gridButtons().length);
       said += ' ' + chipEl().textContent + ' ' + Array.prototype.map.call(chipEl().querySelectorAll('[title],[aria-label]'), function (e) { return e.title + ' ' + e.getAttribute('aria-label'); }).join(' ');
     }
-    check('no effort is ever called extra high', !/extra[ -]?high|xhigh/i.test(said), said.slice(0, 200));
+    check('no effort is ever called extra high', !/extra[ -]?high|(?<!\d)xhigh/i.test(said), said.slice(0, 200));
   };
 
   // The server may send either word for the effort, and its own sentences may still use the old one.

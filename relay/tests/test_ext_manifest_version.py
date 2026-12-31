@@ -36,7 +36,7 @@ class ManifestVersion(unittest.TestCase):
         self.assertRegex(v, r"\d{1,5}(\.\d{1,5}){0,3}")
         self.assertTrue(all(0 <= int(p) <= 65535 for p in v.split(".")))
         self.assertTrue(all(p == str(int(p)) for p in v.split(".")), "no leading zeros")
-        self.assertEqual(v, newest_label())
+        self.assertRegex(v, rf"^{re.escape(newest_label())}(\.\d+)?$")     # a second build of a label gets a third number, or no browser reloads
 
 
 if __name__ == "__main__":

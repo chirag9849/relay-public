@@ -181,10 +181,10 @@ class LogicTests(unittest.TestCase):
         plan = ("{rec:'sonnet',options:{haiku:{effort:'low',idx:9,cost_text:'about Rs 0.05'},sonnet:{effort:'medium',idx:38,conf:0.91},"
                 "opus:{idx:100,cost_inr:2.1}}}")
         n = f"L.normalizePlan({plan},'opus')"
-        self.assertEqual(self.run_node(f"L.optionLabel({n},'haiku')"), "Haiku low 9")
-        self.assertEqual(self.run_node(f"L.optionLabel({n},'sonnet')"), "Sonnet medium 38")
-        self.assertEqual(self.run_node(f"L.optionLabel({n},'opus')"), "Opus 100")
-        self.assertEqual(self.run_node(f"L.pickText({n})"), "Relay: Sonnet, medium effort, 91% sure, uses about 38% of an Opus reply")
+        self.assertEqual(self.run_node(f"L.optionLabel({n},'haiku')"), "Haiku low 0.09x")
+        self.assertEqual(self.run_node(f"L.optionLabel({n},'sonnet')"), "Sonnet medium 0.38x")
+        self.assertEqual(self.run_node(f"L.optionLabel({n},'opus')"), "Opus 1x")
+        self.assertEqual(self.run_node(f"L.pickText({n})"), "Relay: Sonnet, medium effort, 91% sure, costs 0.38x an Opus reply")
         self.assertEqual(self.run_node("L.optionLabel(L.normalizePlan({rec:'sonnet',options:{sonnet:{conf:0.5,effort:'high'}}}),'sonnet')"), "Sonnet high")
 
     def test_rupee_prices_are_never_shown_per_model(self):
@@ -193,7 +193,7 @@ class LogicTests(unittest.TestCase):
         self.assertNotIn("Rs", self.run_node(f"L.pickText({n})"))
         self.assertNotIn("Rs", self.run_node(f"L.optionLabel({n},'sonnet')"))
         cell = "{model:'sonnet',effort:'medium',conf:0.9,idx:38,cost_text:'about Rs 0.40',cost_inr:0.4}"
-        self.assertEqual(self.run_node(f"L.cellLabel({cell})"), "Sonnet, medium, 90%, uses about 38% of an Opus reply")
+        self.assertEqual(self.run_node(f"L.cellLabel({cell})"), "Sonnet, medium, 90%, costs 0.38x an Opus reply")
 
     def test_heat_levels_fade_with_distance_from_the_pick(self):
         # Table as shown: columns haiku, sonnet, opus; rows low, medium, high, xhigh. Confidence and index do not count.
@@ -215,9 +215,9 @@ class LogicTests(unittest.TestCase):
         self.assertEqual(self.run_node("L.heatLevels([])"), {})
 
     def test_index_phrases(self):
-        self.assertEqual(self.run_node("L.idxPhrase(38)"), "uses about 38% of an Opus reply")
-        self.assertEqual(self.run_node("L.idxPhrase(100)"), "about the same as an Opus reply")
-        self.assertEqual(self.run_node("L.idxPhrase(250)"), "uses about 250% of an Opus reply (more)")
+        self.assertEqual(self.run_node("L.idxPhrase(38)"), "costs 0.38x an Opus reply")
+        self.assertEqual(self.run_node("L.idxPhrase(100)"), "costs the same as an Opus reply")
+        self.assertEqual(self.run_node("L.idxPhrase(250)"), "costs 2.5x an Opus reply")
         self.assertEqual(self.run_node("L.idxPhrase(null)"), "")
 
     def test_router_detail_has_no_month_figure_or_limit(self):
@@ -245,8 +245,8 @@ class LogicTests(unittest.TestCase):
         bare = "L.normalizePlan({rec:'sonnet',options:{sonnet:{}},router_cost:{router:'rules'},base:{effort:'huge'}})"
         self.assertIsNone(self.run_node(bare + ".routerCost.short"))
         self.assertIsNone(self.run_node(bare + ".base"))
-        self.assertEqual(self.run_node("L.indexLine('xhigh')"), "100 = Opus at extra effort, your usual. Lower costs less.")
-        self.assertEqual(self.run_node("L.indexLine(null)"), "100 = Opus at your usual effort. Lower costs less.")
+        self.assertEqual(self.run_node("L.indexLine('xhigh')"), "1x = Opus at extra effort, your usual. 0.5x costs half.")
+        self.assertEqual(self.run_node("L.indexLine(null)"), "1x = Opus at your usual effort. 0.5x costs half.")
 
     def test_removed_words_are_not_in_the_chip_source(self):
         for name in ("content.js", "logic.js", "chip.css"):

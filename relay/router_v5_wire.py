@@ -40,10 +40,12 @@ DEFAULTS = {"enabled": True, "code_followups": "rag", "risk": "balanced", "enoug
 # A short first message of these kinds, with no file, never needs Opus: 0 of 34 labelled openers by any of three readings
 # (29 Nov), while Haiku still said Opus for 4 of the 21 it was tested on, and not the same on every run.
 SHORT_OPENER_WORDS = 25
-SHORT_OPENER_CONF = 0.9      # shown for Sonnet on such a message, the same on every device
-SHORT_OPENER_KINDS = {"chat", "factual_qa", "explain_concept", "analysis_reasoning", "research_current", "planning_personal",
+SHORT_OPENER_CONF = 0.9      # shown for Sonnet on such a message when no picker read it
+# not "chat": that is also every message no rule can place ("build a clone of spotify"), and there the reader decides
+SHORT_OPENER_KINDS = {"factual_qa", "explain_concept", "analysis_reasoning", "research_current", "planning_personal",
                       "brainstorm", "translate", "rewrite_edit", "summarise_extract", "simple_code"}
 MODELS = ("haiku", "sonnet", "opus")
+READ_AT = {"haiku": "high", "sonnet": "medium", "opus": "high"}     # the efforts the picker's prompts rate the models at
 RANK = {"haiku": 1, "sonnet": 2, "opus": 3}
 _SHOTS: dict = {}
 
@@ -444,20 +446,18 @@ def refine(text: str, req: dict, rules_rec, options: dict, config: dict | None, 
                 options[m]["conf"] = chat["conf"][m]
         if read and not kind and not named:
             for m, redo in read["chances"].items():
-                options[m] = {**options.get(m, {}), "conf": round(min(0.98, max(0.02, 1 - redo / 100)), 3)}
+                options[m] = {**options.get(m, {}), "effort": READ_AT[m], "conf": round(min(0.98, max(0.02, 1 - redo / 100)), 3)}
             if req.get("surface") != "code" and model != "haiku":
-                # passed over: the reader rated Haiku thinking hard, so its number sits at high and never looks enough
-                options["haiku"].update(effort="high", conf=min(options["haiku"]["conf"], CLASS_CONF - 0.01))
+                # passed over: its number never looks enough
+                options["haiku"]["conf"] = min(options["haiku"]["conf"], CLASS_CONF - 0.01)
         cur = options.get(model, {})
         options[model] = {**cur, "effort": effort, **({"conf": min(0.98, chat["conf"][model] if chat else v5["enough_conf"])} if followup else {})}   # right or stronger
         if raised:   # the stronger model is at least as sure as the one it replaces
             options[model]["conf"] = max(cur.get("conf") or 0, options.get(was, {}).get("conf") or 0)
         if kind:   # never lean: a recall or a go-ahead answered without the chat would be answered blind
             options[model].update(conf=max(cur.get("conf") or 0, CLASS_CONF), lean=False)
-        if simple and model == "sonnet":
+        if simple and model == "sonnet" and not read:
             options[model]["conf"] = SHORT_OPENER_CONF
-            if read and "opus" in options:      # the stronger model is never shown as less sure
-                options["opus"]["conf"] = max(options["opus"].get("conf") or 0, SHORT_OPENER_CONF)
         info = {"router": label, "model_from": "v5" if followup else "rules", "v5_model": v5["model"], "rec": model,
                 "effort": effort, "enough_conf": v5["enough_conf"], "conf": v5["conf"], "escalated": escalated,
                 "rules": rules_rec, "reason": reason, "risk": risk, "stage": chat and chat["stage"], "class": kind, "named": named,
