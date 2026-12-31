@@ -15,8 +15,8 @@ local server (POST /chat_turn, surface "desktop"). Read only: it never clicks, t
 Unsure means nothing is sent: the page address is not exactly https://claude.ai/chat/<id> (a new chat must have been
 on https://claude.ai/new), the chat changed since the send, a button named like "incognito" is on screen, the message
 read back is not the one typed, a thinking or tool part is open, Relay is paused, the server is not on this PC, or
-anything threw. The text is held in memory only; the log gets reasons, never text. The server drops private text and
-keeps judged text 3 days at most (chat_capture.py).
+anything threw. The text is held in memory only; the log gets reasons, never text. The server counts the turn and
+keeps no text (chat_capture.py).
 
 Known gaps: a message with only a file and no words; a file attached after the last pick may not be seen (then the
 server judges a reply without the file: the unread flag is set whenever the draft was not the last one picked for, or a

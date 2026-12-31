@@ -1,5 +1,5 @@
 # Relay on a real macOS machine (GitHub-hosted runner): the unit tests, the Mac installer, check and uninstall.
-# Runs on every push to main and by hand (Actions > macos > Run workflow). When a release is published, or by hand,
+# Runs on every push to main, on a Mac test release (v1.2.3-mac.1) and by hand (Actions > macos > Run workflow). When a release is published, or by hand,
 # job 'friend' also walks the released Mac download as a person would and keeps a picture of each screen.
 name: macos
 on:
@@ -13,12 +13,13 @@ concurrency:   # GitHub gives five Macs at once: an older push must not keep a n
   cancel-in-progress: true
 jobs:
   mac:
-    if: github.event_name == 'push'
-    # Apple silicon and Intel side by side, so one result still arrives when one kind of machine is busy.
+    if: github.event_name == 'push' || contains(github.event.release.tag_name, '-mac')   # a Mac test release too
+    # Apple silicon and Intel side by side, so one result still arrives when one kind of machine is busy. A Mac test
+    # release runs on one Mac (31 Dec 2026).
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, macos-15-intel]
+        os: ${{ fromJSON(github.event_name == 'release' && '["macos-latest"]' || '["macos-latest", "macos-15-intel"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:

@@ -9,7 +9,6 @@ from __future__ import annotations
 import os
 import sys
 import unittest
-import urllib.error
 from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
@@ -20,14 +19,10 @@ if str(ROOT) not in sys.path:
 
 import relay  # noqa: E402
 
-try:                                   # these need the rest of the project (judge is Windows only)
+try:                                   # these need the rest of the project (Windows only)
     import smart_route  # noqa: E402
 except ImportError:
     smart_route = None
-try:
-    import judge  # noqa: E402
-except ImportError:
-    judge = None
 
 OWN, OLD = "RELAY_ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY"
 FREE = ("GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY")
@@ -128,24 +123,6 @@ class ModelPickingTests(unittest.TestCase):
             self.assertIsNone(self.request(opener))
         self.assertEqual(smart_route.LAST["reason"], "budget")   # stopped later, by the budget, not by the key
         opener.assert_not_called()
-
-
-@unittest.skipIf(judge is None, "judge needs the rest of the project and Windows")
-class ReplyCheckTests(unittest.TestCase):
-
-    def test_with_only_the_shared_key_no_call_is_made(self):
-        with fake_env({OLD: SHARED_VALUE}, {OLD: SHARED_VALUE}), \
-                mock.patch.object(judge.urllib.request, "urlopen") as urlopen:
-            post = judge.default_post(judge.opts(None))
-            self.assertEqual(post({"model": "m"}), ("nokey", None))
-        urlopen.assert_not_called()
-
-    def test_with_the_own_key_the_call_is_tried(self):
-        refused = urllib.error.URLError(ConnectionRefusedError())
-        with fake_env({OWN: OWN_VALUE}), mock.patch.object(judge.urllib.request, "urlopen", side_effect=refused) as urlopen:
-            post = judge.default_post(judge.opts(None))
-            self.assertEqual(post({"model": "m"})[0], "offline")
-        urlopen.assert_called_once()
 
 
 if __name__ == "__main__":

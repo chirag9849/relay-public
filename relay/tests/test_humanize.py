@@ -87,6 +87,30 @@ class TestFlow(HumanizeCase):
                                       {"Origin": EXT_ORIGIN}), (200, {"ok": True}))
             self.assertEqual(self.result(job_id), (200, {"state": "sent", "text": text, "n": n}))
 
+    def test_a_replaced_job_takes_no_result(self):
+        """The helper asks for the newest job only: "Use in Claude" under an older answer must not say Done."""
+        old, new = self.job()["id"], self.job()["id"]
+        self.assertEqual(self.req("POST", "/humanize/result", {"id": old, "text": "human one"}, EXTENSION)[0], 404)
+        self.assertEqual(self.result(old)[1]["n"], 0)
+        self.assertEqual(self.req("POST", "/humanize/result", {"id": new, "text": "human two"}, EXTENSION), (200, {"ok": True}))
+
+    def test_a_closed_job_and_one_the_helper_no_longer_asks_for_take_no_result(self):
+        """After Close, or without the helper, nobody sends the text to Claude: ChatGPT's tab must not say Done."""
+        def use(job_id):
+            return self.req("POST", "/humanize/result", {"id": job_id, "text": "human"}, EXTENSION)[0]
+        closed = self.job()["id"]
+        self.assertEqual(self.req("POST", "/humanize/close", {"id": closed}, HELPER), (200, {"ok": True}))
+        self.assertEqual((use(closed), self.result(closed)[1]["n"]), (404, 0))
+        self.assertEqual(self.req("POST", "/humanize/close", {"id": closed}, HELPER)[0], 404)
+        alive = self.job()["id"]
+        self.assertEqual(self.req("POST", "/humanize/close", {"id": closed}, HELPER)[0], 404)      # late: the new job goes on
+        self.now[0] += humanize.GONE_SECONDS - 1
+        self.result(alive)
+        self.now[0] += humanize.GONE_SECONDS - 1
+        self.assertEqual(use(alive), 200)
+        self.now[0] += 2
+        self.assertEqual(use(alive), 404)
+
     def test_preflight_is_for_the_extension_only(self):
         status, hdrs, _ = self.call("OPTIONS", "/humanize/state", headers={"Origin": EXT_ORIGIN})
         self.assertEqual((status, hdrs.get("access-control-allow-origin")), (204, EXT_ORIGIN))
@@ -98,11 +122,12 @@ class TestFlow(HumanizeCase):
 
 class TestGates(HumanizeCase):
     def routes(self, job_id):
-        return (("POST", "/humanize/job", {"text": "x"}, ("helper",)),
-                ("GET", f"/humanize/job?id={job_id}", None, ("extension",)),
+        return (("GET", f"/humanize/job?id={job_id}", None, ("extension",)),
                 ("POST", "/humanize/state", {"id": job_id, "state": "picked"}, ("extension",)),
                 ("POST", "/humanize/result", {"id": job_id, "text": "x"}, ("extension",)),
-                ("GET", f"/humanize/result?id={job_id}", None, ("helper",)))
+                ("GET", f"/humanize/result?id={job_id}", None, ("helper",)),
+                ("POST", "/humanize/close", {"id": job_id}, ("helper",)),
+                ("POST", "/humanize/job", {"text": "x"}, ("helper",)))      # last: a newer job replaces job_id
 
     def test_each_route_takes_only_its_own_callers(self):
         job_id = self.job()["id"]

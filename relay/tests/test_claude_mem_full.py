@@ -85,6 +85,21 @@ class ClaudeMemFull(unittest.TestCase):
         self.assertNotIn(b"=.85,", new.read_bytes())
         self.assertEqual(odd.read_bytes(), OLD + OLD)
 
+    def test_light_memory_keeps_its_limits_and_full_later_raises_them(self):
+        p = self.plugin()
+        self.settings(CLAUDE_MEM_CHROMA_ENABLED="false")
+        self.worker(3600)
+        self.assertEqual(self.run_it(), {"settings": True, "patched": 0, "restarted": None})
+        self.assertEqual(self.read(), {"CLAUDE_MEM_MODEL": "haiku", "CLAUDE_MEM_CHROMA_ENABLED": "false",
+                                       "CLAUDE_MEM_CONTEXT_SHOW_TERMINAL_OUTPUT": "false"})     # still quiet
+        self.assertEqual((p.read_bytes(), self.calls), (OLD, []))
+        self.settings(CLAUDE_MEM_CHROMA_ENABLED="false", CLAUDE_MEM_CONTEXT_SHOW_TERMINAL_OUTPUT="true")
+        self.run_it()
+        self.assertEqual(self.read()["CLAUDE_MEM_CONTEXT_SHOW_TERMINAL_OUTPUT"], "true")          # once per PC
+        self.settings()                                                                           # moved to Full
+        self.assertEqual(self.run_it(), {"settings": True, "patched": 1, "restarted": True})
+        self.assertEqual(self.read()["CLAUDE_MEM_QUOTA_THRESHOLD_FIVE_HOUR"], "1")
+
     def test_off_switch_and_missing_or_broken_settings(self):
         p = self.plugin()
         self.assertEqual(self.run_it(config={"claude_mem_full": False})["patched"], 0)

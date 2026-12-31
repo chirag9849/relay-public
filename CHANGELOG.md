@@ -6,6 +6,21 @@ run without a PIN.
 
 ## Unreleased
 
+## v0.4.21 - 2026-12-31 (Relay 7.2)
+- The line under each pick says where it ran and what it cost: on your own local Claude, which costs nothing, or on the API.
+- Humanize takes the whole answer or only the part you select. The human version is copied by itself, and one click on Use in
+  Claude sends it to the chat it came from.
+- Relay also reads the last answer when it picks a model for your next message, so its picks are more often right. Changing the
+  model or using Humanize no longer freezes the Claude window.
+- A lot of old code that nothing used any more is gone.
+- Relay now runs on your own Claude: it asks which model fits through a copy of Claude Code that runs hidden on your computer,
+  signed in to your own paid plan. Setup helps you install Claude Code and sign in. At your plan's limit Relay makes its own
+  simple guess until the limit resets.
+- An icon beside the clock (Windows) shows that Relay runs, says in plain words when something needs you, and tells you if Relay
+  no longer starts with your computer.
+- Two chats side by side in the Claude app: each has its own glass over Stop.
+- Text typed while Relay's box is open is never lost, and a temporary chat's words are not sent to Relay.
+
 ## v0.4.20 - 2026-12-31 (Relay 6.8)
 - Lighter on slower laptops. The desk helper searches the Claude window far less often, and a model switch needs fewer searches.
 - The browser add-on reads the page only when it changed: on a long chat at rest it now takes 16 to 58 ms of processor time a

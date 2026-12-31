@@ -1,5 +1,6 @@
 """daily_savings.py on small synthetic transcripts in a temp folder (never his real chats or data)."""
 import json
+import contextlib
 import os
 import shutil
 import sqlite3
@@ -375,6 +376,34 @@ class Kept(Base):
             f.write(b"not a database" * 100)
         self.assertEqual(self.run_it()["total"]["requests"], 5)       # a damaged cache never stops the run
 
+    def test_a_cache_with_damaged_pages_is_put_aside_and_rebuilt(self):
+        self.chat(grow(ist(28, 9), [100_000, 110_000], fam="sonnet"))
+        first = self.run_it()
+        path = os.path.join(self.tmp, SR.CACHE_NAME)
+        with open(path, "rb") as f:
+            good = f.read()
+        bad = good[:4096] + b"\xff" * (len(good) - 4096)        # the header and the table list stay readable
+        with open(path, "wb") as f:
+            f.write(bad)
+        self.assertEqual(self.run_it()["total"], first["total"])
+        with open(path + ".damaged", "rb") as f:
+            self.assertEqual(f.read(), bad)
+        with mock.patch.object(SR, "_parse", side_effect=AssertionError("read again")):
+            self.assertEqual(self.run_it()["total"], first["total"])
+
+    def test_a_cache_another_run_holds_is_left_alone(self):
+        path = os.path.join(self.tmp, SR.CACHE_NAME)
+        with SR.remember(path):
+            pass
+        real = sqlite3.connect
+        with contextlib.closing(real(path)) as other:
+            other.execute("BEGIN EXCLUSIVE")
+            with mock.patch.object(SR.sqlite3, "connect", lambda p, timeout: real(p, timeout=0)):
+                with SR.remember(path):
+                    pass
+        self.assertTrue(os.path.exists(path))
+        self.assertFalse(os.path.exists(path + ".damaged"))
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -474,40 +503,11 @@ class HaikuFirst(Base):
 
 
 class FreeBlocks(HaikuFirst):
-    """free_estimate and free_brain blocks (13 Dec 2026): numbers only, from temp data dirs."""
+    """The free_brain block (13 Dec 2026): numbers only, from temp data dirs."""
     # HaikuFirst's own tests run once, in HaikuFirst; only its setup is shared here
     test_baseline_is_one_opus_helper_and_relay_pays_haiku_check_and_redo = test_the_saving_can_be_below_zero = None
     test_the_haiku_pass_is_lifted_even_when_haiku_helpers_are_left_alone = None
     test_rows_of_the_ended_test_are_still_read = test_no_brief_words_are_kept = None
-
-    def est(self, **kw):
-        d = {"generated_at": "2026-12-13T10:00:00+05:30", "samples": {"chat": 120, "code": 80},
-             "free_share": {"chat": 0.31, "code": 0.12}, "part_share": {"chat": 0.2, "code": 0.1}, "pass_rate": 0.8,
-             "monthly_inr_avoidable": 1000, "haircut": 0.2, "estimate_inr_after_haircut": 800, "basis": "sample", "estimate_pct_after_haircut": 9.5,
-             "text": "secret words", "samples_text": ["x"]}
-        d.update(kw)
-        p = Path(self.tmp) / "free_estimate.json"
-        p.write_text(json.dumps(d), encoding="utf-8")
-        return p
-
-    def test_estimate_block_keeps_numbers_only(self):
-        b = DS.free_estimate_block(self.est())
-        self.assertEqual(b["estimate_inr_after_haircut"], 800)
-        self.assertEqual(b["estimate_pct_after_haircut"], 9.5)
-        self.assertEqual(b["samples"], {"chat": 120, "code": 80})
-        self.assertNotIn("secret", json.dumps(b))
-        self.assertNotIn("text", b)
-
-    def test_estimate_block_drops_bad_surface_names_and_values(self):
-        b = DS.free_estimate_block(self.est(free_share={"Bad Name!": 0.5, "chat": 7, "code": "x", "ok": 0.4}))
-        self.assertEqual(b["free_share"], {"ok": 0.4})
-
-    def test_no_file_or_no_estimate_is_none(self):
-        self.assertIsNone(DS.free_estimate_block(Path(self.tmp) / "nope.json"))
-        self.assertIsNone(DS.free_estimate_block(self.est(estimate_inr_after_haircut="lots")))
-        bad = Path(self.tmp) / "bad.json"
-        bad.write_text("{not json", encoding="utf-8")
-        self.assertIsNone(DS.free_estimate_block(bad))
 
     def test_free_brain_all_zero_is_none(self):
         fake = mock.Mock()
@@ -533,21 +533,20 @@ class FreeBlocks(HaikuFirst):
         self.assertNotIn("text", json.dumps(b))
         self.assertEqual(b["verdicts"]["good"], 2)
 
-    def test_run_carries_the_blocks_when_present(self):
+    def test_run_carries_the_block_when_present(self):
         self.setup_task()
-        self.est()
+        (Path(self.tmp) / "free_estimate.json").write_text('{"estimate_inr_after_haircut": 800}', encoding="utf-8")
         fake = mock.Mock()
         fake.summary.return_value = {"days": 30, "saved_inr": 3}
         with mock.patch.dict("sys.modules", {"free_brain": fake}), \
                 mock.patch.object(DS.budget, "data_dir", return_value=Path(self.tmp)):
             p = self.run_it()
-        self.assertEqual(p["free_estimate"]["haircut"], 0.2)
+        self.assertNotIn("free_estimate", p)                 # the old study file on a PC is left alone
         self.assertEqual(p["free_brain"]["saved_inr"], 3)
 
-    def test_run_without_them_keeps_the_old_shape(self):
+    def test_run_without_it_keeps_the_old_shape(self):
         self.setup_task()
         with mock.patch.dict("sys.modules", {"free_brain": None}), \
                 mock.patch.object(DS.budget, "data_dir", return_value=Path(self.tmp)):
             p = self.run_it()
-        self.assertNotIn("free_estimate", p)
         self.assertNotIn("free_brain", p)

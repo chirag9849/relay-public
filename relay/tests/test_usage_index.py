@@ -72,16 +72,16 @@ class TestIndexMaths(unittest.TestCase):
         self.assertIsNone(ui.annotate(plan, {}))
         self.assertNotIn("idx", plan["grid"][0])
 
-    def test_annotate_marks_grid_choices_and_options(self):
-        plan = {"grid": grid(COSTS), "choices": grid({("sonnet", "medium"): 0.76}),
+    def test_annotate_marks_grid_and_options(self):
+        plan = {"grid": grid(COSTS),
                 "options": {"sonnet": {"effort": "medium", "cost_inr": 99.0}, "haiku": {"cost_inr": 0.4}}}
         ui.annotate(plan, {"effort": "high"})
         by = {(c["model"], c["effort"]): c["idx"] for c in plan["grid"]}
         self.assertEqual(by[("sonnet", "medium")], 38)
         self.assertEqual(by[("haiku", "low")], 9)
         self.assertEqual(by[("opus", "high")], 100)
-        self.assertEqual(plan["choices"][0]["idx"], 38)
-        self.assertEqual(plan["choices"][0]["idx_text"], "uses about 38% of an Opus reply")
+        self.assertEqual(next(c for c in plan["grid"] if (c["model"], c["effort"]) == ("sonnet", "medium"))["idx_text"],
+                         "uses about 38% of an Opus reply")
         self.assertEqual(plan["options"]["sonnet"]["idx"], 38)     # taken from its grid cell, not the 99.0
         self.assertEqual(plan["options"]["haiku"]["idx"], 20)      # no effort: its own cost against the baseline
 
@@ -130,12 +130,12 @@ class TestRouterCost(unittest.TestCase):
     def test_rules_say_no_call_no_cost(self):
         rc = ui.router_cost({"router": "rules"}, None, self.MONTH)
         self.assertFalse(rc["called_api"])
-        self.assertEqual(rc["text"], "Router: rules, no API call, no cost")
+        self.assertEqual(rc["text"], "Chosen by: simple rules, no cost")
         self.assertEqual(rc["short"], "Relay cost: Rs 0 this message (Rs 61.4 total)")
 
     def test_short_line_shows_this_call_and_the_total_and_no_limit(self):
         rc = ui.router_cost({"router": "haiku"}, 0.00017, self.MONTH, False, 88.0, in_chars=22000, out_chars=140)
-        self.assertEqual(rc["short"], "Relay cost: Rs 0.015 this message (Rs 61.4 total)")
+        self.assertEqual(rc["short"], "Relay cost: Rs 0.015 on the API (Rs 61.4 total)")
         self.assertEqual(rc["total_inr"], 61.4)
         self.assertNotIn("300", rc["short"] + rc["text"])
         kept = ui.router_cost({"router": "haiku"}, 0.00017, self.MONTH, True, 88.0, 100, 100)
@@ -144,8 +144,8 @@ class TestRouterCost(unittest.TestCase):
 
     def test_v5_offline_names_itself(self):
         rc = ui.router_cost({"router": "v5_lr"}, None, self.MONTH)
-        self.assertEqual(rc["name"], "v5 offline")
-        self.assertIn("no API call", rc["text"])
+        self.assertEqual(rc["name"], "Relay offline")
+        self.assertIn("no cost", rc["text"])
 
     def test_haiku_call_shows_tokens_rupees_and_the_month(self):
         rc = ui.router_cost({"router": "haiku"}, 0.00017, self.MONTH, False, 88.0, in_chars=22000, out_chars=140)
@@ -153,7 +153,7 @@ class TestRouterCost(unittest.TestCase):
         self.assertAlmostEqual(rc["inr"], 0.015, places=3)
         self.assertEqual(rc["tokens_in_est"], 6286)
         self.assertEqual(rc["tokens_out_est"], 40)
-        self.assertIn("Router: Haiku 5.5", rc["text"])
+        self.assertIn("Chosen by: Haiku 5.5", rc["text"])
         self.assertIn("Rs 0.015 for this call", rc["text"])
         self.assertNotIn("used this month", rc["text"])
 
@@ -185,6 +185,8 @@ class TestRouteFields(V3Case):
         p = mock.patch("budget.status", lambda *a, **k: MONTH)
         p.start()
         self.addCleanup(p.stop)
+        # picks paid with a key, whatever this PC's own config.local.json says
+        self.httpd._v3_config = lambda: {"smart_router": {"plan": False}}
 
     def test_route_carries_index_score_and_router_cost(self):
         status, _, body = self.post_json("/route", ROUTE)
@@ -249,7 +251,7 @@ class TestRouteFields(V3Case):
             _, _, full = self.post_json("/route", ROUTE)
         self.assertEqual(seen[0], (True, False, "offline"))
         self.assertEqual(seen[1], (False, True, "rag"))
-        self.assertEqual(fast["router_cost"]["name"], "rules")
+        self.assertEqual(fast["router_cost"]["name"], "simple rules")
         self.assertFalse(fast["router_cost"]["called_api"])
         self.assertEqual(len(seen), 2)      # separate cache entries
 

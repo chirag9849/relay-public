@@ -50,11 +50,6 @@ class TestPieces(unittest.TestCase):
         for t in ("bad request error in the log", "is this bad?", "not bad", "good", "", "badge"):
             self.assertFalse(terminal.dislike_word(t), t)
 
-    def test_cost_line_matches_the_chips(self):
-        self.assertEqual(terminal.cost_line(None, 61.4), "Relay cost: Rs 0 this message (Rs 61.4 total)")
-        self.assertEqual(terminal.cost_line(0.00017, 61.4), "Relay cost: Rs 0.015 this message (Rs 61.4 total)")
-        self.assertEqual(terminal.cost_line(None, None), "Relay cost: Rs 0 this message")
-
     def test_pick_line_names_the_keys_and_never_types_model_name(self):
         line = terminal.pick_line(PLAN, "claude-opus-5-5", None, "Relay cost: Rs 0 this message")
         self.assertIn("Relay: Sonnet, high effort (this is debugging).", line)
@@ -102,6 +97,11 @@ class TestShownLine(unittest.TestCase):
         line = terminal.shown_line({"session_id": "s1"}, {}, started, env=CLI, usd=None, total=12.0, base=self.base)
         self.assertIn("Relay: Sonnet", line)
         self.assertIn("Relay cost: Rs 0 this message (Rs 12.0 total)", line)
+        for plan, usd, want in ((False, 0.00017, "Rs 0.015 on the API (Rs 12.0 total)"),
+                                (True, 0.0, "Rs 0, runs on local Claude")):
+            self.assertIn("Relay cost: " + want, terminal.shown_line(
+                {"session_id": "s1"}, {"smart_router": {"plan": plan}}, started, env=CLI, usd=usd, total=12.0,
+                base=self.base))
         st = terminal.read_state("s1", self.base)
         self.assertEqual((st["model"], st["effort"], st["surface"], st["seen"], st["task"]),
                          ("sonnet", "high", "terminal", True, 7))
@@ -256,7 +256,7 @@ class TestHookInTheTerminal(unittest.TestCase):
     def test_main_shows_the_line_in_the_terminal_only(self):
         out = self.run_main("rewrite: hi there", CLI)
         self.assertTrue(out.get("systemMessage", "").startswith("Relay: "), out)
-        self.assertIn("Relay cost: Rs 0 this message", out["systemMessage"])
+        self.assertIn("Relay cost: Rs 0", out["systemMessage"])      # the rest depends on this PC's plan setting
         self.assertIn("additionalContext", out.get("hookSpecificOutput", {}))
         out = self.run_main("rewrite: hi again", DESK)
         self.assertNotIn("systemMessage", out)

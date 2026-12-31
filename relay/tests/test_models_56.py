@@ -10,7 +10,6 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import code_rating
 import fable_pick
 import judge
 import picker
@@ -34,8 +33,7 @@ def _module(name, path):
 class NameTests(unittest.TestCase):
     def test_every_reader_knows_both_versions(self):
         statusline = _module("statusline_56", RELAY / "hooks" / "statusline.py")
-        readers = {"turn_cost": turn_cost.family, "judge": judge.family, "code_rating": code_rating.family,
-                   "fable_pick": fable_pick.family, "terminal": terminal.family,
+        readers = {"turn_cost": turn_cost.family, "judge": judge.family,                    "fable_pick": fable_pick.family, "terminal": terminal.family,
                    "savings_replay": savings_replay.family, "statusline": statusline._family,
                    "shared_learning": shared_learning.model_of}
         for fam in ("opus", "sonnet"):
@@ -44,12 +42,12 @@ class NameTests(unittest.TestCase):
                     self.assertEqual(read(f"claude-{fam}-{version}"), fam, (name, version))
 
     def test_the_models_relay_calls(self):
-        self.assertEqual(picker.OPUS["model"], "claude-opus-5-6")
+        self.assertEqual((picker.OPUS["model"], picker.SONNET["model"]), ("claude-opus-5-6", "claude-sonnet-5-6"))
         self.assertEqual(judge.MODEL_ID, {"haiku": "claude-haiku-5-5", "sonnet": "claude-sonnet-5-6",
                                           "opus": "claude-opus-5-6"})
-        prices = picker.OPUS["price_per_mtok"]
-        self.assertEqual((prices["input"], prices["output"]), judge.PRICE["opus"])
-        self.assertAlmostEqual(prices["input"] * prices["cache_read_x"], turn_cost.PRICES["opus"]["read"])
+        for family, reader in (("opus", picker.OPUS), ("sonnet", picker.SONNET)):
+            prices = reader["price_per_mtok"]
+            self.assertAlmostEqual(prices["input"] * prices["cache_read_x"], turn_cost.PRICES[family]["read"])
 
 
 class PriceTests(SavingsBase):
@@ -90,23 +88,6 @@ class ReplyTests(SmartCase):
         self.assertEqual((got, last["reason"]), (None, "bad_answer"))
         self.assertGreater(last["usd"], 0)                     # it was billed, so it is counted
         self.assertIsNotNone(self.ask("end_turn")[0])
-
-
-class CloudKitTests(unittest.TestCase):
-    def test_the_haiku_check_reads_the_text_block(self):
-        route = _module("cloud_route_56", RELAY / "cloud_kit" / "route.py")
-        sent = []
-
-        def urlopen(req, timeout=None):
-            sent.append(json.loads(req.data))
-            return io.BytesIO(json.dumps({"content": [{"type": "thinking", "thinking": ""},
-                                                      {"type": "text", "text": "opus high"}]}).encode())
-        with tempfile.TemporaryDirectory() as d, \
-                mock.patch.object(route, "_spent_path", return_value=os.path.join(d, "spend.json")), \
-                mock.patch.dict(os.environ, {"RELAY_ANTHROPIC_API_KEY": "sk-ant-not-real"}), \
-                mock.patch.object(route.urllib.request, "urlopen", urlopen):
-            self.assertEqual(route.haiku_pick("a made-up message"), ("opus", "high"))
-        self.assertEqual(sent[0]["thinking"], {"type": "disabled"})
 
 
 if __name__ == "__main__":

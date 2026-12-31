@@ -142,6 +142,29 @@ class Pick(Base):
         self.assertEqual(c["turns"][-1]["him"], "thanks, and the header")
 
 
+    def test_a_message_sent_while_claude_worked_is_part_of_the_chat(self):
+        """31 Dec 2026: 120 of 613 Code follow-ups in a week were picked without their chat; in long sessions nearly every
+        message is typed while Claude works, and the app keeps those as attachments."""
+        def queued(prompt, **kw):
+            return json.dumps({"type": "attachment", "attachment": {"type": "queued_command", "prompt": prompt, **kw}}, separators=(",", ":"))
+        with self.chat.open("a", encoding="utf-8") as f:
+            f.write("\n" + "\n".join([queued("make the totals bold", commandMode="prompt"), queued([{"type": "text", "text": "and blue"}]),
+                                      queued("<task-notification>a helper is done"), queued("a helper", commandMode="task-notification"),
+                                      queued("an app line", isMeta=True)]) + "\n")
+        c = F.read_case(self.chat, "next one", 3)
+        self.assertEqual([t["him"] for t in c["turns"][-2:]], ["make the totals bold", "and blue"])
+
+
+    def test_a_long_run_since_his_last_message_still_tells_the_first_message_and_the_last_reply(self):
+        with self.chat.open("a", encoding="utf-8") as f:
+            f.write("\n" + json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "all pages are done " * 30}]}},
+                                      separators=(",", ":")) + "\n")
+        with mock.patch.object(F, "TAIL_BYTES", 700):
+            c = F.read_case(self.chat, TEXT, 40)
+        self.assertEqual([t["him"] for t in c["turns"]], ["build me an export page"])
+        self.assertIn("all pages are done", c["turns"][0]["reply"])
+
+
 class ReadOnce(Base):
     """28 Dec 2026: one pick for a Code chat looked for the chat three times and read 12 MB of it each time."""
 
@@ -254,6 +277,44 @@ class PrivateChat(Base):
         self.log()
         self.assertEqual(self.ask("opus"), (None, "private_chat"))
         self.assertEqual(self.sent, [])
+
+
+class PrivateFallback(Base):
+    """refine() falls back to rag_call when the chat picker gives private_chat or no_chat: that call must hold back a
+    private message too when send_private is false (friends), by key and by plan. His copy sends it (rule 89)."""
+    PRIVATE = "my number is 9876543210, the export is still empty"
+
+    def sent_by_refine(self, send_private, plan, text):
+        cfg = {"router_v5": {**CFG["router_v5"], "send_private": send_private},
+               "smart_router": {"enabled": True, "plan": plan}}
+        sent = []
+
+        def post(o, key, body, timeout, opener):
+            sent.append(body)
+            return "failed", None
+
+        def ask_plan(config, body, timeout):
+            sent.append(body)
+            return "failed", "plan_not_ready"
+        chat = lambda t, req, config: F.pick(t, req, config, projects=self.projects)
+        with mock.patch.object(sr, "_post", side_effect=post), mock.patch.object(sr, "_ask_plan", side_effect=ask_plan), \
+                mock.patch.object(W, "similar", return_value=['- "x" -> sonnet, low']), \
+                mock.patch.object(sr, "_system_prompt", return_value="x"):
+            r = W.refine(text, REQ, "sonnet", OPTIONS, cfg, chat_fn=chat)
+        return sent, r["info"]["reason"]
+
+    def test_private_message(self):
+        middle = "a " * 1400 + self.PRIVATE + " b" * 1000      # cut out of what is sent, still a private message
+        for logged in (False, True):                          # no_chat, then private_chat
+            if logged:
+                self.log(self.PRIVATE)
+            for plan in (False, True):
+                with self.subTest(logged=logged, plan=plan):
+                    self.assertEqual(self.sent_by_refine(False, plan, self.PRIVATE), ([], "private"))
+                    if not logged:
+                        self.assertEqual(self.sent_by_refine(False, plan, middle), ([], "private"))
+                        self.assertEqual(len(self.sent_by_refine(False, plan, TEXT)[0]), 1)     # a clean one still goes
+                        self.assertIn(self.PRIVATE, self.sent_by_refine(True, plan, self.PRIVATE)[0][0]["messages"][0]["content"])
 
 
 if __name__ == "__main__":

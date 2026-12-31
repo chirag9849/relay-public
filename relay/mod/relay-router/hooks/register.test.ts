@@ -11,6 +11,7 @@ const slashed = (p: unknown): string => String(p ?? '').split('\\').join('/')
 function world(on: any, plan: Record<string, unknown>): Seen {
   const seen: Seen = { models: [], asks: [], status: [], writes: [] }
   on('session.id', () => ({ value: 'sess-1' }))
+  on('clock.now', () => ({ value: Date.now() }))
   on('fs.read', (_: any, e: any) => {
     if (slashed(e.path).endsWith('/turn_model/sess-1.json')) return { value: JSON.stringify(plan) } as any
     return { value: '{}' } as any   // pause.json, flags, last turn: nothing set

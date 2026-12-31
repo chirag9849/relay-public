@@ -9,7 +9,7 @@ files (settings.json, .claude.json, CLAUDE.md, config.json) are done here. Every
     python relay_setup.py claude-md-remove --file F
     python relay_setup.py mcp-add          --file <profile>\.claude.json --python PY --relay DIR
     python relay_setup.py mcp-remove       --file <profile>\.claude.json --relay DIR
-    python relay_setup.py config-init      --config F [--days 7]
+    python relay_setup.py config-init      --config F --shared on|off
     python relay_setup.py config-upgrade   --config F --defaults F
     python relay_setup.py statusline-add    --settings F --python PY --relay DIR [--wrap]
     python relay_setup.py statusline-remove --settings F --relay DIR
@@ -32,7 +32,9 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
+import tempfile
 
 START_MARK = "<!-- relay-pack start -->"
 END_MARK = "<!-- relay-pack end -->"
@@ -113,6 +115,8 @@ def save_settings(path: str, data: dict) -> None:
     try:
         with open(tmp, "wb") as f:
             f.write(raw)
+            f.flush()
+            os.fsync(f.fileno())     # a power cut must not leave a blank file
         os.replace(tmp, real)
     except OSError:
         if os.path.exists(tmp):
@@ -396,6 +400,8 @@ def _save_state(path: str, data: dict) -> None:
         os.makedirs(os.path.dirname(real), exist_ok=True)
         with open(tmp, "wb") as f:
             f.write(raw)
+            f.flush()
+            os.fsync(f.fileno())     # a power cut must not leave a blank file
         os.replace(tmp, real)
     except OSError as e:
         if os.path.exists(tmp):
@@ -535,7 +541,7 @@ def cmd_claude_md_remove(a) -> int:
 # switch: real steps for the switch question (5.2, rule 219); picker: the one fixed picker of the final version (rule 236)
 UPGRADE_SECTIONS = ("judge", "shared", "helpers", "switch", "picker", "claude_keep", "claude_mem_full")
 # keys added later inside router_v5: added when missing, never changed (the values friends get from a new pack)
-ROUTER_V5_KEYS = {"send_private": False, "code_followups": "chat", "first_haiku_min": 0.92, "first_think": True,
+ROUTER_V5_KEYS = {"send_private": False, "code_followups": "chat", "first_haiku_min": 0.92,
                   "first_effort": {"haiku": "high"}}
 
 
@@ -613,8 +619,13 @@ def cmd_config_upgrade(a) -> int:
     close = (isinstance(new.get("learning"), dict) and new["learning"].get("closed") is True
              and (not isinstance(lr, dict) or lr.get("closed") is not True))
     provs = _upgrade_providers(cfg, new)
-    if not added and not savings and not r5_new and not close and not provs:
+    # smart_router.plan: added when missing, never changed. config.local.json (the installer's choice) still wins.
+    sr, sr_new = cfg.get("smart_router"), new.get("smart_router")
+    plan = isinstance(sr, dict) and "plan" not in sr and isinstance(sr_new, dict) and "plan" in sr_new
+    if not added and not savings and not r5_new and not close and not provs and not plan:
         return 0
+    if plan:
+        sr["plan"] = sr_new["plan"]
     if close:
         if not isinstance(lr, dict):
             lr = cfg["learning"] = {}
@@ -630,12 +641,8 @@ def cmd_config_upgrade(a) -> int:
         print("free models now use only Groq; an older Gemini or OpenRouter key stays saved but is not used")
     if close:
         print("learning is now closed: Relay no longer pays for reply checks or other learning on your key")
-    if "judge" in added and new["judge"].get("enabled") is not False and not close:
-        week1, week2 = new["judge"].get("week_total_inr", [400, 250])
-        print(f"reply checks are now on for two weeks, at most Rs {week1} in the first and Rs {week2} in the second, "
-              'on your own key, then none. To turn them off, set "judge": {"enabled": false} in config.json')
     if "shared" in added:
-        print('sharing of rating counts, daily use counts and daily saving totals (numbers, no words) is now on. To turn it off, set "shared": '
+        print('sharing of daily use counts and daily saving totals (numbers, no words) is now on. To turn it off, set "shared": '
               '{"enabled": false} in config.json')
     elif savings:
         print('your daily saving totals (requests and US$ at list prices, no words) are now shared to count in the '
@@ -645,18 +652,144 @@ def cmd_config_upgrade(a) -> int:
 
 def cmd_config_init(a) -> int:
     cfg = _load_config(a.config)
-    until = (dt.date.today() + dt.timedelta(days=int(a.days))).isoformat()
-    cfg.setdefault("learning", {})["shadow_until"] = until
-    share = getattr(a, "shared", "keep")
-    if share in ("on", "off"):
-        sh = cfg.setdefault("shared", {})
-        if not isinstance(sh, dict):
-            sh = cfg["shared"] = {}
-        sh["enabled"] = share == "on"
+    sh = cfg.setdefault("shared", {})
+    if not isinstance(sh, dict):
+        sh = cfg["shared"] = {}
+    sh["enabled"] = a.shared == "on"
     _save_config(a.config, cfg)
-    print(f"testing period set until {until}")
-    if share in ("on", "off"):
-        print("shared learning " + ("on" if share == "on" else "off"))
+    print("shared learning " + a.shared)
+    return 0
+
+
+# ---- the person's own Claude plan (smart_router.plan): no API key, Relay's picks run through their own Claude Code.
+# Only `claude auth status` is asked; no sign-in file is ever read.
+
+def _relay_modules() -> bool:
+    """Puts Relay's own folder on the path: beside this script in an installed Relay, under Relay/ in a pack, in relay/
+    in the repo. python -I leaves the script's own folder out."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for folder in (here, os.path.join(here, "Relay"), os.path.join(here, "..", "..", "relay")):
+        if os.path.isfile(os.path.join(folder, "plan_calls.py")):
+            sys.path.insert(0, folder)
+            return True
+    return False
+
+
+def _find_claude():
+    """The one place Claude Code is looked for: claude_code_update.find_claude, which looks past a short PATH. A copy
+    that only the desktop app has does not count: nobody can sign it in."""
+    if not _relay_modules():
+        return shutil.which("claude")
+    import claude_code_update
+    exe = claude_code_update.find_claude()
+    parts = set(re.split(r"[\\/]", exe or ""))
+    return None if "claude-code" in parts and not parts & {"node_modules", "Caskroom"} else exe
+
+
+def _plan_env() -> dict:
+    """Their own sign-in only: nothing that would bill a key reaches Claude Code."""
+    _relay_modules()
+    import plan_calls
+    return {k: v for k, v in os.environ.items() if k.upper() not in plan_calls.DROP_ENV}
+
+
+def plan_info(find=_find_claude, runner=subprocess.run) -> tuple[str, str, str]:
+    """(state, e-mail, plan name). state: 'ok' | 'not_found' | 'signed_out' | 'not_plan' (API billing or the Free plan) |
+    'old' (too old for Relay) | 'failed' (no answer: not the same as signed out)."""
+    exe = find()
+    if not exe:
+        return "not_found", "", ""
+    env = _plan_env()
+    import claude_code_update
+    import plan_calls      # the server's own sign-in test, so setup and Relay never disagree
+    version = claude_code_update.read_version(exe, runner)
+    if version and not claude_code_update.meets_minimum(version):
+        return "old", "", ""
+    for _ in range(2):
+        got, who = plan_calls.sign_in(exe, env, run=runner)
+        if got != "unknown":
+            break
+    if got == "plan":
+        email, kind = [str(x or "") for x in (json.loads(who)[0], json.loads(who)[2])]
+        return "ok", email, kind
+    return {"signed_out": "signed_out", "no_plan": "not_plan", "free": "not_plan"}.get(got, "failed"), "", ""
+
+
+def plan_state(find=_find_claude, runner=subprocess.run) -> str:
+    return plan_info(find, runner)[0]
+
+
+def plan_test(find=_find_claude, runner=subprocess.run) -> str:
+    """'' when the person's plan answered one tiny real question, else a short reason."""
+    exe = find()
+    if not exe:
+        return "Claude Code is not on this computer"
+    env = _plan_env()
+    try:
+        with tempfile.TemporaryDirectory() as empty:      # no project's settings are read
+            done = runner([exe, "-p", "Reply with OK", "--output-format", "json",      # isolated as in relay/plan_calls.py
+                           "--setting-sources", "local", "--strict-mcp-config", "--no-session-persistence"], cwd=empty, env=env,
+                          capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          stdin=subprocess.DEVNULL, timeout=90)
+        got = json.loads(done.stdout)
+        got = got[-1] if isinstance(got, list) else got      # Claude Code's "verbose" setting prints every step in a list
+        if got.get("is_error") is False:
+            return ""
+        said = str(got.get("result") or "")
+    except subprocess.TimeoutExpired:
+        return "no answer in 90 seconds"
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError):
+        said = ""
+    said = " ".join(re.sub(r"\S+@\S+", "", said).split())[:150]
+    return said.encode("ascii", "replace").decode() or "Claude Code gave no answer"
+
+
+def plan_switch(relay_dir: str) -> bool | None:
+    """smart_router.plan as config.local.json has it; None when it says nothing."""
+    path = os.path.join(relay_dir, "config.local.json")
+    if not os.path.isfile(path):
+        return None
+    sr = _load_config(path).get("smart_router")
+    return sr.get("plan") is True if isinstance(sr, dict) and "plan" in sr else None
+
+
+def set_plan_switch(relay_dir: str, on: bool) -> None:
+    path = os.path.join(relay_dir, "config.local.json")
+    cfg = _load_config(path) if os.path.isfile(path) else {}
+    if not isinstance(cfg, dict) or not isinstance(cfg.setdefault("smart_router", {}), dict):
+        raise SetupError(f"{path} does not hold the expected settings; left untouched")
+    cfg["smart_router"]["plan"] = on
+    _save_config(path, cfg)
+
+
+def cmd_plan_check(a) -> int:
+    state, email, kind = plan_info()
+    print("PLAN: " + state)
+    if email:
+        print("EMAIL: " + email)
+    if kind:
+        print("TYPE: " + kind)
+    return 0
+
+
+def cmd_plan_test(a) -> int:
+    why = plan_test()
+    print("TEST: failed " + why if why else "TEST: ok")
+    return 0
+
+
+def cmd_plan_exe(a) -> int:
+    print(_find_claude() or "")
+    return 0
+
+
+def cmd_plan_get(a) -> int:
+    print("PLAN-SWITCH: " + {True: "on", False: "off", None: "unset"}[plan_switch(a.relay)])
+    return 0
+
+
+def cmd_plan_set(a) -> int:
+    set_plan_switch(a.relay, a.value == "on")
     return 0
 
 
@@ -875,11 +1008,11 @@ def cmd_free_models_apply(a) -> int:
 # Relay-Common.ps1 has the same list for Windows ($RelayParts); a test keeps the two the same.
 PARTS_FILE = "parts.json"   # in the install folder's data/
 PARTS = (
-    ("code", "Claude Code", "Relay's pick on each message in the Code tab and the terminal (hooks, tools, status line)",
+    ("code", "Claude Code", "Relay's model advice on each message in the Code tab and the terminal",
      ("windows", "mac")),
-    ("extras", "Helpers for Claude Code", "four helper agents, two skills and Relay's working rules in your CLAUDE.md",
+    ("extras", "Helpers for Claude Code", "four small helpers, two skills and some working notes for Claude",
      ("windows", "mac")),
-    ("desk", "Desktop app chip", "the Relay chip in the Claude desktop app's Chat tab", ("windows",)),
+    ("desk", "Desktop app chip", "a small Relay button in the Chat tab of the Claude app", ("windows",)),
     ("browser", "Browser chip", "the Relay chip on claude.ai in Brave or Chrome (you add it to the browser by hand)",
      ("windows", "mac")),
 )
@@ -1034,8 +1167,7 @@ def main(argv=None) -> int:
     p.set_defaults(fn=cmd_mcp_remove)
     p = sub.add_parser("config-init")
     p.add_argument("--config", required=True)
-    p.add_argument("--days", default="7")
-    p.add_argument("--shared", choices=("on", "off", "keep"), default="keep")
+    p.add_argument("--shared", choices=("on", "off"), required=True)
     p.set_defaults(fn=cmd_config_init)
     p = sub.add_parser("config-upgrade")
     p.add_argument("--config", required=True)
@@ -1071,6 +1203,16 @@ def main(argv=None) -> int:
             p.add_argument("--current", required=True)
         if name == "parts-answer":
             p.add_argument("--answer", default="")
+        p.set_defaults(fn=fn)
+    sub.add_parser("plan-test").set_defaults(fn=cmd_plan_test)
+    sub.add_parser("plan-exe").set_defaults(fn=cmd_plan_exe)
+    p = sub.add_parser("plan-check")
+    p.set_defaults(fn=cmd_plan_check)
+    for name, fn in (("plan-get", cmd_plan_get), ("plan-set", cmd_plan_set)):
+        p = sub.add_parser(name)
+        p.add_argument("--relay", required=True)
+        if name == "plan-set":
+            p.add_argument("value", choices=("on", "off"))
         p.set_defaults(fn=fn)
     a = ap.parse_args(argv)
     try:

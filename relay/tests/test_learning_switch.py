@@ -61,13 +61,6 @@ class SwitchTests(Base):
         with mock.patch("urllib.request.urlopen", side_effect=AssertionError("no network")):
             self.assertTrue(S.is_on(self.data))
 
-    def test_answered_only_once_a_signed_answer_is_stored(self):
-        self.assertFalse(S.answered(self.data))
-        self.refresh(Web(OSError("unreachable")))
-        self.assertFalse(S.answered(self.data))
-        self.refresh(Web(self.answer("off")), now=NOW + 3600)
-        self.assertTrue(S.answered(self.data))
-
     def test_a_signed_off_turns_learning_off_and_a_newer_on_turns_it_on(self):
         web = Web(self.answer("off"))
         self.assertFalse(self.refresh(web))

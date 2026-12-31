@@ -19,7 +19,6 @@ os.environ["RELAY_NO_POPUP"] = "1"              # ext_version.popup never shows 
 os.environ.setdefault("RELAY_NO_LEARNING", "1")
 os.environ.setdefault("RELAY_NO_SHARED", "1")        # learning_switch.refresh never reaches the real service
 os.environ.setdefault("RELAY_NO_SAVINGS_RUN", "1")   # sync_savings never replays the real transcripts
-os.environ["RELAY_PICKER_CONFIG"] = "off"      # picker.setting(): the owner's config.json never fixes a picker in a test
 atexit.register(shutil.rmtree, _DATA, True)
 
 # GitHub's shared machines (CI set) are slower and noisier than a PC: a speed limit is widened there, never dropped

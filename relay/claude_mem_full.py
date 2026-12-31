@@ -11,6 +11,9 @@ already running keeps the old one. So server.py calls apply() at start and every
   2. the worker file of every installed version: .85 becomes 1, only where the known line is there exactly once.
   3. a worker started before its file was changed is restarted once, with claude-mem's own restart command.
 
+Only in the Full memory tier: Light (the installer's table in Relay-Common.ps1, search by meaning off) keeps
+claude-mem's own limits and worker file, and only the printed list goes off.
+
 Only where the plugin is installed. Off: "claude_mem_full": false in config.json. Never raises.
 """
 from __future__ import annotations
@@ -48,13 +51,19 @@ def _write(p: Path, data: bytes) -> None:
     os.replace(tmp, p)
 
 
-def _settings(mem: Path) -> bool:
+def _light(mem: Path) -> bool:
+    """The installer's own test for Light memory (Get-ClaudeMemTier)."""
+    return str(_json(mem / "settings.json").get("CLAUDE_MEM_CHROMA_ENABLED", "")).lower() == "false"
+
+
+def _settings(mem: Path, light: bool) -> bool:
     """True when the settings are done (nothing left to change)."""
     p = mem / "settings.json"
     s = _json(p)
     if not s or isinstance(s.get("env"), dict):      # no file yet, unreadable, or a layout this does not know
         return False
-    todo = {k: ours for k, (default, ours) in SETTINGS.items() if str(s.get(k, "")).strip() in ("", default)}
+    todo = {k: ours for k, (default, ours) in SETTINGS.items() if str(s.get(k, "")).strip() in ("", default)
+            and not (light and "QUOTA" in k)}
     if todo:
         _write(p, json.dumps({**s, **todo}, indent=2, ensure_ascii=False).encode("utf-8"))
     return True
@@ -86,9 +95,13 @@ def apply(data_dir, home=None, config=None, restart=_restart) -> dict:
             return out
         mark_file = Path(data_dir) / MARK
         mark = _json(mark_file)
-        if not mark.get("settings"):
-            mark["settings"] = out["settings"] = _settings(mem)
-        for p in [*installed, plugins / "marketplaces/thedotmack/plugin/scripts/worker-service.cjs"]:
+        light = _light(mem)
+        done = mark.get("settings")     # "light": only the quiet one, so a later move to Full still sets the limits
+        if done is not True and not (light and done):
+            out["settings"] = _settings(mem, light)
+            mark["settings"] = "light" if light and out["settings"] else out["settings"]
+        workers = [] if light else [*installed, plugins / "marketplaces/thedotmack/plugin/scripts/worker-service.cjs"]
+        for p in workers:
             try:
                 new, n = RULE.subn(rb"\1=1,", p.read_bytes())
                 if n == 1:
@@ -100,7 +113,7 @@ def apply(data_dir, home=None, config=None, restart=_restart) -> dict:
         newest = max(installed, key=lambda p: p.stat().st_mtime)
         changed = newest.stat().st_mtime
         started = datetime.fromisoformat(str(pid["startedAt"]).replace("Z", "+00:00")).timestamp() if pid.get("startedAt") else None
-        if started and started < changed and mark.get("restarted_for") != changed:
+        if not light and started and started < changed and mark.get("restarted_for") != changed:
             mark["restarted_for"] = changed           # once per change, whether or not it worked
             out["restarted"] = restart(newest)
         Path(data_dir).mkdir(parents=True, exist_ok=True)

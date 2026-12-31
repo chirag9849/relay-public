@@ -6,7 +6,6 @@ import json
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import unittest
 from pathlib import Path
@@ -30,7 +29,7 @@ class HookBase(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         d = Path(self.tmp.name)
         # the free-cloud machinery stays tested; his real config turns it off for Claude chats (27 Nov night)
-        self.cfg = {"learning": {"shadow_until": "2099-01-01"}, "router": {"claude_chats_cloud": True},
+        self.cfg = {"learning": {"shadow_until": "2099-01-01"}, "router": {"claude_chats_cloud": True},   # an old key: ignored
                     "router_v5": {"enabled": False}}  # these tests pin the rules output; v5 is tested in test_router_v5_wire
         patches = [
             mock.patch.object(route_hook, "DATA_DIR", d),
@@ -280,17 +279,9 @@ class TestHook(HookBase):
         self.send("ok")
         self.assertEqual(self.turn_file()["model"], "haiku")
 
-    def test_testing_period_asks_rating_on_switched_turn(self):
-        self.send("mode free")
-        note = self.send("translate into hindi: good morning")
-        self.assertIn("the app asks the user to rate switched turns itself", note)
-
-    def test_cloud_task_in_testing_keeps_his_model_for_the_comparison(self):
+    def test_haiku_drives_the_cloud_hand_off(self):
         self.send("mode free")
         self.send("write a regex to pull email addresses out of text")   # simple_code: free cloud
-        self.assertIsNone(self.turn_file()["model"])
-        self.cfg["learning"] = {"shadow": False}
-        self.send("write a python function that reverses a string")
         self.assertEqual(self.turn_file()["model"], "haiku")  # Haiku drives the hand-off
 
     def test_first_self_contained_message_gets_full_note(self):
@@ -331,6 +322,7 @@ class TestHook(HookBase):
         self.assertNotIn('tier="cloud"', note)
 
     def test_cloud_suggestion_says_delegate(self):
+        self.cfg["learning"] = {"switch_models": False}      # the turn stays on his model: the full note
         self.send("mode free")
         note = self.send("write a python function that reverses a list")
         self.assertIn("suggestion: cloud", note)
@@ -378,12 +370,6 @@ class TestHook(HookBase):
         # rule 133: Relay reads every message he sends (this asserted the skip before, which was the fault)
         self.send("mode free")
         self.assertIn("task #", self.send("<system-reminder>\nnote\n</system-reminder>\n\nTask:\ntranslate: hi"))
-
-    def test_testing_period_instructions(self):
-        self.send("mode free")
-        self.assertIn("Testing period ON", self.send("rewrite: hi"))
-        self.cfg["learning"] = {"shadow": False}
-        self.assertNotIn("Testing period ON", self.send("rewrite: hi again"))
 
     def test_system_events_ignored(self):
         for p in ("<task-notification>x</task-notification>", "", "   ", "[SYSTEM NOTIFICATION] x"):
@@ -650,8 +636,7 @@ class TestHaikuInTheHook(HaikuHookBase):
         self.cfg["api_budget"] = {"monthly_inr": 300, "inr_per_usd": 88}
         answer = {"id": "m", "type": "message", "role": "assistant", "stop_reason": "end_turn",
                   "content": [{"type": "text", "text": json.dumps(
-                      {"model": "sonnet", "effort": "high", "confidence": 0.9, "category": "coding_agentic",
-                       "why": "Multi-step app work."})}],
+                      {"task": "a rewrite", "hardest": "the tone", "haiku": 60, "sonnet": 10, "opus": 3})}],
                   "usage": {"input_tokens": 100, "cache_read_input_tokens": 5000, "output_tokens": 30}}
         import os
         env = mock.patch.dict(os.environ, {"RELAY_DATA_DIR": self.tmp.name})
@@ -659,21 +644,19 @@ class TestHaikuInTheHook(HaikuHookBase):
         self.addCleanup(env.stop)
         os.environ.pop("RELAY_NO_SMART", None)  # this test needs the real router; patch.dict restores it
         real = [mock.patch.dict(sys.modules, {"smart_route": smart_route}),
-                mock.patch.object(smart_route, "_key", lambda name: "sk-ant-test-0123456789")]
+                mock.patch.object(smart_route, "_key", lambda name: "sk-ant-test-0123456789"),
+                mock.patch.object(smart_route.picker, "HAIKU_S", 0.5)]       # server.py raises it when another test loads it
         for p in real:
             p.start()
             self.addCleanup(p.stop)
-        fake.on("anthropic", "v1/messages", json_resp(answer), json_resp(answer))   # the pick and its think-first answer
+        fake.on("anthropic", "v1/messages", json_resp(answer))
         self.send("rewrite this paragraph to sound more formal: hello team", session="real1")
         f = self.turn_file("real1")
         self.assertEqual((f["router"], f["model"]), ("haiku", "sonnet"))
-        self.assertEqual(f["options"]["sonnet"]["effort"], "high")
+        self.assertEqual(f["options"]["sonnet"]["conf"], 0.9)
         self.assertGreater(budget.month_spend_inr(), 0)
-        for t in threading.enumerate():       # the first message's think-first call must not take the next reply
-            if t.name == "first_think":
-                t.join(10)
         # a server that sleeps 5 s: the hook is back within the limit and the rules decide
-        fake.on("anthropic", "v1/messages", hang(5), hang(5))
+        fake.on("anthropic", "v1/messages", hang(5))
         t0 = time.monotonic()
         self.send("rewrite this paragraph to sound more formal: hello again", session="real2")
         self.assertLess(time.monotonic() - t0, 3.0)

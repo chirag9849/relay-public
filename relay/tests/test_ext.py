@@ -223,15 +223,18 @@ class LogicTests(unittest.TestCase):
     def test_router_detail_has_no_month_figure_or_limit(self):
         haiku = ("L.routerLine(L.normalizePlan({rec:'sonnet',options:{sonnet:{}},router_cost:{router:'haiku',called_api:true,inr:0.0152,"
                  "tokens_in_est:6286,tokens_out_est:40,month_inr:4.2,cap_inr:300}}).routerCost)")
-        self.assertEqual(self.run_node(haiku), "Router: Haiku 5.5, about 6286 tokens in (mostly cached) and 40 out, Rs 0.015 for this call")
+        self.assertEqual(self.run_node(haiku), "Chosen by: Haiku 5.5, about 6286 tokens read (mostly stored already) and 40 written, Rs 0.015 for this call")
         rules = "L.routerLine(L.normalizePlan({rec:'sonnet',options:{sonnet:{}},router_cost:{router:'rules',called_api:false,month_inr:4.2,cap_inr:300}}).routerCost)"
-        self.assertEqual(self.run_node(rules), "Router: rules, no API call, no cost")
+        self.assertEqual(self.run_node(rules), "Chosen by: simple rules, no cost")
         kept = ("L.routerLine(L.normalizePlan({rec:'sonnet',options:{sonnet:{}},router_cost:{router:'haiku',called_api:true,cached:true,inr:0.0152,"
                 "tokens_in_est:10,tokens_out_est:5}}).routerCost)")
-        self.assertEqual(self.run_node(kept), "Router: Haiku 5.5, about 10 tokens in (mostly cached) and 5 out, "
+        self.assertEqual(self.run_node(kept), "Chosen by: Haiku 5.5, about 10 tokens read (mostly stored already) and 5 written, "
                                               "answer kept from a minute ago, Rs 0 this time (it cost Rs 0.015)")
+        plan = ("L.routerLine(L.normalizePlan({rec:'sonnet',options:{sonnet:{}},router_cost:{router:'haiku',called_api:true,plan:true,"
+                "tokens_in_est:10,tokens_out_est:5}}).routerCost)")
+        self.assertEqual(self.run_node(plan), "Chosen by: Haiku 5.5, about 10 tokens read (mostly stored already) and 5 written, counts toward your Claude plan")
         self.assertEqual(self.run_node("L.routerLine(null)"), "")
-        self.assertEqual(self.run_node("L.normalizePlan({rec:'sonnet',options:{sonnet:{}},router_cost:{router:'v5_lr'}}).routerCost.name"), "v5 offline")
+        self.assertEqual(self.run_node("L.normalizePlan({rec:'sonnet',options:{sonnet:{}},router_cost:{router:'v5_lr'}}).routerCost.name"), "Relay offline")
 
     def test_short_cost_line_base_and_ignored_score(self):
         plan = ("L.normalizePlan({rec:'sonnet',options:{sonnet:{}},score:{n:50,avg:46,saving_pct:54},base:{model:'opus',effort:'xhigh'},"

@@ -4,19 +4,20 @@
         {"rec", "options", "router": "v5_rag"|"v5_lr"|"rules", "changed": bool, "info": {...}}
 
 Config (config.json "router_v5", default enabled): {"enabled": true, "code_followups": "chat"|"rag"|"lr", "risk": "balanced",
-"first_haiku_min": 0.92, "first_think": true, "first_effort": {"haiku": "high"}}.
+"first_haiku_min": 0.92, "first_effort": {"haiku": "high"}}.
   * Code tab follow-up with "chat" (29 Nov): followup.pick asks Haiku with the last turns of the chat, once or twice (about
     Rs 0.04); its model and its measured chances are used. No readable or no safe chat text: "rag" below; else offline.
   * Code tab follow-up (surface "code", not first): v5 picks the model; with "rag" it first asks Haiku with 8 similar
     labelled examples (about Rs 0.015, through smart_route._request so the Rs 300 monthly cap and the pause apply),
     and on no key, no budget, a failure or a timeout it uses v5 offline (lr).
-  * Everywhere else: the model stays what the rules or Haiku chose; the effort comes from v5 (lr).
-  * A first message Haiku picked (29 Nov): Haiku stands only at first_haiku_min or surer, else Sonnet, and a think-first
-    answer that says Opus raises the pick to Opus (smart_route.first_answer). A pick of the rules alone is untouched.
+  * Everywhere else: the model stays what the rules or Haiku chose; the effort comes from v5 (lr), or from the 10p or 17p
+    reader's own effort question when it asked one (smart_router.plan, picker.py). The floors below still apply.
+  * A first message Haiku picked (29 Nov): Haiku stands only at first_haiku_min or surer, else Sonnet
+    (smart_route.first_answer). A pick of the rules alone is untouched.
   * A first message in a normal chat with no file (30 Nov): the picked model's effort is raised to first_effort, so Haiku
     starts at high. Never lowers.
-  * Picker 10p or 17p (picker.py, 30 Nov): its ratings replace the two lines above about Haiku's answer (no first_haiku_min,
-    no think-first), become the shown chances, and the grid keeps its pick. Effort and everything below stay the same.
+  * Picker 10p or 17p (picker.py, 30 Nov): its ratings replace the line above about Haiku's answer (no first_haiku_min),
+    become the shown chances, and the grid keeps its pick. Effort and everything below stay the same.
   * enough_conf below 0.9 never gives a weaker model than the rules chose.
   * Last, message_class() settles three plain kinds: "risk" (Opus, at least high), "light" (Haiku low, even in a long
     Code chat) and "carry_on" (never below the chat's model, at least medium).
@@ -33,7 +34,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 SHOTS_PATH = ROOT / "eval" / "router_v5_shots.json"
 DEFAULTS = {"enabled": True, "code_followups": "rag", "risk": "balanced", "enough_min": 0.9, "timeout": 4.0, "shots": 8,
-            "first_haiku_min": 0.92, "first_think": True,
+            "first_haiku_min": 0.92,
             "first_effort": {"haiku": "high"},   # first message, normal chat, no file: at least this effort (30 Nov blind test; {} = off)
             "followup_floor_tokens": 1}   # a Code chat this big gets no Haiku follow-ups (1 = none at all, 29 Nov; 0 = off)
 # A short first message of these kinds, with no file, never needs Opus: 0 of 34 labelled openers by any of three readings
@@ -103,7 +104,9 @@ def rag_call(text: str, ctx: dict, config: dict, timeout: float, k: int = 8, ope
         o = sr._opts(config)
         if not o.get("enabled"):
             return None, "off"
-        # Private messages are not skipped (owner, 28 Nov): Haiku is Claude, where the message goes anyway.
+        # His own copy sends a private message (owner, 28 Nov). The friend pack sets send_private false: not sent.
+        if ((config or {}).get("router_v5") or {}).get("send_private") is False and sr._private(text):
+            return None, "private"
         system_text = sr._system_prompt()
         if not system_text:
             return None, "no_prompt"
@@ -329,10 +332,10 @@ def simple_opener(text: str, req: dict) -> bool:
     return category in SHORT_OPENER_KINDS and not learning.looks_big(text, category)
 
 
-def _first_answer(text: str, worth_waiting):
+def _first_answer(text: str):
     try:
         import smart_route as sr
-        return sr.first_answer(text, worth_waiting)
+        return sr.first_answer(text)
     except Exception:      # the effort below still counts
         return None
 
@@ -370,28 +373,26 @@ def refine(text: str, req: dict, rules_rec, options: dict, config: dict | None, 
                                     "pasted_chars": req.get("pasted_chars")})
         named = named_model(text)
         simple = not kind and not named and simple_opener(text, req)
-        think, got = None, None
+        got = None
         read = _picked(text) if first else None      # the 10p or 17p picker's own ratings (picker.py)
         if read and read["model"] != rules_model:
             read = None
         if first and rules_model and not read:
-            got = _first_answer(text, lambda a: not kind and not named and not simple and a["model"] != "opus")
-            if got and not kind and not named and got[0]["model"] == rules_model:
-                think = got[1]
-                if rules_model == "haiku" and got[0]["confidence"] < float(cfg["first_haiku_min"]):
-                    rules_model = "sonnet"
-                if think == "opus" and not simple:
-                    rules_model = "opus"
+            got = _first_answer(text)
+            if (got and not kind and not named and got["model"] == rules_model == "haiku"
+                    and got["confidence"] < float(cfg["first_haiku_min"])):
+                rules_model = "sonnet"
         if simple and rules_model == "opus":
             rules_model = "sonnet"
         raised = rules_model != was and RANK[rules_model] > RANK[was]
         ans = None
         chat, how = None, cfg.get("code_followups")
-        if followup and how == "chat":
+        if (followup or req.get("history")) and how == "chat":
             import followup as fu
             chat, reason = (chat_fn or fu.pick)(text, {**req, "raw": raw}, config or {})
             if not chat and reason in ("no_chat", "private_chat"):
                 how = "rag"
+        followup = followup or bool(chat)      # a claude.ai chat that was read is treated like a Code follow-up from here on
         if followup and how == "rag":
             fn = rag_fn or (lambda t, c, cf: rag_call(t, c, cf or {}, float(cfg["timeout"]), int(cfg["shots"])))
             ans, reason = fn(text, {"first": first, "current": current, "chat_tokens": int(req.get("chat_tokens") or 0),
@@ -430,7 +431,7 @@ def refine(text: str, req: dict, rules_rec, options: dict, config: dict | None, 
             v5 = {**v5, "enough_conf": chat["conf"][chat["model"]], "conf": chat["conf"][chat["model"]]}
         label = "chat" if chat else "v5_rag" if v5["mode"] == "rag" else "v5_lr"
         model = v5["model"] if (followup or not rules_model) else rules_model
-        effort = v5["effort"]
+        effort = (read or {}).get("read_effort") or v5["effort"]
         step = (cfg.get("first_effort") or {}).get(named or model)
         if first and req.get("surface") != "code" and not files and step in EFFORT_ORDER:
             effort = max(effort, step, key=EFFORT_ORDER.index)
@@ -444,6 +445,9 @@ def refine(text: str, req: dict, rules_rec, options: dict, config: dict | None, 
         if read and not kind and not named:
             for m, redo in read["chances"].items():
                 options[m] = {**options.get(m, {}), "conf": round(min(0.98, max(0.02, 1 - redo / 100)), 3)}
+            if req.get("surface") != "code" and model != "haiku":
+                # passed over: the reader rated Haiku thinking hard, so its number sits at high and never looks enough
+                options["haiku"].update(effort="high", conf=min(options["haiku"]["conf"], CLASS_CONF - 0.01))
         cur = options.get(model, {})
         options[model] = {**cur, "effort": effort, **({"conf": min(0.98, chat["conf"][model] if chat else v5["enough_conf"])} if followup else {})}   # right or stronger
         if raised:   # the stronger model is at least as sure as the one it replaces
@@ -457,7 +461,7 @@ def refine(text: str, req: dict, rules_rec, options: dict, config: dict | None, 
         info = {"router": label, "model_from": "v5" if followup else "rules", "v5_model": v5["model"], "rec": model,
                 "effort": effort, "enough_conf": v5["enough_conf"], "conf": v5["conf"], "escalated": escalated,
                 "rules": rules_rec, "reason": reason, "risk": risk, "stage": chat and chat["stage"], "class": kind, "named": named,
-                "raised": was if raised else None, "think": think,
+                "raised": was if raised else None,
                 # a class pick, a named model, a raised first message, or the long-chat floor on a pick that is not Haiku: the grid keeps it
                 "simple": simple,
                 # a picker is named only when it really answered: the 10p or 17p reader, or 7p's Haiku on a first message

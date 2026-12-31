@@ -1,0 +1,5 @@
+{
+  "name": "relay-plan",
+  "version": "0.1.0",
+  "description": "Answers Relay's model-picking questions on the person's own Claude plan. Only the hidden Claude Code that Relay starts loads it (smart_router.plan, off unless turned on)."
+}

@@ -1290,8 +1290,8 @@ def document_text(path: str | Path, max_chars: int = 200_000, timeout: float | N
 
 # --------------------------------------------------------------------------- CLI
 
-def status_text(st: dict) -> str:
-    """relay.status() in plain English, for `relay status`."""
+def status_text(st: dict, on_plan: bool = False) -> str:
+    """relay.status() in plain English, for `relay status`. on_plan: smart_router.plan is on."""
     loc = st.get("local", {})
     model = loc.get("model", "?")
     if not loc.get("running"):
@@ -1307,7 +1307,9 @@ def status_text(st: dict) -> str:
             lines.append(f"- {p.get('label', p['name'])}: switched off in config.json")
             continue
         if not p.get("has_key"):
-            lines.append(f"- {p.get('label', p['name'])}: key: no ({key_hint(p.get('key_env', ''))}; "
+            # on the Claude plan no key is needed, so a free model without one is not "missing" anything
+            missing = "optional, not set up" if on_plan else "key: no"
+            lines.append(f"- {p.get('label', p['name'])}: {missing} ({key_hint(p.get('key_env', ''))}; "
                          f"get one at {p.get('signup')})")
             continue
         used = f"used today {p.get('used_today', 0)}"
@@ -1375,8 +1377,16 @@ def _cli_run(argv=None) -> int:
     fr = sub.add_parser("free", help="free models (Groq) for simple messages and side tasks: on, off, status or models "
                                      "(which models are used, the last check for better ones; never shows a key)")
     fr.add_argument("action", nargs="?", default="status", choices=["status", "on", "off", "models"])
-    k = sub.add_parser("key", help="Mac: change the Anthropic key Relay uses (tested first, saved in the Keychain)")
-    k.add_argument("--provider", choices=["groq", "gemini", "openrouter"], default=None,
+    st = sub.add_parser("startup", help="what starts with this computer: show it, or on / off")
+    st.add_argument("what", nargs="?", choices=["on", "off"])
+    st.add_argument("--asked", action="store_true", help="the person asked: also switch on what they switched off")
+    st.add_argument("--json", action="store_true")
+    k = sub.add_parser("key", help="Mac: a key an older Relay saved, or one you want to use (kept in the Keychain); "
+                                   "'relay key plan' goes back to your own Claude plan; 'relay key remove' deletes the key")
+    how = k.add_mutually_exclusive_group()
+    how.add_argument("what", nargs="?", choices=["plan", "remove"],
+                     help="plan: use your own Claude plan again instead of a key; remove: delete Relay's saved key")
+    how.add_argument("--provider", choices=["groq", "gemini", "openrouter"], default=None,
                    help="instead: add or change the free models key (groq; the other two are no longer used)")
     sl = sub.add_parser("slim", help="optional: move long notes about single files out of CLAUDE.md into files Claude "
                                      "Code loads only when those files are opened (preview unless --apply; --undo)")
@@ -1387,6 +1397,9 @@ def _cli_run(argv=None) -> int:
     if args.cmd == "slim":                     # owner's message 258 (13 Dec 2026): only when the person asks
         import slim
         return slim.cli(args.folder, args.apply, args.undo)
+    if args.cmd == "startup":                  # rule 282: the installers call this too
+        import startup_app
+        return startup_app.main([x for x in (args.what, args.asked and "--asked", args.json and "--json") if x])
     if args.cmd == "update":                   # the same signed update as Update-Relay.cmd and the Relay window
         import updater
         return updater.main(["--again"] if args.again else [])
@@ -1395,7 +1408,7 @@ def _cli_run(argv=None) -> int:
             import free_keys
             return free_keys.run_add(args.provider)
         import key_change
-        return key_change.run_change()
+        return {None: key_change.run_change, "plan": key_change.run_plan, "remove": key_change.run_remove}[args.what]()
     if args.cmd == "free":                     # the friend opt-in for free models (13 Dec 2026)
         import free_models
         return free_models.cli(args.action)
@@ -1430,7 +1443,7 @@ def _cli_run(argv=None) -> int:
         if args.json:
             print(json.dumps(st, indent=2))
         else:
-            print(status_text(st))
+            print(status_text(st, (relay.cfg.get("smart_router") or {}).get("plan") is True))
             try:                               # Chat Search: the desktop chat capture line
                 import chatsearch_bridge
                 cs = chatsearch_bridge.status_line()

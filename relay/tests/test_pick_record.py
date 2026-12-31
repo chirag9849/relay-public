@@ -274,53 +274,6 @@ class ChatSurface(unittest.TestCase):
         self.assertNotEqual(rows[-1]["verdict"], "pick unknown")
 
 
-class Recovery(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory(prefix="relay-recover-")
-        self.addCleanup(self.tmp.cleanup)
-        self.d = Path(self.tmp.name)
-        if not (RELAY / "eval" / "recover_picks.py").exists():
-            self.skipTest("eval/recover_picks.py is private (not in the public copy)")
-        self.learn = learning.Learning(self.d / "learning.db")
-        sys.path.insert(0, str(RELAY / "eval"))
-        self.addCleanup(sys.path.remove, str(RELAY / "eval"))
-        import recover_picks
-        self.rp = recover_picks
-
-    def test_counts_then_apply_with_a_backup(self):
-        now = time.time()
-        hooked = self.learn.log_task("claude-code", "x", "claude", "ask", "a")
-        self.learn.update_task(hooked, routed_to="opus")
-        routed = self.learn.log_task("claude-code", "x", "claude", "ask", "b")
-        (self.d / "v5_routes.jsonl").write_text(json.dumps({"task": routed, "surface": "code", "rec": "sonnet"}) + "\n")
-        worded = self.learn.log_task("claude-code", "x", "claude", "ask", "fix  the bug")
-        judge.note_shown(self.d, "fix the bug", "haiku", "code", now)
-        timed = self.learn.log_task("claude-code", "x", "claude", "ask", "z" * 400)
-        chat = self.learn.log_task("chat-desktop", "x", "sonnet", "ask", "")
-        nothing = self.learn.log_task("chat-desktop", "x", None, "ask", "")
-        done = self.learn.log_task("claude-code", "x", "claude", "ask", "c")
-        pick_record.record(self.learn, done, "code", "opus", None, True, "mod")
-        db = self.d / "learning.db"
-        before = db.read_bytes()
-        out = subprocess.run([sys.executable, "-I", str(RELAY / "eval" / "recover_picks.py"), "--data", str(self.d)],
-                             capture_output=True, text=True, timeout=30)
-        c = json.loads(out.stdout)
-        self.assertEqual(db.read_bytes(), before)
-        self.assertEqual((c["messages"], c["already_recorded"], c["missing"], c["by_task"], c["by_route"],
-                          c["by_chip_words"], c["time_only"], c["none"]), (7, 1, 6, 2, 1, 1, 1, 1))
-        out = subprocess.run([sys.executable, "-I", str(RELAY / "eval" / "recover_picks.py"), "--data", str(self.d),
-                              "--apply"], capture_output=True, text=True, timeout=30)
-        c = json.loads(out.stdout)
-        self.assertEqual(c["written"], 4)
-        self.assertTrue((self.d / c["backup"]).exists())
-        self.assertEqual({t: (pick_record.get(self.learn, t) or {}).get("pick")
-                          for t in (hooked, routed, worded, timed, chat, nothing, done)},
-                         {hooked: "opus", routed: "sonnet", worded: "haiku", timed: None, chat: "sonnet",
-                          nothing: None, done: "opus"})
-        self.assertEqual(pick_record.get(self.learn, routed)["shown"], False)
-        self.assertEqual(pick_record.get(self.learn, done)["source"], "mod")
-
-
 class PackShipsIt(unittest.TestCase):
     def test_pick_record_is_on_the_pack_allow_list(self):
         if not (RELAY.parent / "relay-pack" / "build_pack.py").exists():

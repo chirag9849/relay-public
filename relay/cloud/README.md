@@ -1,15 +1,15 @@
 # Relay shared learning: the free service
 
-Rules 78, 84 and 126. Every Relay install (the owner's and the friends') sends its anonymous rating counts to
-one small free service. The service answers with the combined counts of the OTHER installs, and each PC adds them to
-its own picks. Prompt text does not leave anyone's PC, with one exception that is off unless the owner switches it on and
-each friend is then shown an information window on their own PC: "friends' messages" (the last section). It is on by default (`shared.enabled` true in config.json, no
-question asked); `"enabled": false` stops it and deletes the saved table.
+Rules 84 and 117. Relay no longer pools rating counts and no longer shares messages: the current client sends
+neither and reads no table. A friend's PC still sends numbers only: daily saving totals (`/v1/savings`) and daily use
+counts (the last section). Sending is on by default (`shared.enabled` true in config.json, no question asked);
+`"enabled": false` stops it. The Worker still serves `/v1/sync` for copies from before the cut; what is said about
+`/v1/sync` and the pooled counts below is about those copies.
 
-What the service stores, per install: one row holding the counts of the last 90 days as `{"t": time written,
+What `/v1/sync` stores, per install: one row holding the counts of the last 90 days as `{"t": time written,
 "c": {"category|model|effort": [good, n]}, "a": 1}` plus an install id (made by the Worker, see below) and a day.
-Nothing else. The worker rejects any other field. What a client sends: `{install_id, version, day, rows, proof}`, rows
-`{category, size, has_attachment, surface, model, effort, good, ok, bad, n}`. Cloudflare itself sees the sender's IP
+Nothing else. The worker rejects any other field. What an older client sends: `{install_id, version, day, rows, proof}`,
+rows `{category, size, has_attachment, surface, model, effort, good, ok, bad, n}`. Cloudflare itself sees the sender's IP
 address and the User-Agent.
 
 Files here: `worker.js` (the service), `schema.sql` (the tables), `migrate-messages.sql` (the messages table alone), `wrangler.toml`, `package.json` (tells Node the
@@ -32,8 +32,8 @@ proof the answer is 401, nothing is stored, no table comes back, and the learnin
   code's promise, and the tests check it). So the owner's existing cancel button also stops sharing.
 - **The owner's PC** has no activation. It sends the Worker secret `OWNER_KEY` as `Authorization: Bearer <key>`,
   compared in constant time (both sides are hashed, then compared byte by byte). A secret shorter than 32 characters
-  counts as not set. The client reads the key from `data/learning_owner.key`; that file is in `data\`, which never
-  enters the friend pack (and `build_pack.py` also refuses the file name). Make the key once with
+  counts as not set. It is for the owner's reads; no script here reads `data/learning_owner.key` now. That file is in `data\`,
+  which never enters the friend pack (and `build_pack.py` also refuses the file name). Make the key once with
   `Set-OwnerKey.ps1` in this folder (random key, `wrangler secret put OWNER_KEY --profile relay-invite` fed through
   standard input, saved only if that worked, never printed). It has not been run.
 - **The install id is the Worker's, not the client's.** The stored id is the SHA-256 of `relay-learning-install:` plus
@@ -78,7 +78,7 @@ proof the answer is 401, nothing is stored, no table comes back, and the learnin
 
 ## The protocol
 
-- **POST `/v1/sync`** (current clients, `shared_learning.py` version "2", with a proof as above). Body at most 64 KB, at most 300 rows, only
+- **POST `/v1/sync`** (older copies only, `shared_learning.py` version "2", with a proof as above). Body at most 64 KB, at most 300 rows, only
   the listed fields, `n` from 1 to 200 a row, `good + ok + bad = n`, `day` within a day of today (UTC). The body is
   the PC's whole count for the last 90 days, not only what is new. The service keeps one row per install and
   replaces it only when the counts or the day changed, and not within 10 minutes of its last write (MIN_WRITE_SECONDS),
@@ -100,13 +100,8 @@ proof the answer is 401, nothing is stored, no table comes back, and the learnin
   moved Sonnet on debugging from 0.93 to about 0.47 (toward a stronger model).
 - At most 60 installs (MAX_INSTALLS, about 20 PCs plus reinstalls): a new id past that is refused with 429.
 - A rating counts as `good + 0.5 * ok`.
-- What goes into the counts is decided on the PC (`shared_learning.build_batch`): his ratings and the API judge's
-  verdicts ("auto", "evidence", "outcome"; a judge verdict only with a note naming the judge), one verdict per task
-  and model. Not sent: estimates (weight 0), "declined" (that model never ran), a verdict with no model, category
-  `private`, sensitive tasks, sessions the hook marked excluded, test sources (ending `-test` or starting `eval`).
-- On the PC a pooled rating weighs 0.5 of one at home, the other PCs together at most 12 for a category and model,
-  and it only enters `learning.confidence` (the chip grid and the Code tab pick). The offline `engine.js` and
-  `recommend()` ignore it.
+- The current client sends no counts and reads no table. On every tick `shared_learning.py` deletes what older versions
+  left: `data/shared_ratings.json`, `data/effort_ratings_blended.json` and the message queue.
 
 ## Honest limits
 
@@ -119,14 +114,14 @@ proof the answer is 401, nothing is stored, no table comes back, and the learnin
   not measured. The first real deploy is the first real test.
 - Small crowd: MIN_INSTALLS is 2 (owner plus a few friends, rule 82), so with few installs one person's counts are
   easier to work out from the reply. They are only counts per task type, never text. Raise MIN_INSTALLS in
-  `worker.js` and `shared_learning.py` together if the pack goes wider (the research suggests 20 for a public pack).
+  `worker.js` if the pack goes wider (the research suggests 20 for a public pack).
 
 ## Load estimate against the free limits (an estimate, not measured)
 
 Free limits as known (check current docs; per account): Workers 100,000 requests a day; free CPU about 10 ms a
 request; D1 5,000,000 rows read a day, 100,000 rows written a day, 5 GB storage; 5 cron triggers.
 
-Each install syncs at most every 25 minutes while Relay runs, so at most 48 requests a day. Each sync reads the last
+Each older install syncs at most every 25 minutes while Relay runs, so at most 48 requests a day. Each sync reads the last
 90 days of rows for every install (up to 60 rows), and writes at most one row (a delete and an insert) only when its
 counts changed.
 
@@ -141,55 +136,23 @@ Storage: one row of a few KB per install: far under 5 GB.
 ## How it is wired into Relay
 
 - `config.json` has `"shared": {"enabled": true, "endpoint": "https://relay-learning.example.invalid"}`.
-  The friend pack ships it on and its build fails without an https endpoint. A PC with no proof and no
-  `data/learning_owner.key` sends nothing and drops its saved pooled table (status `no_proof`); a refusal (401 or
-  403) drops it too (`refused`).
+  The friend pack ships it on and its build fails without an https endpoint. A PC with no proof (the
+  owner's included) sends nothing (status `no_proof`); a 401 or 403 gives status `refused`.
 - `server.py` `start_shared_learning` runs `SharedLearning(config).tick()` in a daemon thread every 30 minutes. It
-  reads config.json each round and never raises.
-- The install id (random, not derived from a name or machine), `last_sync_attempt` and `last_sync` are kept in
-  `data/shared_state.json`. The reply is saved as `data/shared_ratings.json`; `learning.confidence` reads it through
-  `shared_learning.pool_evidence()`.
-- Old files: `data/effort_ratings_blended.json` (the table once mixed into the chip grid) is deleted on every tick,
-  because the pool now counts in `learning.confidence` and a leftover would count it twice.
-- Not yet done: a typed rating in `hooks/route_hook.py` carries no candidate model, so it is not pooled.
+  reads config.json each round and never raises. A tick sends the saving totals and the daily use counts (each at most
+  every 25 minutes, and only when they changed).
+- What was tried and sent is kept in `data/shared_state.json`.
 
-## Friends' messages (4.12, changed 30 Nov): the one place text is stored, off unless the owner's switch is on
+## Friends' messages (4.12 to 5.2): ended
 
-What it is for: while the owner's switch is on, friends' PCs send the owner the messages they type to Claude, with what Relay
-picked, so the picker can be improved. There is no yes/no question and no end date: the switch stays on until the owner
-turns it off ("Make private"). Without the switch, or before that PC showed its person an information window (OK only) and
-the person closed it, or after the person chose "stop" in Message Sharing, no text is sent or stored. Everything below is checked by `node test_worker.mjs`.
-
-- **The switch** is a setting in the invite service's database (`settings`, key `messages`), set on the owner's SUI
-  page ("Let me read them" / "Make private") through `POST /admin/messages`. This Worker only reads it, with a SELECT.
-  No setting means off. "On" stays on until the owner turns it off. Switching on again after "off" is a new switch-on,
-  so every friend sees the information window again (the friend's PC keeps the switch-on time, the "epoch", beside the
-  fact it was told; a different epoch means the window is shown again). A person who chose "stop" stays stopped for every
-  later switch-on until they turn it on again in Message Sharing. The signed answer of the invite service carries
-  `messages: {state, changed}` and no `ends` field, so an older 4.12 client, which needs `ends`, reads the switch as off.
-- **POST `/v1/messages`**: friends only (the same signed proof as `/v1/savings`; the owner's key gets 403). Body at most
-  256 KB, 1 to 50 messages, only the listed fields: `id` (32 hex), `at` (seconds), `source` (code, web or desktop),
-  `text` (1 to 2000 characters) and `pick`, `shown`, `used`, `effort`, `category` (a short label or null). Anything else
-  is a 400. It stores nothing, and answers 403 `{"error":"off"}`, when the switch is off, when the setting
-  cannot be read, or when `epoch` is not the switch-on time. The same install and id again replaces the row, so nothing is
-  doubled. At most 400 new rows an install a day (429 after that). The friend PC never sends text that privacy.py marks
-  sensitive, drafts, Claude's replies, or anything older than the moment that PC's window was closed: that is checked on the PC, not here.
-- **POST `/v1/messages/forget`**: a friend deletes every message of their install, at any time, switch on or off.
-- **GET `/v1/messages`**: the owner only (`Authorization: Bearer OWNER_KEY`; a friend's proof cannot read). It deletes
-  what must go first, then gives the newest 5,000 rows. Each row's `who` is the first 8 characters of the stored install id,
-  never a name. `relay/eval/friend_messages.py` makes this call and is not part of the friend pack.
-- **What is deleted, and when**: a cron every 15 minutes and every owner read. Switch off or ran out: every row. Switch
-  on: rows stored before the switch-on (rows are never deleted by age). A failure to read the setting deletes nothing, and reads
-  and stores treat it as off. So after "Make private" the rows are gone within 15 minutes, and friends' PCs stop sending
-  within about an hour of use (when they next check the switch).
-- **Others (30 Nov)**: each message may carry `others`, what the two pickers that were off would have chosen (`10p:sonnet,17p:opus`;
-  only those words, nothing else), and `/v1/sync` may carry `shadow` (counts per `on>other` picker pair, numbers only). Both are optional.
-  Before deploying run once `npx --yes wrangler d1 execute relay-learning --remote --file=migrate-others.sql --profile relay-invite`.
-- **Size**: at most 400 rows of 2 KB a day an install, so under 1 MB a day an install. Nothing ends by itself, so
-  the owner reads and turns the switch off when he has enough; "Make private" deletes every row.
-- **To set up**: the table is new, so run once
-  `npx --yes wrangler d1 execute relay-learning --remote --file=migrate-messages.sql --profile relay-invite`, then deploy
-  with `npx --yes wrangler deploy --profile relay-invite` (this adds the 15-minute cron beside the daily one).
+- No current copy sends messages. **POST `/v1/messages`** reads and stores nothing and always answers 403
+  `{"error":"off"}`, which makes an old copy drop its queue.
+- **POST `/v1/messages/forget`** still deletes every message of the caller's install (a friend types stop in
+  "Message Sharing.cmd").
+- **GET `/v1/messages`**: the owner only (`Authorization: Bearer OWNER_KEY`).
+- **What is deleted, and when**: a cron every 15 minutes and every owner read follow the `messages` setting in the invite
+  service's database. Off or missing: every row. On: rows stored before the switch-on. The invite service no longer has a
+  route that changes this setting, so it stays as it was last left.
 
 ## Per-friend counts (4 Dec 2026, rule 117, friend pack 5.2): counts per invite, for the owner only
 

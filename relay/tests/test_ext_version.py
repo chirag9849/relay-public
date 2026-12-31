@@ -101,6 +101,15 @@ class AfterUpdate(Base):
         ev.record("26.1204.1305.12", self.data, 990.0)
         self.assertEqual(self.run_check()[0], "reloaded")
 
+    def test_a_browser_that_loads_the_extension_from_another_folder_is_compared_with_that_one(self):
+        other = self.dir / "other"
+        other.mkdir()
+        (other / "manifest.json").write_text('{"version": "26.1101.1.1"}', encoding="utf-8")
+        ev.record("26.1101.1.1", self.data, 990.0)
+        self.assertEqual(self.run_check(wait_s=0)[0], "needs_reload")
+        (self.dir / "config.local.json").write_text(json.dumps({"extension": {"folder": str(other)}}), encoding="utf-8")
+        self.assertEqual(self.run_check(wait_s=0)[0], "reloaded")
+
     def test_an_old_extension_cannot_reload_itself_so_no_waiting(self):
         self.shown()                                         # used, but it never said hello: from before 4 Dec 2026
         state, c = self.run_check()
@@ -273,7 +282,7 @@ class ExtensionFiles(unittest.TestCase):
         bg = _code("background.js")
         self.assertIn("chrome.runtime.getURL('manifest.json')", bg)
         self.assertIn("chrome.runtime.reload()", bg)
-        self.assertIn("seen.version === disk && now - seen.at >= SETTLE_MS", bg)
+        self.assertIn("seen.version === disk && now - seen.at >= RELOAD_WAIT_MS", bg)
         self.assertEqual(bg.count("chrome.runtime.reload()"), 1)
         self.assertIn("postJson('/ext_hello'", bg)
         for guard in ("if (chrome.alarms)", "if (!chrome.scripting || !chrome.tabs)", "chrome.storage.session"):

@@ -29,6 +29,7 @@ import { freeOnStart, freeOnSubmit, registerFree } from './free'   // rule 237: 
 //     $.model.complete call with only his message and his style rules, about 1,000 tokens instead of Claude
 //     Code's 100,000. If the model says it needs tools, files, the web or the chat so far, the turn runs normally.
 //  4. Rule 109: no rating question; a status line reminds him he can send "bad".
+// No lean answer, cold note (cold.ts) or summary of Relay's own starting while the plan window is used up (fullUntil).
 // Subagents and turns with no typed text are never touched; a plan older than two minutes is ignored.
 const DATA = 'C:/path/to/relay/data'
 const DIR = `${DATA}/turn_model`
@@ -58,7 +59,6 @@ type Choice = {
   why?: string
   costs?: Record<string, number>
   options?: Record<string, Option>
-  shadow?: boolean
   lean?: boolean
   cache?: CacheInfo  // rule 108: what a switch costs once when this chat's model is warm (turn_cost.switch_cache)
 }
@@ -82,6 +82,17 @@ function effortWord(effort: string | undefined): string {
 }
 
 let style: string | undefined  // his style rules, read once
+
+// As in mod/relay-plan: when (ms) the plan can be asked again, 0 when it can now. A rejected window or extra usage in
+// use means a call of Relay's own would spend bought credit; without a reset time that lasts as long as this process.
+function fullUntil(headers: Readonly<Record<string, string>>): number {
+  const limit = (name: string) => headers[`anthropic-ratelimit-unified-${name}`]
+  const extra = limit('overage-in-use')
+  if (limit('status') !== 'rejected' && (extra === undefined || extra === 'false')) return 0
+  return Number(limit('reset')) * 1000 || Infinity
+}
+
+let until = 0
 
 async function record($: EngineInterface, ev: Record<string, unknown>): Promise<void> {
   try {
@@ -273,6 +284,7 @@ async function coldRestart($: EngineInterface, c: Cold, pending: Map<string, Com
     const sid = await sessionKey($)
     const at = await lastTurn($, sid)
     if (at === undefined || at === c.tried || (await $.clock.now()) - at < IDLE_MS || (await readFlags($, sid)).off) return
+    if ((await $.clock.now()) < until) return     // before c.tried: looked at again after the reset
     c.tried = at
     const seen = c.prompts
     const note = await coldNote($, sid, (await $.clock.now()) - at)
@@ -301,6 +313,14 @@ export const register: Register = (on, options) => {
   const turns = new Map<string, Turn>()           // turnId -> the hook's plan
   const used = new Map<string, number>()          // sid -> when the plan its last decided turn used was written
   const decided = new Map<string, Plan | null>()  // turnId -> what this turn runs on (null: as he set it)
+  until = 0
+
+  // Every model request the engine sends passes here. Only the reply's rate limit headers are looked at.
+  on('http.fetch', async ($, e, next) => {
+    const r = await next(e)
+    if (next.origin.plugin === 'engine' && r.value) until = Math.max(until, fullUntil(r.value.headers))
+    return r
+  })
 
   on('session.start', async ($, e, next) => {
     const r = await next(e)
@@ -334,7 +354,8 @@ export const register: Register = (on, options) => {
         if (ctx !== undefined) {
           const messages = await $.session.messages()
           const d = shouldCompactAtPromptStart(ctx, messages)
-          if (d.compact) await compactBetweenPrompts($, sid, pending, d.why === 'trim' ? 'trim' : 'summary')
+          if (d.why === 'trim') await compactBetweenPrompts($, sid, pending, 'trim')   // no model call
+          else if (d.compact && (await $.clock.now()) >= until) await compactBetweenPrompts($, sid, pending, 'summary')
         }
       }
     } catch {
@@ -432,7 +453,7 @@ export const register: Register = (on, options) => {
         plan = null
       }
       decided.set(e.turnId, plan)
-      if (plan?.model && plan.lean && rank(plan.model) <= 2) {
+      if (plan?.model && plan.lean && rank(plan.model) <= 2 && (await $.clock.now()) >= until) {
         $.ui.status(`Relay: ${NAMES[plan.model]}, lean answer`)
         let r: Awaited<ReturnType<typeof leanAnswer>>
         try {

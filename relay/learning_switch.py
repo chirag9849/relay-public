@@ -5,9 +5,8 @@ payload {"kind": "learning", "state": "on" | "off", "changed": ms, "at": ms}. On
 service's key, labelled "learning" and no older than the stored one is kept. The default is on, and the last good
 answer stays when the service cannot be reached.
 
-"off" stops judge queueing and checks (outcome reviews and the stats page's own comparisons too), retraining and
-shared_learning's sync. Routing does not read this switch. For spending money the default is not enough: the judge
-buys nothing until one signed answer has been stored (answered).
+"off" stops judge queueing and checks (outcome reviews and the stats page's own comparisons too) and retraining.
+Routing does not read this switch.
 
 is_on() only reads data/learning_switch.json. refresh() is the only network call: the judge Worker calls it in its own
 thread, and it asks at most once an hour. A friend's PC takes the key and the address from activation_policy.json;
@@ -69,11 +68,6 @@ def is_on(data_dir=None) -> bool:
     return _stored(data_dir).get("state") != "off"
 
 
-def answered(data_dir=None) -> bool:
-    """True once a signed answer has been stored. Only the judge asks: it spends nothing before that."""
-    return _stored(data_dir).get("state") in ("on", "off")
-
-
 def _source(folder: Path) -> tuple[dict, str] | None:
     """(public key, address), or None without a usable key."""
     try:
@@ -115,34 +109,7 @@ def refresh(data_dir=None, now: float | None = None, urlopen=None, folder: Path 
             return is_on(data_dir)
         if _number(state.get("at")) and body["at"] < state["at"]:
             return is_on(data_dir)                      # an old answer sent again
-        _save(data_dir, {"state": body["state"], "changed": body["changed"], "at": body["at"], "tried": now,
-                         "messages": _messages_field(body.get("messages"))})
+        _save(data_dir, {"state": body["state"], "changed": body["changed"], "at": body["at"], "tried": now})
     except Exception:                                   # unreachable or unreadable: the last good value stays
         pass
     return is_on(data_dir)
-
-
-def _messages_field(m) -> dict:
-    """The answer's "messages" field, checked. Missing or malformed is stored as off. Since 30 Nov 2026 the service sends
-    no "ends" (the switch stays on until the owner turns it off); Relay 4.12 needs "ends" and so reads that as off."""
-    if isinstance(m, dict) and m.get("state") in ("on", "off") and _number(m.get("changed")):
-        return {"state": m["state"], "changed": m["changed"]}
-    return {"state": "off", "changed": 0}
-
-
-def messages(data_dir=None, now: float | None = None) -> dict | None:
-    """{"epoch": changed} while the owner's message-sharing switch is on: the last signed answer says on and is
-    under 24 hours old (and not more than 10 minutes in the future). There is no end time. Else None."""
-    try:
-        state = _stored(data_dir)
-        m = state.get("messages")
-        at = state.get("at")
-        if not (isinstance(m, dict) and m.get("state") == "on" and _number(at)
-                and _number(m.get("changed"))):
-            return None
-        now_ms = (time.time() if now is None else now) * 1000
-        if not -10 * 60_000 <= now_ms - at < 24 * 3600_000:
-            return None
-        return {"epoch": m["changed"]}
-    except Exception:
-        return None
