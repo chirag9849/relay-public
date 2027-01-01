@@ -6,6 +6,10 @@ run without a PIN.
 
 ## Unreleased
 
+## v0.4.23 - 2027-01-02 (Relay 7.4)
+- Windows: the helper for the Claude app no longer leaves a terminal window in the taskbar. An update changes the start-up
+  task and shortcut by itself.
+
 ## v0.4.22 - 2026-12-31 (Relay 7.4)
 - The box is easier to read. The first number is how sure Relay is of a good answer ("90% sure"), and the price is now a
   multiple: Opus is 1x, so 0.5x costs half.

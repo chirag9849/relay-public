@@ -59,7 +59,9 @@ function Copy-ToClipboard([string]$Text) {
 }
 # ---- how each part starts (10 Dec 2026: no VBScript). A Windows with the VBScript feature switched off has no script
 # engine for .vbs files, so nothing starts through a .vbs any more: the Python parts run pythonw.exe (no window by
-# itself), the PowerShell parts run powershell.exe with -WindowStyle Hidden. The Start-*.vbs files stay in the folder
+# itself) and so does the desk helper (deskhelper\start.py starts its powershell.exe with no console: in a sign-in task
+# -WindowStyle Hidden only minimises Windows Terminal, 2 Jan 2027); the Relay window runs powershell.exe with
+# -WindowStyle Hidden, from a shortcut. The Start-*.vbs files stay in the folder
 # for anyone who still double-clicks one; nothing here depends on them. One definition, used by the sign-in tasks,
 # the Startup and Start menu shortcuts and every starter: Exe, Arguments, Dir (the working folder), Marker (the file
 # a task or shortcut of this Relay names, so it can be told from something else).
@@ -82,7 +84,6 @@ function Get-RelayLaunch([string]$Role) {
     # $Role: 'server', 'desk' (desk helper), 'watch' (game watcher, only where gamewatch.py is installed) or 'app' (the
     # Relay window). $null for anything else, or for the watcher where it is not installed.
     $ps = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $hidden = '-NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File '
     switch ($Role) {
         'server' {
             $m = Join-Path $Target 'server.py'
@@ -97,11 +98,11 @@ function Get-RelayLaunch([string]$Role) {
         }
         'desk' {
             $m = Join-Path $Target 'deskhelper\DeskHelper.ps1'
-            return [pscustomobject]@{ Role = $Role; Exe = $ps; Arguments = ($hidden + '"' + $m + '" -NoAuto'); Dir = $Target; Marker = $m }
+            return [pscustomobject]@{ Role = $Role; Exe = (Get-RelayPythonw); Arguments = ('"' + (Join-Path $Target 'deskhelper\start.py') + '" "' + $m + '" -NoAuto'); Dir = $Target; Marker = $m }
         }
         'app' {
             $m = Join-Path $Target 'app\RelayApp.ps1'      # its folder is the Windows folder: an open window must not hold the install folder
-            return [pscustomobject]@{ Role = $Role; Exe = $ps; Arguments = ($hidden + '"' + $m + '"'); Dir = $env:WINDIR; Marker = $m }
+            return [pscustomobject]@{ Role = $Role; Exe = $ps; Arguments = ('-NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $m + '"'); Dir = $env:WINDIR; Marker = $m }
         }
     }
     return $null
@@ -1352,7 +1353,7 @@ function Invoke-ProfileStep($State) {
 # as the fallback; a second copy never runs (the server's port, the desk helper's and the watcher's mutex).
 function Register-RelayStartTask([string]$Name, [string]$Role, [string]$Description = 'Starts the Relay server (hidden) when you sign in to Windows.') {
     # A per-user task needs no administrator rights. -Force replaces the one an earlier install made, so an update turns a
-    # task that ran wscript and a .vbs into one that runs pythonw.exe or powershell.exe directly (no VBScript needed).
+    # task that ran wscript and a .vbs into one that runs pythonw.exe directly (no VBScript needed).
     $l = Get-RelayLaunch $Role
     if (-not $l) { throw ('Relay has no part called ' + $Role + ' installed.') }
     $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name

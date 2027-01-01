@@ -23,7 +23,7 @@ Files
   Run only from this folder with `python run_hidden.py test_deskhelper` (or `test_deskhelper.Class.test`). It runs
   them on a Windows desktop that is never shown, so no test window can take your typing (28 Nov 2026: one received two
   keypresses). Run any other way, the window tests refuse.
-- Started hidden by `powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File DeskHelper.ps1 -NoAuto` (the sign-in task, the Startup shortcut, Check Relay and the Relay window all run exactly that; `..\Start-DeskHelper.vbs` is kept for old callers only, a Windows with no VBScript cannot run it). Add a Startup shortcut only after he says yes.
+- Started with no window by `pythonw.exe start.py DeskHelper.ps1 -NoAuto` (the sign-in task, the Startup shortcut and Check Relay; `powershell.exe -WindowStyle Hidden` in a task leaves a minimised terminal window. The Relay window starts powershell.exe itself, hidden; `..\Start-DeskHelper.vbs` is kept for old callers only, a Windows with no VBScript cannot run it). Add a Startup shortcut only after he says yes.
 
 What it does
 - Polls every 700 ms. UI Automation work only happens while the front window belongs to process `claude` and either tab is
@@ -169,7 +169,7 @@ Run for a live test (only after he says yes)
 3. In a normal PowerShell window: `powershell -NoProfile -STA -ExecutionPolicy Bypass -File "<Relay folder>\relay\deskhelper\DeskHelper.ps1" -StateFile "$env:TEMP\deskhelper_state.json" -LogFile "$env:TEMP\deskhelper.log"`
 4. Type a draft; after about 2 s without typing the chip shows the picks above the box. Stop with Ctrl+C or `Stop-Process` on that PowerShell.
    `$env:TEMP\deskhelper_state.json` shows what it sees (tab, first, tokens, chip text, spinner, grid_shown, attachments).
-Hidden start for daily use: run the `powershell.exe ... -WindowStyle Hidden -File relay\deskhelper\DeskHelper.ps1 -NoAuto` line above (stop it from Task Manager, powershell.exe).
+Hidden start for daily use: run the `pythonw.exe` line above (stop it from Task Manager, powershell.exe).
 
 ## v6: usage index, router cost, first paint, SUI look
 
